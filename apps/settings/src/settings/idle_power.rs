@@ -57,7 +57,7 @@ fn choice_for(
     match key {
         "power.suspendMode" => Some(("power.suspendMode", "deep", MODES)),
         "power.press" => Some(("power.powerButtonAction", "powerOff", PRESS)),
-        "power.hold" => Some(("power.powerButtonLongPressAction", "nothing", HOLD)),
+        "power.hold" => Some(("power.powerButtonLongPressAction", "powerMenu", HOLD)),
         _ => None,
     }
 }
@@ -242,7 +242,7 @@ impl Settings {
                 }
                 for (path, default) in [
                     ("power.powerButtonAction", "powerOff"),
-                    ("power.powerButtonLongPressAction", "nothing"),
+                    ("power.powerButtonLongPressAction", "powerMenu"),
                     ("power.suspendMode", "deep"),
                 ] {
                     denial::put(document, path, json!(default));

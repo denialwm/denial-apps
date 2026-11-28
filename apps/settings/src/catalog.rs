@@ -551,7 +551,7 @@ pub static GROUPS: &[Group] = &[
                                 "notifications.lockPreview",
                                 &["full", "hidden"],
                             )),
-                            item("notifications.wake", "Wake the screen", Kind::Toggle(true))
+                            item("notifications.wake", "Wake the screen", Kind::Toggle(false))
                                 .detail("When a notification arrives")
                                 .denial("notifications.wakeScreen"),
                         ],
@@ -725,7 +725,7 @@ pub static GROUPS: &[Group] = &[
                                 .only("style.material", &[0, 1]),
                             measured(
                                 "style.frost", "Frost", "appearance.glass.blurSigma",
-                                10.0, 0.0, 30.0, SliderUnit::Pixels,
+                                15.9, 0.0, 30.0, SliderUnit::Pixels,
                             )
                                 .detail("How much glass blurs")
                                 .only("style.material", &[0]),
@@ -747,7 +747,7 @@ pub static GROUPS: &[Group] = &[
                                 1.0,
                                 SliderUnit::Percent,
                             ).only("style.material", &[0, 1]),
-                            item("style.appsGlass", "Show real glass/blur under apps", Kind::Toggle(false))
+                            item("style.appsGlass", "Show real glass/blur under apps", Kind::Toggle(true))
                                 .detail("Translucent apps, in front and in recents, show the live wallpaper through them, a moving one too")
                                 .denial("appearance.appsRealGlass")
                                 .only("style.material", &[0, 1]),
@@ -779,7 +779,7 @@ pub static GROUPS: &[Group] = &[
                             ).only("style.material", &[0]),
                             measured(
                                 "style.glassTint", "Glass accent tint", "appearance.glass.tintStrength",
-                                0.1, 0.0, 0.4, SliderUnit::Percent,
+                                0.0, 0.0, 0.4, SliderUnit::Percent,
                             ).only("style.material", &[0]),
                             measured(
                                 "style.glassBrightness", "Glass brightness", "appearance.glass.brightness",
@@ -792,11 +792,11 @@ pub static GROUPS: &[Group] = &[
                         &[
                             measured(
                                 "style.glassThickness", "Glass thickness", "appearance.glass.thickness",
-                                25.0, 4.0, 48.0, SliderUnit::Pixels,
+                                30.0, 4.0, 48.0, SliderUnit::Pixels,
                             ).only("style.material", &[0]),
                             measured(
                                 "style.glassRefraction", "Glass refraction", "appearance.glass.refraction",
-                                0.2, 0.0, 1.0, SliderUnit::Percent,
+                                0.4, 0.0, 1.0, SliderUnit::Percent,
                             ).only("style.material", &[0]),
                             measured(
                                 "style.glassDispersion", "Glass dispersion", "appearance.glass.dispersion",
