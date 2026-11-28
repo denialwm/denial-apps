@@ -402,7 +402,7 @@ impl Settings {
                     denial::put(document, "animations.panelTravel", json!(32.0));
                     denial::put(document, "animations.windowCloseEffect", json!("implode"));
                     denial::put(document, "animations.animateLockScreen", json!(true));
-                    denial::put(document, "animations.shadeStyle", json!("fade"));
+                    denial::put(document, "animations.shadeStyle", json!("sheet"));
                     denial::put(document, "appearance.liquidAnimations", json!(true));
                 }, cx);
             }

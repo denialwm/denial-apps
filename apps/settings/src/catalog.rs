@@ -900,7 +900,7 @@ pub static GROUPS: &[Group] = &[
                                 .denial("appearance.liquidAnimations"),
                             item("style.closeEffect", "Window close effect", Kind::Choice(&["None", "Fade", "Implode", "Explosion"], 2))
                                 .from(Source::Words("animations.windowCloseEffect", &["none", "fade", "implode", "explosion"])),
-                            item("style.shade", "Phone shade", Kind::Choice(&["Fade in", "Glass sheet"], 0))
+                            item("style.shade", "Phone shade", Kind::Choice(&["Fade in", "Glass sheet"], 1))
                                 .detail("How notifications and quick settings come down on a phone")
                                 .from(Source::Words("animations.shadeStyle", &["fade", "sheet"])),
                             item("style.resetMotion", "Reset animations", Kind::Action("")).from(Source::Own),
