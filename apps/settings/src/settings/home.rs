@@ -182,7 +182,7 @@ impl Settings {
     }
 
     /// What `query` finds: the pages whose name or summary has it, then the
-    /// settings whose name or detail has it, each opening its page.
+    /// settings whose name, detail or section has it, each opening its page.
     fn found(
         &self,
         query: &str,
@@ -198,9 +198,14 @@ impl Settings {
         let pages: Vec<&'static Page> = catalog::listed()
             .filter(|page| has(page.title) || has(page.summary))
             .collect();
+        // A section's name finds its settings too: "always-on" finds the
+        // switches under Always-on display.
         let settings: Vec<_> = catalog::items()
-            .filter(|(_, _, item)| {
-                self.applies(item) && (has(item.title) || item.detail.is_some_and(has))
+            .filter(|(_, section, item)| {
+                self.applies(item)
+                    && (has(item.title)
+                        || item.detail.is_some_and(has)
+                        || section.title.is_some_and(has))
             })
             .collect();
         if pages.is_empty() && settings.is_empty() {
