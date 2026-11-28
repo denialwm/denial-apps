@@ -1151,6 +1151,7 @@ impl Settings {
                     bt.link = link;
                     bt.state = state.unwrap_or_default();
                     bt.read = true;
+                    catalog::set_bluetooth(bt.state.adapter.is_some());
                     cx.notify();
                 }),
                 Ok(Err(request)) => this.update_in(cx, |view, window, cx| {

@@ -1269,12 +1269,21 @@ pub fn set_mobile(present: bool) {
     MOBILE.store(present, Ordering::Relaxed);
 }
 
+/// Whether BlueZ runs here with an adapter, as Settings last found; so
+/// until it has looked. An adapter that is off or blocked counts.
+static BLUETOOTH: AtomicBool = AtomicBool::new(true);
+
+pub fn set_bluetooth(present: bool) {
+    BLUETOOTH.store(present, Ordering::Relaxed);
+}
+
 /// Whether the home screen lists `page` now.
 pub fn shown(page: &Page) -> bool {
     match page.content {
         Content::Hidden(_) => false,
         Content::Wifi => WIFI.load(Ordering::Relaxed),
         Content::Mobile => MOBILE.load(Ordering::Relaxed),
+        Content::Bluetooth => BLUETOOTH.load(Ordering::Relaxed),
         // A hotspot shares over Wi-Fi.
         Content::Unavailable if page.id == "hotspot" => WIFI.load(Ordering::Relaxed),
         Content::Monitor(_) => MONITOR.load(Ordering::Relaxed),
