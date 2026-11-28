@@ -392,6 +392,7 @@ impl Settings {
                     denial::put(document, "animations.panelTravel", json!(32.0));
                     denial::put(document, "animations.windowCloseEffect", json!("implode"));
                     denial::put(document, "animations.animateLockScreen", json!(true));
+                    denial::put(document, "appearance.liquidAnimations", json!(true));
                 }, cx);
             }
             Kind::Action(_) if item.key == "power.reset" => {
@@ -411,7 +412,8 @@ impl Settings {
                     "panelOpacity": 0.5, "cardOpacity": 0.4421052631578947,
                     "transparencyMode": "glass", "backdropBlurLevel": "good",
                     "backdropBlurOpacityThreshold": 0.19, "glass": {},
-                    "applicationThemingEnabled": true, "focusedWindowBorderEnabled": true,
+                    "applicationThemingEnabled": true, "liquidAnimations": true,
+                    "focusedWindowBorderEnabled": true,
                     "focusedWindowOpacity": 1, "unfocusedWindowOpacity": 1,
                     "cursorThemeId": crate::cursor_theme::DEFAULT, "allowClientCursorSurfaces": true,
                 }));

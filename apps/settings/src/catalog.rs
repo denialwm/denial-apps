@@ -895,6 +895,9 @@ pub static GROUPS: &[Group] = &[
                                 "style.panelTravel", "Desktop panel travel", "animations.panelTravel",
                                 32.0, 0.0, 96.0, SliderUnit::Pixels,
                             ),
+                            item("style.liquid", "Liquid animations", Kind::Toggle(true))
+                                .detail("Sliders, tiles and the home pill move like water")
+                                .denial("appearance.liquidAnimations"),
                             item("style.closeEffect", "Window close effect", Kind::Choice(&["None", "Fade", "Implode", "Explosion"], 2))
                                 .from(Source::Words("animations.windowCloseEffect", &["none", "fade", "implode", "explosion"])),
                             item("style.resetMotion", "Reset animations", Kind::Action("")).from(Source::Own),
