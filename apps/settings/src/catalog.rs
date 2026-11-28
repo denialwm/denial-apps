@@ -378,6 +378,10 @@ pub static GROUPS: &[Group] = &[
                             .denial("layout.scrollingLayoutPreserveSwapSizes")
                             .only("layout.windows", &[2]),
                         measured(
+                            "layout.columnWidth", "Default column width", "layout.scrollingLayoutDefaultColumnWidth",
+                            0.6, 0.25, 1.0, SliderUnit::Percent,
+                        ).only("layout.windows", &[2]),
+                        measured(
                             "layout.wheelSpeed", "Scroll wheel speed", "layout.scrollingLayoutWheelSpeed",
                             1.0, 0.25, 4.0, SliderUnit::Percent,
                         ).only("layout.windows", &[2]),

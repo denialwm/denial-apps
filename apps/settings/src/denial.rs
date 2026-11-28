@@ -820,6 +820,7 @@ pub fn reset_desktop_layout(document: &mut Value) {
         "windowLayout": "stacking",
         "windowFrames": false,
         "scrollingLayoutPreserveSwapSizes": true,
+        "scrollingLayoutDefaultColumnWidth": 0.6,
         "scrollingLayoutWheelSpeed": 1.0,
         "scrollingLayoutWheelUpDirection": "left",
         "workspacesEnabled": true,
