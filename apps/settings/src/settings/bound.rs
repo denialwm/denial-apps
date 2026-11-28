@@ -102,6 +102,16 @@ impl Settings {
         if item.key == "time.country" {
             return country::available();
         }
+        // The always-on display needs a panel that keeps a picture while
+        // off; the sensor's ring, an under-display sensor too.
+        if item.key == "security.aod" && !crate::lock::always_on_display() {
+            return false;
+        }
+        if item.key == "security.fingerprintDark"
+            && !(crate::lock::always_on_display() && crate::lock::fingerprint_under_display())
+        {
+            return false;
+        }
         // The editor is hosted by the mobile shell. Window size alone
         // also matches large desktop windows, whose shell ignores the action.
         if item.key == "style.lockLayout" {

@@ -937,7 +937,7 @@ pub static GROUPS: &[Group] = &[
                 id: "security",
                 title: "Lock screen and security",
                 icon: Icon::Lock,
-                summary: "Screen lock, fingerprint",
+                summary: "Screen lock, fingerprint, always-on display",
                 content: Content::Settings(&[
                     section(
                         "Unlocking",
@@ -974,12 +974,22 @@ pub static GROUPS: &[Group] = &[
                             .from(Source::Own),
                         ],
                     ),
+                    // Only on a phone whose panel keeps a picture while off.
                     section(
-                        "Lock screen",
+                        "Always-on display",
                         &[
-                            item("security.aod", "Always show the clock", Kind::Toggle(false))
-                                .detail("Uses a little more battery")
-                                .fixed(),
+                            item("security.aod", "Show the clock while locked", Kind::Toggle(true))
+                                .detail("The time and date stay on the dark screen. Over a moving wallpaper they stay on black")
+                                .denial("lockScreen.alwaysOnDisplay"),
+                            item(
+                                "security.fingerprintDark",
+                                "Show the fingerprint sensor",
+                                Kind::Toggle(true),
+                            )
+                            .icon(Icon::Fingerprint)
+                            .detail("Only the sensor's ring stays on the dark screen, so you know where to touch")
+                            .denial("lockScreen.fingerprintWhileDark")
+                            .only("security.aod", &[0]),
                         ],
                     ),
                 ]),

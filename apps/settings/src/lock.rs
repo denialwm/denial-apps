@@ -12,6 +12,24 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
+/// The panel keeps a picture while it is off: Denial's
+/// `/etc/denial/ambient-display.json` says how. Read once: the device's files
+/// do not change while Settings runs.
+pub fn always_on_display() -> bool {
+    static PRESENT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::path::Path::new("/etc/denial/ambient-display.json").is_file()
+    });
+    *PRESENT
+}
+
+/// The fingerprint sensor sits under the display, where the lock screen
+/// marks it.
+pub fn fingerprint_under_display() -> bool {
+    static PRESENT: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| crate::fingerprint::sensor().is_some());
+    *PRESENT
+}
+
 /// Digits a new lock PIN has; deniald holds the same. A PIN set before with
 /// 4 to 12 still opens the lock and proves itself here until it is changed.
 pub const PIN_DIGITS: usize = 6;
