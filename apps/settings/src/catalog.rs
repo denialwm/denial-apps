@@ -744,10 +744,10 @@ pub static GROUPS: &[Group] = &[
                                 1.0,
                                 SliderUnit::Percent,
                             ).only("style.material", &[0, 1]),
-                            item("style.recentsGlass", "Show real glass in recents", Kind::Toggle(false))
-                                .detail("Apps in recents show the live wallpaper through their glass, a moving one too")
-                                .denial("appearance.recentsRealGlass")
-                                .only("style.material", &[0]),
+                            item("style.appsGlass", "Show real glass/blur under apps", Kind::Toggle(false))
+                                .detail("Translucent apps, in front and in recents, show the live wallpaper through them, a moving one too")
+                                .denial("appearance.appsRealGlass")
+                                .only("style.material", &[0, 1]),
                             item(
                                 "style.quality",
                                 "Blur quality",
