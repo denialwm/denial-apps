@@ -650,6 +650,9 @@ pub static GROUPS: &[Group] = &[
                         item("style.wallpaper", "Wallpaper", Kind::Opens)
                             .icon(Icon::Photos)
                             .from(Source::Own),
+                        item("style.pauseWallpaper", "Pause live wallpaper under apps", Kind::Toggle(false))
+                            .detail("A moving wallpaper stops while an app is open, even a translucent one")
+                            .denial("appearance.pauseLiveWallpaperUnderApps"),
                         item(
                             "style.accent",
                             "Accent colour",
