@@ -104,10 +104,10 @@ impl Settings {
         }
         // The always-on display needs a panel that keeps a picture while
         // off; the sensor's ring, an under-display sensor too.
-        if item.key == "security.aod" && !crate::lock::always_on_display() {
+        if item.key == "display.aod" && !crate::lock::always_on_display() {
             return false;
         }
-        if item.key == "security.fingerprintDark"
+        if item.key == "display.fingerprintDark"
             && !(crate::lock::always_on_display() && crate::lock::fingerprint_under_display())
         {
             return false;

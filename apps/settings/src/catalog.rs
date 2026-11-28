@@ -330,7 +330,7 @@ pub static GROUPS: &[Group] = &[
                 id: "display",
                 title: "Display",
                 icon: Icon::Display,
-                summary: "Brightness, appearance, timeout",
+                summary: "Brightness, appearance, timeout, always-on display",
                 content: Content::Display,
             },
             Page {
@@ -937,7 +937,7 @@ pub static GROUPS: &[Group] = &[
                 id: "security",
                 title: "Lock screen and security",
                 icon: Icon::Lock,
-                summary: "Screen lock, fingerprint, always-on display",
+                summary: "Screen lock, fingerprint",
                 content: Content::Settings(&[
                     section(
                         "Unlocking",
@@ -972,24 +972,6 @@ pub static GROUPS: &[Group] = &[
                                 ),
                             )
                             .from(Source::Own),
-                        ],
-                    ),
-                    // Only on a phone whose panel keeps a picture while off.
-                    section(
-                        "Always-on display",
-                        &[
-                            item("security.aod", "Show the clock while locked", Kind::Toggle(true))
-                                .detail("The time and date stay on the dark screen. Over a moving wallpaper they stay on black")
-                                .denial("lockScreen.alwaysOnDisplay"),
-                            item(
-                                "security.fingerprintDark",
-                                "Show the fingerprint sensor",
-                                Kind::Toggle(true),
-                            )
-                            .icon(Icon::Fingerprint)
-                            .detail("Only the sensor's ring stays on the dark screen, so you know where to touch")
-                            .denial("lockScreen.fingerprintWhileDark")
-                            .only("security.aod", &[0]),
                         ],
                     ),
                 ]),
@@ -1313,6 +1295,23 @@ pub fn find(key: &str) -> Option<&'static Item> {
         .find(|item| item.key == key)
 }
 
+/// The Display page's always-on display, under its screen controls. Only
+/// on a phone whose panel keeps a picture while off; more of the dark
+/// screen's options go here.
+pub static ALWAYS_ON_DISPLAY: &[Section] = &[section(
+    "Always-on display",
+    &[
+        item("display.aod", "Show the clock while locked", Kind::Toggle(true))
+            .detail("The time and date stay on the dark screen. Over a moving wallpaper they stay on black")
+            .denial("lockScreen.alwaysOnDisplay"),
+        item("display.fingerprintDark", "Show the fingerprint sensor", Kind::Toggle(true))
+            .icon(Icon::Fingerprint)
+            .detail("Only the sensor's ring stays on the dark screen, so you know where to touch")
+            .denial("lockScreen.fingerprintWhileDark")
+            .only("display.aod", &[0]),
+    ],
+)];
+
 pub static INPUT_DECK_CONTROLS: &[Section] = &[lead(&[
     measured("displays.deck-keyboard", "Keyboard height", "inputDeck.keyboardHeight", 0.48, 0.30, 0.65, SliderUnit::Percent),
     measured("displays.deck-width", "Touchpad width", "inputDeck.touchpadWidth", 0.62, 0.35, 1.0, SliderUnit::Percent),
@@ -1332,13 +1331,13 @@ pub fn items() -> impl Iterator<Item = (&'static Page, &'static Section, &'stati
             | Content::Android(sections)
             | Content::Monitor(sections) => sections,
             Content::OutputConfiguration => INPUT_DECK_CONTROLS,
+            Content::Display => ALWAYS_ON_DISPLAY,
             Content::Wifi
             | Content::Mobile
             | Content::Location
             | Content::Bluetooth
             | Content::Battery
             | Content::Lights
-            | Content::Display
             | Content::Input
             | Content::Permissions
             | Content::Profile
