@@ -1120,6 +1120,14 @@ impl Settings {
     }
 
     async fn follow_power(this: WeakEntity<Self>, cx: &mut AsyncApp) {
+        // Whether the Power page offers hibernating, asked beside the
+        // battery so a slow logind holds neither up.
+        let sleeps = this.clone();
+        cx.spawn(async move |cx| {
+            idle_power::probe_sleeps().await;
+            let _ = sleeps.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         let (updates, received) = async_channel::unbounded();
         let _follow = cx.background_spawn(battery::follow(updates));
         while let Ok(state) = received.recv().await {

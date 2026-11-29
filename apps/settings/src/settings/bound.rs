@@ -36,7 +36,9 @@ impl Settings {
         };
         match item.source {
             Source::Denial(path) => self.kept(path).and_then(Value::as_bool).unwrap_or(start),
-            Source::Own => self.own_on(item),
+            Source::Own => self
+                .idle_power_on(item.key)
+                .unwrap_or_else(|| self.own_on(item)),
             Source::Made => self.values.on(item),
             _ => start,
         }
@@ -118,6 +120,9 @@ impl Settings {
             let (width, height) = self.window_pixels;
             return std::env::var("DENIAL_SHELL_PROFILE").as_deref() == Ok("mobile")
                 && width.min(height) as f32 / self.scale >= 600.0;
+        }
+        if self.idle_power_applies(item.key) == Some(false) {
+            return false;
         }
         item.only.is_none_or(|(key, options)| {
             catalog::find(key)
@@ -234,7 +239,11 @@ impl Settings {
                 move |document| denial::put(document, path, json!(on)),
                 cx,
             ),
-            Source::Own => self.own_flip(item, cx),
+            Source::Own => {
+                if !self.idle_power_flip(item, cx) {
+                    self.own_flip(item, cx);
+                }
+            }
             Source::Made => {
                 self.values.set(item, on);
                 cx.notify();

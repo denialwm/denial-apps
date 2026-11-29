@@ -584,19 +584,44 @@ pub static GROUPS: &[Group] = &[
                             .denial("power.idleLockEnabled"),
                         item("power.lockTimeout", "Idle lock timeout", Kind::Opens)
                             .from(Source::Own).only("power.lock", &[1]),
+                        // A computer without a battery has one set; one with a
+                        // battery has the two below instead.
                         item("power.display", "Turn off display when idle", Kind::Toggle(true))
                             .denial("power.idleDpmsEnabled"),
                         item("power.displayTimeout", "Display-off timeout", Kind::Opens)
                             .from(Source::Own).only("power.display", &[1]),
-                        item("power.suspend", "Suspend when idle", Kind::Toggle(false))
+                        item("power.suspend", "Sleep when idle", Kind::Toggle(false))
                             .denial("power.idleSuspendEnabled"),
-                        item("power.suspendTimeout", "Idle suspend timeout", Kind::Opens)
+                        item("power.suspendTimeout", "Idle sleep timeout", Kind::Opens)
                             .from(Source::Own).only("power.suspend", &[1]),
+                        item("power.idleSleep", "Sleep with", Kind::Opens)
+                            .from(Source::Own),
                         item("power.suspendMode", "Suspend mode", Kind::Opens)
                             .from(Source::Own),
                         item("power.idleInhibit", "Idle inhibition", Kind::Info(""))
                             .icon(Icon::Info)
                             .detail("Application activity such as video playback can temporarily pause these timers."),
+                    ]),
+                    section("Plugged in", &[
+                        item("power.acDisplay", "Turn off display when idle", Kind::Toggle(true))
+                            .denial("power.idleDpmsEnabled"),
+                        item("power.acDisplayTimeout", "Display-off timeout", Kind::Opens)
+                            .from(Source::Own).only("power.acDisplay", &[1]),
+                        item("power.acSuspend", "Sleep when idle", Kind::Toggle(false))
+                            .denial("power.idleSuspendEnabled"),
+                        item("power.acSuspendTimeout", "Idle sleep timeout", Kind::Opens)
+                            .from(Source::Own).only("power.acSuspend", &[1]),
+                    ]),
+                    // Each follows its plugged-in value until changed here.
+                    section("On battery", &[
+                        item("power.batteryDisplay", "Turn off display when idle", Kind::Toggle(true))
+                            .from(Source::Own),
+                        item("power.batteryDisplayTimeout", "Display-off timeout", Kind::Opens)
+                            .from(Source::Own).only("power.batteryDisplay", &[1]),
+                        item("power.batterySuspend", "Sleep when idle", Kind::Toggle(false))
+                            .from(Source::Own),
+                        item("power.batterySuspendTimeout", "Idle sleep timeout", Kind::Opens)
+                            .from(Source::Own).only("power.batterySuspend", &[1]),
                     ]),
                     section("Power button", &[
                         item("power.press", "Short press", Kind::Opens).from(Source::Own),
