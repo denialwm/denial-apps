@@ -548,8 +548,6 @@ struct Power {
     /// None while UPower does not run.
     state: Option<battery::State>,
     changing_limits: HashSet<zbus::zvariant::OwnedObjectPath>,
-    /// Batteries whose bypass charging is being changed, by supply name.
-    changing_holds: HashSet<String>,
     /// Whether UPower has been read, or found missing, once.
     read: bool,
 }
@@ -1233,7 +1231,7 @@ impl Settings {
         if self.screen.is_page("storage") {
             self.read_storage(cx);
         }
-        if self.screen.is_page("apps") || self.screen.is_page("permissions") || self.screen.is_page("location") || self.screen.is_page("environment") || self.screen.is_page("shortcuts") {
+        if self.screen.is_page("apps") || self.screen.is_page("battery") || self.screen.is_page("power") || self.screen.is_page("permissions") || self.screen.is_page("location") || self.screen.is_page("environment") || self.screen.is_page("shortcuts") {
             self.read_apps(cx);
         }
         if self.screen.is_page("time") || self.screen == Screen::Countries {

@@ -608,7 +608,7 @@ impl Settings {
     }
 
     /// A small icon button at a row's end.
-    fn compact_icon(
+    pub(super) fn compact_icon(
         &self,
         id: String,
         glyph: Icon,

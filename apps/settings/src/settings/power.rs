@@ -1,15 +1,29 @@
 //! The Battery page: the level and what the battery is doing, then how worn
-//! it is. UPower supplies the battery readings and charge-limit controls;
-//! the battery's driver, through the `charge-hold` helper, bypass charging.
+//! it is. UPower supplies the battery readings and charge-limit controls.
+//! Bypass charging is Denial's: Settings keeps the switch and its apps in
+//! Denial's document (`charging.bypass`, `charging.bypassApps`), and Denial
+//! holds the charge through the battery's driver.
 
 use denial_look::words::{fill, tr};
 use std::time::Duration;
 
-use denial_look_gpui::{Icon, island};
-use gpui::{Context, Div, SharedString, prelude::*};
+use std::rc::Rc;
 
-use super::{Layer, Settings};
+use denial_look_gpui::{Icon, island};
+use gpui::{Context, Div, ObjectFit, SharedString, Stateful, img, prelude::*, px};
+use serde_json::{Value, json};
+
+use super::parts::{ROW_GAP, ROW_PAD};
+use super::system::APP_ICON;
+use super::{Dialog, Layer, Settings};
+use crate::apps::App;
 use crate::battery::{self, Battery, Charge};
+use crate::denial;
+
+/// Bypass charging, on or off, in Denial's document.
+const BYPASS: &str = "charging.bypass";
+/// The apps bypass charging waits for, by the app id their windows carry.
+const BYPASS_APPS: &str = "charging.bypassApps";
 
 impl Settings {
     /// The Battery page's islands, top to bottom: the level, then the
@@ -27,7 +41,7 @@ impl Settings {
             )];
         };
         let Some(battery) = &state.battery else {
-            if !state.charge_limits.is_empty() || !state.charge_holds.is_empty() {
+            if !state.charge_limits.is_empty() || state.can_hold {
                 return self.charge_limit_parts(layer, cx);
             }
             return vec![self.missing(
@@ -78,17 +92,20 @@ impl Settings {
     /// The charge limits UPower offers, then bypass charging where the
     /// battery's driver offers it.
     pub(super) fn charge_limit_parts(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
-        let Some(state) = self.power.state.as_ref().filter(|state| {
-            !state.charge_limits.is_empty() || !state.charge_holds.is_empty()
-        }) else {
+        let Some(state) = self
+            .power
+            .state
+            .as_ref()
+            .filter(|state| !state.charge_limits.is_empty() || state.can_hold)
+        else {
             return Vec::new();
         };
         let mut parts = vec![self.chip_row("Charging limits")];
         if !state.charge_limits.is_empty() {
             parts.push(self.charge_limit_group(state, layer, cx));
         }
-        if !state.charge_holds.is_empty() {
-            parts.push(self.charge_hold_group(state, layer, cx));
+        if state.can_hold {
+            parts.push(self.bypass_group(layer, cx));
         }
         parts
     }
@@ -138,77 +155,177 @@ impl Settings {
         })
     }
 
-    /// One switch per battery that can hold its charge: the device then
-    /// runs from the charger and the battery neither charges nor drains.
-    fn charge_hold_group(
-        &self,
-        state: &battery::State,
-        layer: Layer,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        self.rows_island(state.charge_holds.iter(), 0., |hold, ends| {
-            let title = if state.charge_holds.len() == 1 {
-                tr("Bypass charging").to_owned()
-            } else {
-                fill("Bypass charging for {battery}", &[("battery", &hold.supply)])
-            };
-            let detail = if hold.held {
-                tr("Running from the charger. The battery is not charging.")
-            } else {
-                tr("Run from the charger and leave the battery as it is.")
-            };
-            let row = self
-                .row(
-                    SharedString::from(format!("charge-hold:{}", hold.supply)),
-                    Some(Icon::Battery),
-                    title,
-                    Some(detail.into()),
-                    ends,
-                )
-                .child(self.toggle(hold.held));
-            let supply = hold.supply.clone();
-            let held = !hold.held;
-            self.live(
-                row,
-                layer.live() && !self.power.changing_holds.contains(&supply),
-                cx,
-                move |this, _, cx| this.set_charge_hold(supply.clone(), held, cx),
+    /// Bypass charging: its switch, the apps it waits for, and a row to add
+    /// one. Each line says when the bypass ends: with no app, when the
+    /// charger is pulled; with apps, never by itself.
+    fn bypass_group(&self, layer: Layer, cx: &mut Context<Self>) -> Div {
+        let on = self.bypass();
+        let apps = self.bypass_apps();
+        let live = layer.live() && self.denial.document.is_some();
+        let detail = match (on, apps.is_empty()) {
+            (false, _) => tr("Run from the charger and leave the battery as it is."),
+            (true, true) => tr("On until you unplug the charger."),
+            (true, false) => tr("On while one of these apps is on screen."),
+        };
+        let switch = self
+            .row(
+                "bypass",
+                Some(Icon::Battery),
+                tr("Bypass charging"),
+                Some(detail.into()),
+                (true, false),
             )
-        })
+            .child(self.toggle(on));
+        let switch = self.live(switch, live, cx, move |this, _, cx| {
+            this.change(
+                "Bypass charging",
+                move |document| denial::put(document, BYPASS, json!(!on)),
+                cx,
+            )
+        });
+
+        let add = self
+            .row(
+                "bypass-add",
+                Some(Icon::Plus),
+                tr("Add an app"),
+                Some(tr("Then the bypass stays on when you unplug.").into()),
+                (false, true),
+            )
+            .child(self.chevron());
+        let add = self.live(add, live, cx, |this, _, cx| this.pick_bypass_app(cx));
+
+        let indent = ROW_PAD + APP_ICON + ROW_GAP;
+        let mut group = island(&self.look).child(switch);
+        for id in apps {
+            let found = self
+                .installed
+                .apps
+                .iter()
+                .find(|app| app_id(app).eq_ignore_ascii_case(&id));
+            group = group
+                .child(self.separator(indent))
+                .child(self.bypass_app_row(id, found, live, cx));
+        }
+        group.child(self.separator(0.)).child(add)
     }
 
-    fn set_charge_hold(&mut self, supply: String, held: bool, cx: &mut Context<Self>) {
-        if !self.power.changing_holds.insert(supply.clone()) {
-            return;
+    /// One app bypass charging waits for, with a button that takes it off.
+    fn bypass_app_row(
+        &self,
+        id: String,
+        found: Option<&App>,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let picture = match found.and_then(|app| app.icon.clone()) {
+            Some(path) => img(path)
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => self.tile(Icon::Apps, APP_ICON).into_any_element(),
+        };
+        let name: SharedString = found
+            .map_or_else(|| id.clone(), |app| app.name.clone())
+            .into();
+        let removed = id.clone();
+        gpui::div()
+            .id(SharedString::from(format!("bypass-app:{id}")))
+            .flex()
+            .items_center()
+            .gap(px(ROW_GAP))
+            .px(px(ROW_PAD))
+            .py(px(10.))
+            .child(gpui::div().flex_none().size(px(APP_ICON)).child(picture))
+            .child(gpui::div().flex_1().min_w_0().truncate().child(name))
+            .child(self.compact_icon(
+                format!("bypass-remove:{id}"),
+                Icon::Close,
+                live,
+                cx,
+                move |this, _, cx| this.remove_bypass_app(&removed, cx),
+            ))
+    }
+
+    /// Whether bypass charging is on.
+    fn bypass(&self) -> bool {
+        self.kept(BYPASS).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    /// The apps bypass charging waits for, as kept.
+    fn bypass_apps(&self) -> Vec<String> {
+        self.kept(BYPASS_APPS)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Offers the installed apps not yet in the list.
+    fn pick_bypass_app(&mut self, cx: &mut Context<Self>) {
+        let kept = self.bypass_apps();
+        let mut offered: Vec<(SharedString, String)> = self
+            .installed
+            .apps
+            .iter()
+            .map(|app| (app.name.clone().into(), app_id(app)))
+            .filter(|(_, id)| !kept.iter().any(|kept| kept.eq_ignore_ascii_case(id)))
+            .collect();
+        if offered.is_empty() {
+            return self.note("No other apps to add", cx);
         }
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let name = supply.clone();
-            let result = cx
-                .background_spawn(async move { battery::set_charge_hold(&name, held) })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.power.changing_holds.remove(&supply);
-                match result {
-                    Ok(()) => {
-                        if let Some(hold) = view.power.state.as_mut().and_then(|state| {
-                            state
-                                .charge_holds
-                                .iter_mut()
-                                .find(|hold| hold.supply == supply)
-                        }) {
-                            hold.held = held;
-                        }
+        offered.sort_by_cached_key(|(name, _)| name.to_lowercase());
+        self.show(
+            Dialog::Pick {
+                title: "Add an app".into(),
+                options: offered.iter().map(|(name, _)| name.clone()).collect(),
+                picked: offered.len(),
+                pick: Rc::new(move |this, index, _, cx| {
+                    if let Some((_, id)) = offered.get(index) {
+                        let id = id.clone();
+                        this.edit_bypass_apps(cx, move |apps| {
+                            if !apps.iter().any(|app| app.eq_ignore_ascii_case(&id)) {
+                                apps.push(id.clone());
+                            }
+                        });
                     }
-                    Err(error) => {
-                        eprintln!("settings: setting bypass charging: {error}");
-                        view.note("Could not change bypass charging", cx);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+                }),
+            },
+            cx,
+        );
+    }
+
+    fn remove_bypass_app(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        self.edit_bypass_apps(cx, move |apps| {
+            apps.retain(|app| !app.eq_ignore_ascii_case(&id))
+        });
+    }
+
+    /// Changes the list on Denial's latest document, so a change made
+    /// elsewhere meanwhile is kept.
+    fn edit_bypass_apps(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl Fn(&mut Vec<String>) + 'static,
+    ) {
+        self.change(
+            "Bypass charging",
+            move |document| {
+                let mut apps: Vec<String> = denial::at(document, BYPASS_APPS)
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                edit(&mut apps);
+                denial::put(document, BYPASS_APPS, json!(apps));
+            },
+            cx,
+        );
     }
 
     fn set_charge_limit(
@@ -268,6 +385,17 @@ impl Settings {
             .into(),
         )
     }
+}
+
+/// The app id an app's windows carry: its window class when the desktop
+/// entry names one (an Android app's package), else the entry's id.
+fn app_id(app: &App) -> String {
+    app.startup_wm_class.clone().unwrap_or_else(|| {
+        app.id
+            .strip_suffix(".desktop")
+            .unwrap_or(&app.id)
+            .to_owned()
+    })
 }
 
 fn percent(level: f64) -> String {
