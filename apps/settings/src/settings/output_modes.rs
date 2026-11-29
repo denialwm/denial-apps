@@ -2,6 +2,7 @@
 //! deniald restores the previous configuration unless it is kept.
 
 mod arrangement;
+mod icc;
 mod input_deck;
 
 use std::rc::Rc;
@@ -14,7 +15,9 @@ use gpui::{Context, Div, Focusable, SharedString, Stateful, Task, Window, prelud
 use super::monitor::percent;
 use super::panel::hertz;
 use super::{Dialog, Layer, Settings};
-use crate::denial::{ConfiguredOutput, InputDeckStatus, OutputConfiguration, OutputMode, Refusal};
+use crate::denial::{
+    ConfiguredOutput, IccOutput, InputDeckStatus, OutputConfiguration, OutputMode, Refusal,
+};
 
 /// Where Denial keeps the shell's own scale on each display, by output name.
 const SHELL_SCALES: &str = "appearance.shellScales";
@@ -43,6 +46,8 @@ pub(super) struct OutputModes {
     applying: bool,
     arrangement: arrangement::Arrangement,
     input_deck: Option<InputDeckStatus>,
+    /// Each display's ICC profile, as Denial last said.
+    icc: Vec<IccOutput>,
 }
 
 impl OutputModes {
@@ -117,13 +122,21 @@ impl Settings {
         let link = self.denial.link.clone();
         self.output_modes.reading = Some(cx.spawn(async move |this, cx| {
             loop {
-                let (configuration, input_deck) = futures_lite::future::zip(
-                    link.output_configuration(),
-                    link.input_deck_status(),
+                let ((configuration, input_deck), icc) = futures_lite::future::zip(
+                    futures_lite::future::zip(
+                        link.output_configuration(),
+                        link.input_deck_status(),
+                    ),
+                    link.icc(),
                 )
                 .await;
                 if this
                     .update(cx, |view, cx| {
+                        let icc = icc.unwrap_or_default();
+                        if view.output_modes.icc != icc {
+                            view.output_modes.icc = icc;
+                            cx.notify();
+                        }
                         let input_deck = input_deck.ok();
                         if view.output_modes.input_deck != input_deck {
                             view.output_modes.input_deck = input_deck;
@@ -406,6 +419,9 @@ impl Settings {
             ));
         }
         parts.extend([island(&self.look).child(primary), individual]);
+        if output.enabled {
+            parts.extend(self.icc_island(&output.name, live, cx));
+        }
         parts
     }
 

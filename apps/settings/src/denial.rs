@@ -121,6 +121,33 @@ pub struct OutputMode {
     pub preferred: bool,
 }
 
+/// A display and the ICC profile Denial applies to it (`color.icc.get`).
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct IccOutput {
+    pub output: String,
+    /// The display's EDID make, model and serial: None when it has no EDID
+    /// to keep a profile for.
+    pub display: Option<String>,
+    pub profile: Option<IccProfile>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct IccProfile {
+    pub path: PathBuf,
+    pub description: Option<String>,
+    #[serde(default)]
+    pub gamut_from_table: bool,
+    /// Where its curves are (`gamma_lut`, `refused`, `no_gamma_lut`,
+    /// `correction_off`, `hdr`, `pending`); None when it has none.
+    #[serde(default)]
+    pub curves: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct IccState {
+    outputs: Vec<IccOutput>,
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct ConfiguredOutput {
     pub name: String,
@@ -379,6 +406,29 @@ impl Link {
     /// state after it, or why Denial refused, in its words.
     pub async fn ui(&self, method: &str, params: Option<Value>) -> Result<Value, Refusal> {
         Ok(self.ask_with_error(method, params, true).await?.0)
+    }
+
+    /// Every display with its ICC profile.
+    pub async fn icc(&self) -> Result<Vec<IccOutput>, Refusal> {
+        let state: IccState = serde_json::from_value(self.call("color.icc.get", None).await?)?;
+        Ok(state.outputs)
+    }
+
+    /// Gives `output`'s display the profile at `path`, or none; Denial's
+    /// reason when it refuses the file.
+    pub async fn set_icc(
+        &self,
+        output: &str,
+        path: Option<&std::path::Path>,
+    ) -> Result<Vec<IccOutput>, Refusal> {
+        let (state, _) = self
+            .ask_with_error(
+                "color.icc.set",
+                Some(json!({"output": output, "path": path})),
+                true,
+            )
+            .await?;
+        Ok(serde_json::from_value::<IccState>(state)?.outputs)
     }
 
     pub async fn keyboard(&self) -> Result<KeyboardSnapshot, Refusal> {
