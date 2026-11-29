@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::panel::screen_off;
 use super::{Dialog, Settings};
-use crate::catalog::Item;
+use crate::catalog::{self, Item};
 use crate::denial;
 
 const MIN: u32 = 30;
@@ -52,8 +52,8 @@ const HOLD: &[(&str, &str)] = &[
 fn timer_for(key: &str) -> Option<(&'static str, u32)> {
     match key {
         "power.lockTimeout" => Some(LOCK),
-        "power.displayTimeout" | "power.acDisplayTimeout" => Some(DISPLAY),
-        "power.suspendTimeout" | "power.acSuspendTimeout" => Some(SUSPEND),
+        "power.displayTimeout" => Some(DISPLAY),
+        "power.suspendTimeout" => Some(SUSPEND),
         "power.batteryDisplayTimeout" => Some(BATTERY_DISPLAY),
         "power.batterySuspendTimeout" => Some(BATTERY_SUSPEND),
         _ => None,
@@ -175,18 +175,21 @@ impl Settings {
     /// Whether a Power page row shows on this computer; None for rows of
     /// other pages.
     pub(super) fn idle_power_applies(&self, key: &str) -> Option<bool> {
+        // The battery tab is open, on a computer with a battery.
+        let on_battery_tab = || {
+            self.has_battery()
+                && catalog::find("power.idleSource")
+                    .is_some_and(|tabs| self.values.picked(tabs) == 1)
+        };
         Some(match key {
+            "power.idleSource" => self.has_battery(),
             "power.display" | "power.displayTimeout" | "power.suspend" | "power.suspendTimeout" => {
-                !self.has_battery()
+                !on_battery_tab()
             }
-            "power.acDisplay"
-            | "power.acDisplayTimeout"
-            | "power.acSuspend"
-            | "power.acSuspendTimeout"
-            | "power.batteryDisplay"
+            "power.batteryDisplay"
             | "power.batteryDisplayTimeout"
             | "power.batterySuspend"
-            | "power.batterySuspendTimeout" => self.has_battery(),
+            | "power.batterySuspendTimeout" => on_battery_tab(),
             // Only where logind offers more than suspend, or one is set.
             "power.idleSleep" => {
                 DEEPER_SLEEPS.load(Ordering::Relaxed) != 0
@@ -222,7 +225,11 @@ impl Settings {
         } else {
             BATTERY_SUSPEND_ON
         };
-        self.change(item.title, move |document| denial::put(document, path, json!(!on)), cx);
+        self.change(
+            item.title,
+            move |document| denial::put(document, path, json!(!on)),
+            cx,
+        );
         true
     }
 
