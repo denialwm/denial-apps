@@ -343,6 +343,12 @@ enum Dialog {
         picked: usize,
         pick: OnPick,
     },
+    /// One of the installed apps, each with its icon.
+    PickApp {
+        title: SharedString,
+        apps: Vec<(SharedString, Option<std::path::PathBuf>)>,
+        pick: OnPick,
+    },
     /// Something that cannot be undone.
     Confirm {
         title: SharedString,

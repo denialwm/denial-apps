@@ -8,14 +8,15 @@ use std::time::Instant;
 use denial_look::mobile::TOUCH;
 use denial_look::{Tween, decelerate, floating, motion};
 use denial_look_gpui::input::TextInput;
-use denial_look_gpui::{color, control_radius, island, say, solid};
+use denial_look_gpui::{Icon, color, control_radius, island, say, solid};
 use gpui::{
-    Context, Div, Entity, Focusable, FontWeight, SharedString, Stateful, Window, div, prelude::*,
-    px,
+    Context, Div, Entity, Focusable, FontWeight, ObjectFit, SharedString, Stateful, Window, div,
+    img, prelude::*, px,
 };
 
 use super::bound::PinRequest;
 use super::parts::{Fill, ROW_GAP};
+use super::system::APP_ICON;
 use super::{Dialog, Settings};
 use crate::bluetooth::Ask;
 use crate::denial;
@@ -87,6 +88,44 @@ impl Settings {
                         div()
                             .cull_offscreen()
                             .id("pick-options")
+                            .max_h(px((self.window_pixels.1 as f32 / self.scale * 0.6).min(420.0)))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    )
+            }
+            Dialog::PickApp { title, apps, .. } => {
+                let rows = apps.iter().enumerate().map(|(ix, (name, icon))| {
+                    let picture = match icon {
+                        Some(path) => img(path.clone())
+                            .size_full()
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element(),
+                        None => self.tile(Icon::Apps, APP_ICON).into_any_element(),
+                    };
+                    let row = div()
+                        .id(ix)
+                        .flex()
+                        .items_center()
+                        .gap(px(ROW_GAP))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(control_radius(&self.look))
+                        .child(div().flex_none().size(px(APP_ICON)).child(picture))
+                        .child(div().flex_1().min_w_0().truncate().child(name.clone()));
+                    self.pressable(row, cx, move |this, window, cx| this.pick(ix, window, cx))
+                });
+                island
+                    .p(px(6.))
+                    .child(
+                        self.dialog_title(title.clone())
+                            .px(px(12.))
+                            .pt(px(12.))
+                            .pb(px(8.)),
+                    )
+                    .child(
+                        div()
+                            .cull_offscreen()
+                            .id("pick-apps")
                             .max_h(px((self.window_pixels.1 as f32 / self.scale * 0.6).min(420.0)))
                             .overflow_y_scroll()
                             .children(rows),
@@ -438,7 +477,9 @@ impl Settings {
 
     /// Picks option `option` of the pick dialog, which closes.
     fn pick(&mut self, option: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((Dialog::Pick { pick, .. }, _)) = self.dialog.take() {
+        if let Some((Dialog::Pick { pick, .. } | Dialog::PickApp { pick, .. }, _)) =
+            self.dialog.take()
+        {
             window.focus(&self.focus_handle, cx);
             pick(self, option, window, cx);
             cx.notify();
@@ -466,7 +507,7 @@ impl Settings {
             }
             Dialog::OutputPosition { name } => self.set_output_position(&name, window, cx),
             Dialog::OutputScale { name } => self.set_custom_output_scale(&name, window, cx),
-            Dialog::Pick { .. } => {}
+            Dialog::Pick { .. } | Dialog::PickApp { .. } => {}
             Dialog::Confirm { confirm, .. } => {
                 self.dismiss(window, cx);
                 confirm(self, window, cx);

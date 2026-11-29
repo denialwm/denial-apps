@@ -266,24 +266,26 @@ impl Settings {
     /// Offers the installed apps not yet in the list.
     fn pick_bypass_app(&mut self, cx: &mut Context<Self>) {
         let kept = self.bypass_apps();
-        let mut offered: Vec<(SharedString, String)> = self
+        let mut offered: Vec<(SharedString, Option<std::path::PathBuf>, String)> = self
             .installed
             .apps
             .iter()
-            .map(|app| (app.name.clone().into(), app_id(app)))
-            .filter(|(_, id)| !kept.iter().any(|kept| kept.eq_ignore_ascii_case(id)))
+            .map(|app| (app.name.clone().into(), app.icon.clone(), app_id(app)))
+            .filter(|(_, _, id)| !kept.iter().any(|kept| kept.eq_ignore_ascii_case(id)))
             .collect();
         if offered.is_empty() {
             return self.note("No other apps to add", cx);
         }
-        offered.sort_by_cached_key(|(name, _)| name.to_lowercase());
+        offered.sort_by_cached_key(|(name, _, _)| name.to_lowercase());
         self.show(
-            Dialog::Pick {
+            Dialog::PickApp {
                 title: "Add an app".into(),
-                options: offered.iter().map(|(name, _)| name.clone()).collect(),
-                picked: offered.len(),
+                apps: offered
+                    .iter()
+                    .map(|(name, icon, _)| (name.clone(), icon.clone()))
+                    .collect(),
                 pick: Rc::new(move |this, index, _, cx| {
-                    if let Some((_, id)) = offered.get(index) {
+                    if let Some((_, _, id)) = offered.get(index) {
                         let id = id.clone();
                         this.edit_bypass_apps(cx, move |apps| {
                             if !apps.iter().any(|app| app.eq_ignore_ascii_case(&id)) {
