@@ -55,6 +55,9 @@ impl Settings {
             .opacity(appear)
             .flex()
             .flex_col()
+            // The page under it neither scrolls nor answers through it: a
+            // drag on its list moves only the list.
+            .occlude()
             .on_click(|_, _, cx| cx.stop_propagation());
         match dialog {
             Dialog::Pick {
