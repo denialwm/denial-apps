@@ -141,6 +141,36 @@ that reports a level and nothing else is left out. The page has the level
 and what the battery is doing (charging and until when, or the time left),
 then its health, charge cycles, temperature and power.
 
+The charging bypass (`src/bypass.rs`, `src/settings/charging.rs`) takes the
+place of UPower's charge limit and of the Bypass charging switch on a phone
+whose kernel can hold the battery's charge for it (a power supply with
+`charge_hold_floor`, read once at start). It has its own screen, opened from a
+row in the "Charging" section at the top of the Power page; the Battery page
+does not show it. Phonewave's `charge-bypassd` (`org.chargebypass`) serves it.
+On such a phone neither UPower's row nor the switch is shown, also while the
+service has not answered yet (nothing shows) or is stopped (the screen says
+so): they would set what the bypass sets, and the bypass would set it back. A
+phone that cannot hold the charge so keeps them on the Battery and Power
+pages.
+
+The screen has four sections. "Bypass controls" holds the master switch,
+"Charging bypass", and under it "Bypass now", a switch that only a tap flips
+(it does not follow the apps or the charge limit: the status reports those),
+which holds the charge until it is switched off or the charger is unplugged.
+"Bypass status" says what the bypass is doing: a word (holding the charge,
+waiting, not holding, off) and the line that says why it holds or what it
+waits for. "Bypass levels" has the charge limit switch with its level, the
+lowest level to bypass at and the margin; the levels start a margin above the
+kernel's own floor, which the service reports. "Bypass apps" lists the apps
+whose being open holds it, each with its icon, found through its desktop entry
+as the Apps page finds them (an app added by hand has a plain tile), and "Add
+an app", which opens a list of the launchers the service knows, with their
+icons, and chooses the one tapped. A tap on an app asks before removing it.
+Each number is a slider that tells the service when the finger lets go. With
+the master switch off every other row is faint and does nothing, as the service
+refuses those changes. The service decides; this page tells it what was chosen
+and shows what it reports.
+
 About phone is real (`src/about.rs`, `src/settings/phone.rs`): the model
 and Denial's version (deniald's `denial.version`) at the top, then the
 phone's name, its number (dmail's `Modem1.Number`, as the SIM holds it), its

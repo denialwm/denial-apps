@@ -2,6 +2,7 @@ mod about;
 mod apps;
 mod battery;
 mod bluetooth;
+mod bypass;
 mod catalog;
 mod clock;
 mod countries;

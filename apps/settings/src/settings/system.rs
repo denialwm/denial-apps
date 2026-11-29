@@ -481,15 +481,25 @@ impl Settings {
         parts
     }
 
-    pub(super) fn app_row(&self, app: &apps::App, (first, last): (bool, bool)) -> Stateful<Div> {
-        let radius = px(self.look.group_radius());
-        let picture = match &app.icon {
+    /// An app's icon, in a square of the icon size, or a plain tile where it
+    /// has none.
+    pub(super) fn app_picture(&self, icon: Option<&std::path::PathBuf>) -> gpui::AnyElement {
+        let picture = match icon {
             Some(path) => img(path.clone())
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
             None => self.tile(Icon::Apps, APP_ICON).into_any_element(),
         };
+        div()
+            .flex_none()
+            .size(px(APP_ICON))
+            .child(picture)
+            .into_any_element()
+    }
+
+    pub(super) fn app_row(&self, app: &apps::App, (first, last): (bool, bool)) -> Stateful<Div> {
+        let radius = px(self.look.group_radius());
         div()
             .id(SharedString::from(app.id.clone()))
             .flex()
@@ -499,7 +509,7 @@ impl Settings {
             .py(px(10.))
             .when(first, |row| row.rounded_t(radius))
             .when(last, |row| row.rounded_b(radius))
-            .child(div().flex_none().size(px(APP_ICON)).child(picture))
+            .child(self.app_picture(app.icon.as_ref()))
             .child(div().flex_1().min_w_0().truncate().child(app.name.clone()))
     }
 }

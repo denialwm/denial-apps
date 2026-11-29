@@ -7,6 +7,7 @@
 
 mod android;
 mod bound;
+mod charging;
 mod cellular;
 mod call_volume;
 mod developer;
@@ -58,6 +59,7 @@ use gpui::{
 use crate::about;
 use crate::apps;
 use crate::battery;
+use crate::bypass;
 use crate::bluetooth;
 use crate::catalog::{self, Content, Page};
 use crate::clock;
@@ -105,6 +107,8 @@ enum Screen {
     MonitorWallpapers,
     /// The fingers that unlock the phone.
     Fingers,
+    /// The charging bypass, opened from the Power page.
+    Bypass,
     /// The time zones to pick from.
     Zones,
     /// The countries the Wi-Fi rules can follow.
@@ -123,6 +127,7 @@ impl PartialEq for Screen {
             | (Screen::Wallpapers, Screen::Wallpapers)
             | (Screen::MonitorWallpapers, Screen::MonitorWallpapers)
             | (Screen::Fingers, Screen::Fingers)
+            | (Screen::Bypass, Screen::Bypass)
             | (Screen::Zones, Screen::Zones)
             | (Screen::Countries, Screen::Countries) => true,
             (Screen::Page(a), Screen::Page(b)) => std::ptr::eq(*a, *b),
@@ -146,6 +151,7 @@ impl Screen {
             Screen::Wallpapers => "wallpapers",
             Screen::MonitorWallpapers => "monitor-wallpapers",
             Screen::Fingers => "fingers",
+            Screen::Bypass => "bypass",
             Screen::Zones => "zones",
             Screen::Countries => "countries",
             Screen::AndroidApp { .. } => "android-app",
@@ -341,6 +347,12 @@ enum Dialog {
         title: SharedString,
         options: Vec<SharedString>,
         picked: usize,
+        pick: OnPick,
+    },
+    /// One of a list of apps, each with its icon.
+    PickApp {
+        title: SharedString,
+        options: Vec<(SharedString, Option<std::path::PathBuf>)>,
         pick: OnPick,
     },
     /// Something that cannot be undone.
@@ -678,6 +690,7 @@ pub struct Settings {
     power: Power,
     /// The device's own lights, read once: they are part of it.
     lights: Vec<crate::lights::Light>,
+    bypass: charging::Bypass,
     denial: Denial,
     display_controls: display_controls::DisplayControls,
     output_modes: output_modes::OutputModes,
@@ -713,6 +726,7 @@ pub struct Settings {
     _mobile: Task<()>,
     _location: Task<()>,
     _power: Task<()>,
+    _bypass: Task<()>,
     _display: Task<()>,
     /// Reading the panel again every second, while the Display page shows.
     reading_panel: Option<Task<()>>,
@@ -946,6 +960,8 @@ impl Settings {
                 lights
             },
             _power: cx.spawn(async move |this, cx| Self::follow_power(this, cx).await),
+            bypass: charging::Bypass::new(bypass::capable()),
+            _bypass: cx.spawn(async move |this, cx| Self::follow_bypass(this, cx).await),
             denial: Denial {
                 link: denial::Link::new(),
                 document: None,
@@ -1142,6 +1158,22 @@ impl Settings {
         }
     }
 
+    /// Follows the charging bypass service for as long as the window lives.
+    async fn follow_bypass(this: WeakEntity<Self>, cx: &mut AsyncApp) {
+        let (updates, received) = async_channel::unbounded();
+        let _follow = cx.background_spawn(bypass::follow(updates));
+        while let Ok(state) = received.recv().await {
+            let taken = this.update(cx, |view, cx| {
+                view.bypass.state = state;
+                view.bypass.read = true;
+                cx.notify();
+            });
+            if taken.is_err() {
+                return;
+            }
+        }
+    }
+
     /// Follows BlueZ for as long as the window lives, and answers its
     /// pairing questions.
     async fn follow_bluetooth(this: WeakEntity<Self>, cx: &mut gpui::AsyncWindowContext) {
@@ -1233,7 +1265,7 @@ impl Settings {
         if self.screen.is_page("storage") {
             self.read_storage(cx);
         }
-        if self.screen.is_page("apps") || self.screen.is_page("permissions") || self.screen.is_page("location") || self.screen.is_page("environment") || self.screen.is_page("shortcuts") {
+        if self.screen == Screen::Bypass || self.screen.is_page("apps") || self.screen.is_page("permissions") || self.screen.is_page("location") || self.screen.is_page("environment") || self.screen.is_page("shortcuts") {
             self.read_apps(cx);
         }
         if self.screen.is_page("time") || self.screen == Screen::Countries {
@@ -1382,6 +1414,7 @@ impl Settings {
                 catalog::page("monitor").map_or(Screen::Home, Screen::Page)
             }
             Screen::Fingers => catalog::page("security").map_or(Screen::Home, Screen::Page),
+            Screen::Bypass => catalog::page("power").map_or(Screen::Home, Screen::Page),
             Screen::Zones | Screen::Countries => {
                 catalog::page("time").map_or(Screen::Home, Screen::Page)
             }
@@ -1572,7 +1605,8 @@ impl Settings {
                     parts
                 }
                 Content::Settings(sections) if page.id == "power" => {
-                    let mut parts = self.charge_limit_parts(layer, cx);
+                    let mut parts = self.bypass_entry(layer, cx);
+                    parts.extend(self.charge_limit_parts(layer, cx));
                     parts.extend(self.page(sections, layer, cx));
                     parts
                 }
@@ -1611,6 +1645,7 @@ impl Settings {
                 self.wallpapers_screen(width, layer, cx)
             }
             Screen::Fingers => self.fingers_screen(layer, cx),
+            Screen::Bypass => self.bypass_screen(layer, cx),
             Screen::Zones => self.zones_screen(layer, cx),
             Screen::Countries => self.countries_screen(layer, cx),
             Screen::AndroidApp { package } => self.android_app_screen(package, layer, cx),
@@ -1847,6 +1882,7 @@ impl Settings {
             Screen::Wallpapers => "Wallpaper".into(),
             Screen::MonitorWallpapers => "Monitor wallpaper".into(),
             Screen::Fingers => "Fingerprint".into(),
+            Screen::Bypass => "Charging bypass".into(),
             Screen::Zones => "Time zone".into(),
             Screen::Countries => "Country or region".into(),
             Screen::AndroidApp { package } => self

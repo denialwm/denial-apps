@@ -8,6 +8,7 @@ use std::time::Duration;
 use denial_look_gpui::{Icon, island};
 use gpui::{Context, Div, SharedString, prelude::*};
 
+use super::charging::Control;
 use super::{Layer, Settings};
 use crate::battery::{self, Battery, Charge};
 
@@ -76,8 +77,14 @@ impl Settings {
     }
 
     /// The charge limits UPower offers, then bypass charging where the
-    /// battery's driver offers it.
+    /// battery's driver offers it. Where the kernel holds the charge for the
+    /// charging bypass, which has its own screen opened from the Power page,
+    /// neither is shown, whether or not its service runs: they would set what
+    /// the bypass sets, and the bypass would set it back.
     pub(super) fn charge_limit_parts(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
+        if self.control() != Control::Upower {
+            return Vec::new();
+        }
         let Some(state) = self.power.state.as_ref().filter(|state| {
             !state.charge_limits.is_empty() || !state.charge_holds.is_empty()
         }) else {
