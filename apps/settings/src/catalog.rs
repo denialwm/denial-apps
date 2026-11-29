@@ -584,9 +584,18 @@ pub static GROUPS: &[Group] = &[
                             .denial("power.idleLockEnabled"),
                         item("power.lockTimeout", "Idle lock timeout", Kind::Opens)
                             .from(Source::Own).only("power.lock", &[1]),
-                        // A computer with a battery keeps a set for each power
-                        // source, the tabs choosing which one these rows show;
-                        // one without a battery has the plugged-in set alone.
+                        item("power.idleSleep", "Sleep with", Kind::Opens)
+                            .from(Source::Own),
+                        item("power.suspendMode", "Suspend mode", Kind::Opens)
+                            .from(Source::Own),
+                        item("power.idleInhibit", "Idle inhibition", Kind::Info(""))
+                            .icon(Icon::Info)
+                            .detail("Application activity such as video playback can temporarily pause these timers."),
+                    ]),
+                    // A computer with a battery keeps a set for each power
+                    // source, the tabs choosing which one the card shows; one
+                    // without a battery has the plugged-in set alone.
+                    section("Display and sleep", &[
                         item("power.idleSource", "", Kind::Segmented(&["Plugged in", "On battery"], 0))
                             .from(Source::Made),
                         item("power.display", "Turn off display when idle", Kind::Toggle(true))
@@ -606,13 +615,6 @@ pub static GROUPS: &[Group] = &[
                             .from(Source::Own),
                         item("power.batterySuspendTimeout", "Idle sleep timeout", Kind::Opens)
                             .from(Source::Own).only("power.batterySuspend", &[1]),
-                        item("power.idleSleep", "Sleep with", Kind::Opens)
-                            .from(Source::Own),
-                        item("power.suspendMode", "Suspend mode", Kind::Opens)
-                            .from(Source::Own),
-                        item("power.idleInhibit", "Idle inhibition", Kind::Info(""))
-                            .icon(Icon::Info)
-                            .detail("Application activity such as video playback can temporarily pause these timers."),
                     ]),
                     section("Power button", &[
                         item("power.press", "Short press", Kind::Opens).from(Source::Own),

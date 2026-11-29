@@ -205,6 +205,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Sleep when idle", "空闲时睡眠"),
     ("Idle sleep timeout", "空闲睡眠超时"),
     ("Sleep with", "睡眠方式"),
+    ("Display and sleep", "显示与睡眠"),
     ("Color profile", "颜色配置文件"),
     ("Choose a profile file", "选择配置文件"),
     ("No profile", "不使用配置文件"),
