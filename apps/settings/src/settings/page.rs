@@ -502,7 +502,8 @@ impl Settings {
         )
     }
 
-    /// The options side by side, the picked one in the accent.
+    /// The options side by side, the picked one in the accent. Named by its
+    /// options: two on one page keep their taps and markers apart.
     pub(super) fn segmented(
         &self,
         options: &'static [&'static str],
@@ -510,7 +511,7 @@ impl Settings {
         live: bool,
         cx: &mut Context<Self>,
         pick: OnPick,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let radius = px(nested_radius(control_radius(&self.look).as_f32(), 3.0));
         let count = options.len().max(1) as f32;
         let accent = solid(self.look.accent);
@@ -567,6 +568,7 @@ impl Settings {
             }
         });
         div()
+            .id(ElementId::Name(options.join("/").into()))
             .relative()
             .flex()
             .p(px(SEGMENT_GAP))

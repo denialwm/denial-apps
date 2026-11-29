@@ -107,13 +107,13 @@ impl Settings {
         let live = layer.live();
         let mut parts = Vec::new();
         if self.screen == Screen::Wallpapers {
-            parts.push(self.segmented(
+            parts.push(div().child(self.segmented(
                 &["Desktop", "Lock screen"],
                 usize::from(shown.lock_screen),
                 live && shown.online.downloading.is_none(),
                 cx,
                 Rc::new(|this, option, _, cx| this.pick_wallpaper_target(option == 1, cx)),
-            ));
+            )));
         }
         if shown.lock_screen {
             parts.push(self.lock_wallpaper_island(width, live, cx));
