@@ -1,8 +1,8 @@
 //! The Battery page: the level and what the battery is doing, then how worn
 //! it is. UPower supplies the battery readings and charge-limit controls.
-//! Bypass charging is Denial's: Settings keeps the switch and its apps in
-//! Denial's document (`charging.bypass`, `charging.bypassApps`), and Denial
-//! holds the charge through the battery's driver.
+//! Bypass charging is Denial's: Settings keeps its switches, its apps and
+//! its floor in Denial's document (`charging.*`), and Denial holds the
+//! charge through the battery's driver.
 
 use denial_look::words::{fill, tr};
 use std::time::Duration;
@@ -20,10 +20,20 @@ use crate::apps::App;
 use crate::battery::{self, Battery, Charge};
 use crate::denial;
 
-/// Bypass charging, on or off, in Denial's document.
+/// Bypass charging now, until the charger is pulled, in Denial's document.
 const BYPASS: &str = "charging.bypass";
-/// The apps bypass charging waits for, by the app id their windows carry.
+/// Bypass charging while one of the apps is on screen.
+const BYPASS_FOR_APPS: &str = "charging.bypassForApps";
+/// The apps it waits for, by the app id their windows carry.
 const BYPASS_APPS: &str = "charging.bypassApps";
+/// Also while another session has the screen, as a game on its own display.
+const BYPASS_OTHER_SESSIONS: &str = "charging.bypassOtherSessions";
+/// Below it, in percent, a held battery charges; Denial's default is 20.
+const BYPASS_FLOOR: &str = "charging.bypassFloor";
+/// Points it charges above the floor before it holds again; 10 by default.
+const BYPASS_MARGIN: &str = "charging.bypassMargin";
+const FLOORS: [u64; 7] = [10, 15, 20, 25, 30, 40, 50];
+const MARGINS: [u64; 5] = [5, 10, 15, 20, 30];
 
 impl Settings {
     /// The Battery page's islands, top to bottom: the level, then the
@@ -106,6 +116,10 @@ impl Settings {
         }
         if state.can_hold {
             parts.push(self.bypass_group(layer, cx));
+            parts.push(self.bypass_apps_group(layer, cx));
+            if self.flag(BYPASS) || self.flag(BYPASS_FOR_APPS) {
+                parts.push(self.bypass_floor_group(layer, cx));
+            }
         }
         parts
     }
@@ -155,17 +169,14 @@ impl Settings {
         })
     }
 
-    /// Bypass charging: its switch, the apps it waits for, and a row to add
-    /// one. Each line says when the bypass ends: with no app, when the
-    /// charger is pulled; with apps, never by itself.
+    /// Bypass charging now: the switch, which pulling the charger turns off.
     fn bypass_group(&self, layer: Layer, cx: &mut Context<Self>) -> Div {
-        let on = self.bypass();
-        let apps = self.bypass_apps();
+        let on = self.flag(BYPASS);
         let live = layer.live() && self.denial.document.is_some();
-        let detail = match (on, apps.is_empty()) {
-            (false, _) => tr("Run from the charger and leave the battery as it is."),
-            (true, true) => tr("On until you unplug the charger."),
-            (true, false) => tr("On while one of these apps is on screen."),
+        let detail = if on {
+            tr("On until you unplug the charger.")
+        } else {
+            tr("Run from the charger and leave the battery as it is.")
         };
         let switch = self
             .row(
@@ -173,13 +184,54 @@ impl Settings {
                 Some(Icon::Battery),
                 tr("Bypass charging"),
                 Some(detail.into()),
+                (true, true),
+            )
+            .child(self.toggle(on));
+        island(&self.look).child(self.live(switch, live, cx, move |this, _, cx| {
+            this.change(
+                "Bypass charging",
+                move |document| denial::put(document, BYPASS, json!(!on)),
+                cx,
+            )
+        }))
+    }
+
+    /// Bypass charging for apps: its switch, another session, the apps it
+    /// waits for, and a row to add one. It stays on across chargers.
+    fn bypass_apps_group(&self, layer: Layer, cx: &mut Context<Self>) -> Div {
+        let on = self.flag(BYPASS_FOR_APPS);
+        let sessions = self.flag(BYPASS_OTHER_SESSIONS);
+        let apps = self.bypass_apps();
+        let live = layer.live() && self.denial.document.is_some();
+        let switch = self
+            .row(
+                "bypass-for-apps",
+                Some(Icon::Apps),
+                tr("Bypass for apps"),
+                Some(tr("While one of these is on screen, also after you unplug.").into()),
                 (true, false),
             )
             .child(self.toggle(on));
         let switch = self.live(switch, live, cx, move |this, _, cx| {
             this.change(
                 "Bypass charging",
-                move |document| denial::put(document, BYPASS, json!(!on)),
+                move |document| denial::put(document, BYPASS_FOR_APPS, json!(!on)),
+                cx,
+            )
+        });
+        let session = self
+            .row(
+                "bypass-other-sessions",
+                Some(Icon::Gamepad),
+                tr("Another session"),
+                Some(tr("A game started on a display of its own").into()),
+                (false, false),
+            )
+            .child(self.toggle(sessions));
+        let session = self.live(session, live, cx, move |this, _, cx| {
+            this.change(
+                "Bypass charging",
+                move |document| denial::put(document, BYPASS_OTHER_SESSIONS, json!(!sessions)),
                 cx,
             )
         });
@@ -189,14 +241,17 @@ impl Settings {
                 "bypass-add",
                 Some(Icon::Plus),
                 tr("Add an app"),
-                Some(tr("Then the bypass stays on when you unplug.").into()),
+                None,
                 (false, true),
             )
             .child(self.chevron());
         let add = self.live(add, live, cx, |this, _, cx| this.pick_bypass_app(cx));
 
         let indent = ROW_PAD + APP_ICON + ROW_GAP;
-        let mut group = island(&self.look).child(switch);
+        let mut group = island(&self.look)
+            .child(switch)
+            .child(self.separator(indent))
+            .child(session);
         for id in apps {
             let found = self
                 .installed
@@ -208,6 +263,74 @@ impl Settings {
                 .child(self.bypass_app_row(id, found, live, cx));
         }
         group.child(self.separator(0.)).child(add)
+    }
+
+    /// The floor under a held battery and the margin it charges back.
+    fn bypass_floor_group(&self, layer: Layer, cx: &mut Context<Self>) -> Div {
+        let live = layer.live() && self.denial.document.is_some();
+        let floor = self.number(BYPASS_FLOOR, 20);
+        let margin = self.number(BYPASS_MARGIN, 10);
+        let floor_row = self
+            .row(
+                "bypass-floor",
+                Some(Icon::Battery),
+                tr("Charge again below"),
+                Some(tr("When a game draws more than the charger gives").into()),
+                (true, false),
+            )
+            .child(self.value(format!("{floor}%")))
+            .child(self.chevron());
+        let floor_row = self.live(floor_row, live, cx, move |this, _, cx| {
+            this.pick_number("Charge again below", BYPASS_FLOOR, &FLOORS, floor, cx)
+        });
+        let margin_row = self
+            .row(
+                "bypass-margin",
+                Some(Icon::Plus),
+                tr("Charge up by"),
+                Some(tr("Then the bypass holds again").into()),
+                (false, true),
+            )
+            .child(self.value(format!("{margin}%")))
+            .child(self.chevron());
+        let margin_row = self.live(margin_row, live, cx, move |this, _, cx| {
+            this.pick_number("Charge up by", BYPASS_MARGIN, &MARGINS, margin, cx)
+        });
+        island(&self.look)
+            .child(floor_row)
+            .child(self.separator(0.))
+            .child(margin_row)
+    }
+
+    /// Picks one of `options`, in percent, for `key`.
+    fn pick_number(
+        &mut self,
+        title: &'static str,
+        key: &'static str,
+        options: &'static [u64],
+        current: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.show(
+            Dialog::Pick {
+                title: title.into(),
+                options: options.iter().map(|n| format!("{n}%").into()).collect(),
+                picked: options
+                    .iter()
+                    .position(|&n| n == current)
+                    .unwrap_or(options.len()),
+                pick: Rc::new(move |this, index, _, cx| {
+                    if let Some(&n) = options.get(index) {
+                        this.change(
+                            "Bypass charging",
+                            move |document| denial::put(document, key, json!(n)),
+                            cx,
+                        );
+                    }
+                }),
+            },
+            cx,
+        );
     }
 
     /// One app bypass charging waits for, with a button that takes it off.
@@ -247,9 +370,14 @@ impl Settings {
             ))
     }
 
-    /// Whether bypass charging is on.
-    fn bypass(&self) -> bool {
-        self.kept(BYPASS).and_then(Value::as_bool).unwrap_or(false)
+    /// A switch of bypass charging, as kept; off when missing.
+    fn flag(&self, key: &str) -> bool {
+        self.kept(key).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    /// A number of bypass charging, as kept, or Denial's default.
+    fn number(&self, key: &str, default: u64) -> u64 {
+        self.kept(key).and_then(Value::as_u64).unwrap_or(default)
     }
 
     /// The apps bypass charging waits for, as kept.
