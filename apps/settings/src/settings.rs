@@ -113,6 +113,11 @@ enum Screen {
     AndroidApp {
         package: SharedString,
     },
+    /// Battery and charging: the level, the charge limit and bypass
+    /// charging, opened from Power or from Battery.
+    Charging {
+        from_battery: bool,
+    },
 }
 
 impl PartialEq for Screen {
@@ -124,7 +129,8 @@ impl PartialEq for Screen {
             | (Screen::MonitorWallpapers, Screen::MonitorWallpapers)
             | (Screen::Fingers, Screen::Fingers)
             | (Screen::Zones, Screen::Zones)
-            | (Screen::Countries, Screen::Countries) => true,
+            | (Screen::Countries, Screen::Countries)
+            | (Screen::Charging { .. }, Screen::Charging { .. }) => true,
             (Screen::Page(a), Screen::Page(b)) => std::ptr::eq(*a, *b),
             (Screen::Network { id: a, .. }, Screen::Network { id: b, .. }) => a == b,
             (Screen::Device { path: a }, Screen::Device { path: b }) => a == b,
@@ -149,6 +155,18 @@ impl Screen {
             Screen::Zones => "zones",
             Screen::Countries => "countries",
             Screen::AndroidApp { .. } => "android-app",
+            Screen::Charging { .. } => "charging",
+        }
+    }
+
+    /// The page with id `id`, or the screen named `charging`, which other
+    /// programs open as a page.
+    fn named(id: &str) -> Option<Self> {
+        match id {
+            "charging" => Some(Screen::Charging {
+                from_battery: false,
+            }),
+            _ => catalog::page(id).map(Screen::Page),
         }
     }
 
@@ -876,8 +894,8 @@ impl Settings {
         let developer = developer::Developer::at_start();
         let screen = page
             .as_deref()
-            .and_then(catalog::page)
-            .map_or(Screen::Home, Screen::Page);
+            .and_then(Screen::named)
+            .unwrap_or(Screen::Home);
         let font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
         let arrival = Arrival {
             clock: look.tween(0),
@@ -1180,8 +1198,8 @@ impl Settings {
     /// Shows the page with id `id` when asked from outside, by
     /// `settings <page>` while Settings runs.
     pub fn show_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match catalog::page(id) {
-            Some(page) => self.open(Screen::Page(page), window, cx),
+        match Screen::named(id) {
+            Some(screen) => self.open(screen, window, cx),
             None => eprintln!("settings: no page {id}"),
         }
     }
@@ -1237,7 +1255,7 @@ impl Settings {
         if self.screen.is_page("storage") {
             self.read_storage(cx);
         }
-        if self.screen.is_page("apps") || self.screen.is_page("battery") || self.screen.is_page("power") || self.screen.is_page("permissions") || self.screen.is_page("location") || self.screen.is_page("environment") || self.screen.is_page("shortcuts") {
+        if self.screen.is_page("apps") || self.screen.is_page("battery") || self.screen.is_page("power") || self.screen.is_page("permissions") || self.screen.is_page("location") || self.screen.is_page("environment") || self.screen.is_page("shortcuts") || matches!(self.screen, Screen::Charging { .. }) {
             self.read_apps(cx);
         }
         if self.screen.is_page("time") || self.screen == Screen::Countries {
@@ -1391,6 +1409,10 @@ impl Settings {
             }
             Screen::AndroidApp { .. } => {
                 catalog::page("android").map_or(Screen::Home, Screen::Page)
+            }
+            Screen::Charging { from_battery } => {
+                catalog::page(if *from_battery { "battery" } else { "power" })
+                    .map_or(Screen::Home, Screen::Page)
             }
             Screen::Home | Screen::Page(_) => Screen::Home,
         }
@@ -1576,7 +1598,7 @@ impl Settings {
                     parts
                 }
                 Content::Settings(sections) if page.id == "power" => {
-                    let mut parts = self.charge_limit_parts(layer, cx);
+                    let mut parts = self.charging_link(false, layer, cx);
                     parts.extend(self.page(sections, layer, cx));
                     parts
                 }
@@ -1618,6 +1640,7 @@ impl Settings {
             Screen::Zones => self.zones_screen(layer, cx),
             Screen::Countries => self.countries_screen(layer, cx),
             Screen::AndroidApp { package } => self.android_app_screen(package, layer, cx),
+            Screen::Charging { from_battery } => self.charging_screen(*from_battery, layer, cx),
         }
     }
 
@@ -1853,6 +1876,7 @@ impl Settings {
             Screen::Fingers => "Fingerprint".into(),
             Screen::Zones => "Time zone".into(),
             Screen::Countries => "Country or region".into(),
+            Screen::Charging { .. } => "Battery and charging".into(),
             Screen::AndroidApp { package } => self
                 .android_app(package)
                 .map(|app| app.name.clone().into())

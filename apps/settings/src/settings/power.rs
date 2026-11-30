@@ -13,9 +13,8 @@ use denial_look_gpui::{Icon, island};
 use gpui::{Context, Div, ObjectFit, SharedString, Stateful, img, prelude::*, px};
 use serde_json::{Value, json};
 
-use super::parts::{ROW_GAP, ROW_PAD};
-use super::system::APP_ICON;
-use super::{Dialog, Layer, Settings};
+use super::parts::{CARD_INSET, ROW_GAP, ROW_PAD, TILE};
+use super::{Dialog, Layer, Screen, Settings};
 use crate::apps::App;
 use crate::battery::{self, Battery, Charge};
 use crate::denial;
@@ -52,7 +51,7 @@ impl Settings {
         };
         let Some(battery) = &state.battery else {
             if !state.charge_limits.is_empty() || state.can_hold {
-                return self.charge_limit_parts(layer, cx);
+                return self.charging_link(true, layer, cx);
             }
             return vec![self.missing(
                 Icon::Battery,
@@ -95,42 +94,118 @@ impl Settings {
                 }),
             );
         }
-        parts.extend(self.charge_limit_parts(layer, cx));
+        parts.extend(self.charging_link(true, layer, cx));
         parts
     }
 
-    /// The charge limits UPower offers, then bypass charging where the
-    /// battery's driver offers it.
-    pub(super) fn charge_limit_parts(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
-        let Some(state) = self
-            .power
-            .state
-            .as_ref()
-            .filter(|state| !state.charge_limits.is_empty() || state.can_hold)
-        else {
+    /// The row that opens Battery and charging, saying how things stand:
+    /// on Power with the level, on Battery, which shows the level itself,
+    /// only where the battery can be limited or held.
+    pub(super) fn charging_link(
+        &self,
+        from_battery: bool,
+        layer: Layer,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let Some(state) = &self.power.state else {
             return Vec::new();
         };
-        let mut parts = vec![self.chip_row("Charging limits")];
-        if !state.charge_limits.is_empty() {
-            parts.push(self.charge_limit_group(state, layer, cx));
+        let controls = !state.charge_limits.is_empty() || state.can_hold;
+        if !controls && (from_battery || state.battery.is_none()) {
+            return Vec::new();
+        }
+        let mut said: Vec<String> = Vec::new();
+        if !from_battery && let Some(battery) = &state.battery {
+            said.push(percent(battery.level));
+        }
+        if let Some(end) = state
+            .charge_limits
+            .iter()
+            .find(|limit| limit.enabled)
+            .and_then(|limit| limit.end)
+        {
+            said.push(fill("Stops at {end}%", &[("end", &end.to_string())]));
         }
         if state.can_hold {
-            parts.push(self.bypass_group(layer, cx));
-            parts.push(self.bypass_apps_group(layer, cx));
-            if self.flag(BYPASS) || self.flag(BYPASS_FOR_APPS) {
-                parts.push(self.bypass_floor_group(layer, cx));
+            if self.flag(BYPASS) {
+                said.push(tr("Bypass on").to_owned());
+            } else if self.flag(BYPASS_FOR_APPS) {
+                said.push(tr("Bypass for apps").to_owned());
             }
+        }
+        let title = if from_battery {
+            "Charging options"
+        } else {
+            "Battery and charging"
+        };
+        let row = self
+            .row(
+                "charging",
+                Some(Icon::Battery),
+                tr(title),
+                (!said.is_empty()).then(|| said.join(" · ").into()),
+                (true, true),
+            )
+            .child(self.chevron());
+        let row = self.live(row, layer.live(), cx, move |this, window, cx| {
+            this.open(Screen::Charging { from_battery }, window, cx)
+        });
+        vec![island(&self.look).child(row)]
+    }
+
+    /// Battery and charging: the level when opened from Power, then a card
+    /// for each thing the battery can do: stop at a limit, run from the
+    /// charger, and how far a held battery may drain.
+    pub(super) fn charging_screen(
+        &self,
+        from_battery: bool,
+        layer: Layer,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let Some(state) = self.power.state.as_ref().filter(|_| self.power.read) else {
+            return Vec::new();
+        };
+        let mut parts = Vec::new();
+        if !from_battery && let Some(battery) = &state.battery {
+            parts.push(
+                island(&self.look).child(self.row(
+                    "level",
+                    Some(Icon::Battery),
+                    percent(battery.level),
+                    Some(doing(battery, state.plugged).into()),
+                    (true, true),
+                )),
+            );
+        }
+        if !state.charge_limits.is_empty() {
+            parts.push(self.charge_limit_card(state, layer, cx));
+        }
+        if state.can_hold {
+            parts.push(self.bypass_card(layer, cx));
+            if self.flag(BYPASS) || self.flag(BYPASS_FOR_APPS) {
+                parts.push(self.floor_card(layer, cx));
+            }
+        }
+        if parts.is_empty() {
+            parts.push(self.missing(
+                Icon::Battery,
+                "Nothing to set",
+                "This battery offers no charge limit and no bypass",
+            ));
         }
         parts
     }
 
-    fn charge_limit_group(
+    /// The charge limits UPower offers, under their heading.
+    fn charge_limit_card(
         &self,
         state: &battery::State,
         layer: Layer,
         cx: &mut Context<Self>,
     ) -> Div {
-        self.rows_island(state.charge_limits.iter(), 0., |limit, ends| {
+        let count = state.charge_limits.len();
+        let mut card = self.labelled("Charge limit");
+        for (ix, limit) in state.charge_limits.iter().enumerate() {
             let detail = match (limit.start, limit.end, limit.firmware_optimized) {
                 (Some(start), Some(end), _) => fill(
                     "Resume charging below {start}% and stop at {end}%.",
@@ -144,7 +219,7 @@ impl Settings {
                 (_, _, true) => tr("Firmware chooses the charging pattern.").to_owned(),
                 _ => tr("Limit the full charge level to reduce battery wear.").to_owned(),
             };
-            let title = if state.charge_limits.len() == 1 || limit.name.is_empty() {
+            let title = if count == 1 || limit.name.is_empty() {
                 tr("Limit battery charging").to_owned()
             } else {
                 fill("Limit charging for {battery}", &[("battery", &limit.name)])
@@ -152,80 +227,94 @@ impl Settings {
             let row = self
                 .row(
                     SharedString::from(format!("charge-limit:{}", limit.path)),
-                    Some(Icon::Battery),
+                    None,
                     title,
                     Some(detail.into()),
-                    ends,
+                    (false, ix + 1 == count),
                 )
                 .child(self.toggle(limit.enabled));
             let path = limit.path.clone();
             let enabled = !limit.enabled;
-            self.live(
+            if ix > 0 {
+                card = card.child(self.separator(ROW_PAD));
+            }
+            card = card.child(self.live(
                 row,
                 layer.live() && !self.power.changing_limits.contains(&path),
                 cx,
                 move |this, _, cx| this.set_charge_limit(path.clone(), enabled, cx),
-            )
-        })
+            ));
+        }
+        card
     }
 
-    /// Bypass charging now: the switch, which pulling the charger turns off.
-    fn bypass_group(&self, layer: Layer, cx: &mut Context<Self>) -> Div {
-        let on = self.flag(BYPASS);
+    /// Bypass charging: what it is, then its two switches, now and for
+    /// apps; under the second, set into the card, what it waits for.
+    fn bypass_card(&self, layer: Layer, cx: &mut Context<Self>) -> Div {
+        let now = self.flag(BYPASS);
+        let for_apps = self.flag(BYPASS_FOR_APPS);
         let live = layer.live() && self.denial.document.is_some();
-        let detail = if on {
-            tr("On until you unplug the charger.")
-        } else {
-            tr("Run from the charger and leave the battery as it is.")
-        };
-        let switch = self
+
+        let now_row = self
             .row(
                 "bypass",
-                Some(Icon::Battery),
-                tr("Bypass charging"),
-                Some(detail.into()),
-                (true, true),
+                None,
+                tr("Now"),
+                Some(tr("Until you unplug the charger.").into()),
+                (false, false),
             )
-            .child(self.toggle(on));
-        island(&self.look).child(self.live(switch, live, cx, move |this, _, cx| {
+            .child(self.toggle(now));
+        let now_row = self.live(now_row, live, cx, move |this, _, cx| {
             this.change(
                 "Bypass charging",
-                move |document| denial::put(document, BYPASS, json!(!on)),
-                cx,
-            )
-        }))
-    }
-
-    /// Bypass charging for apps: its switch, another session, the apps it
-    /// waits for, and a row to add one. It stays on across chargers.
-    fn bypass_apps_group(&self, layer: Layer, cx: &mut Context<Self>) -> Div {
-        let on = self.flag(BYPASS_FOR_APPS);
-        let sessions = self.flag(BYPASS_OTHER_SESSIONS);
-        let apps = self.bypass_apps();
-        let live = layer.live() && self.denial.document.is_some();
-        let switch = self
-            .row(
-                "bypass-for-apps",
-                Some(Icon::Apps),
-                tr("Bypass for apps"),
-                Some(tr("While one of these is on screen, also after you unplug.").into()),
-                (true, false),
-            )
-            .child(self.toggle(on));
-        let switch = self.live(switch, live, cx, move |this, _, cx| {
-            this.change(
-                "Bypass charging",
-                move |document| denial::put(document, BYPASS_FOR_APPS, json!(!on)),
+                move |document| denial::put(document, BYPASS, json!(!now)),
                 cx,
             )
         });
+        let apps_row = self
+            .row(
+                "bypass-for-apps",
+                None,
+                tr("For apps"),
+                Some(tr("While one of them is on screen, also after you unplug.").into()),
+                (false, !for_apps),
+            )
+            .child(self.toggle(for_apps));
+        let apps_row = self.live(apps_row, live, cx, move |this, _, cx| {
+            this.change(
+                "Bypass charging",
+                move |document| denial::put(document, BYPASS_FOR_APPS, json!(!for_apps)),
+                cx,
+            )
+        });
+
+        let card = self
+            .labelled("Bypass charging")
+            .child(self.explanation(
+                "The charger runs the phone, and the battery keeps its charge.",
+            ))
+            .child(now_row)
+            .child(self.separator(ROW_PAD))
+            .child(apps_row);
+        if for_apps {
+            card.child(self.bypass_apps_panel(live, cx))
+        } else {
+            card
+        }
+    }
+
+    /// What bypass for apps waits for, in a panel set into its card:
+    /// another session, the apps, and a row to add one.
+    fn bypass_apps_panel(&self, live: bool, cx: &mut Context<Self>) -> Div {
+        self.nested.set(true);
+        let sessions = self.flag(BYPASS_OTHER_SESSIONS);
         let session = self
             .row(
                 "bypass-other-sessions",
                 Some(Icon::Gamepad),
                 tr("Another session"),
                 Some(tr("A game started on a display of its own").into()),
-                (false, false),
+                (true, false),
             )
             .child(self.toggle(sessions));
         let session = self.live(session, live, cx, move |this, _, cx| {
@@ -235,48 +324,44 @@ impl Settings {
                 cx,
             )
         });
-
         let add = self
-            .row(
-                "bypass-add",
-                Some(Icon::Plus),
-                tr("Add an app"),
-                None,
-                (false, true),
-            )
+            .row("bypass-add", Some(Icon::Plus), tr("Add an app"), None, (false, true))
             .child(self.chevron());
         let add = self.live(add, live, cx, |this, _, cx| this.pick_bypass_app(cx));
 
-        let indent = ROW_PAD + APP_ICON + ROW_GAP;
-        let mut group = island(&self.look)
-            .child(switch)
-            .child(self.separator(indent))
+        let indent = ROW_PAD + TILE + ROW_GAP;
+        let mut panel = self
+            .panel()
+            .mx(px(CARD_INSET))
+            .mb(px(CARD_INSET))
             .child(session);
-        for id in apps {
+        for id in self.bypass_apps() {
             let found = self
                 .installed
                 .apps
                 .iter()
                 .find(|app| app_id(app).eq_ignore_ascii_case(&id));
-            group = group
+            panel = panel
                 .child(self.separator(indent))
                 .child(self.bypass_app_row(id, found, live, cx));
         }
-        group.child(self.separator(0.)).child(add)
+        let panel = panel.child(self.separator(indent)).child(add);
+        self.nested.set(false);
+        panel
     }
 
-    /// The floor under a held battery and the margin it charges back.
-    fn bypass_floor_group(&self, layer: Layer, cx: &mut Context<Self>) -> Div {
+    /// How far a held battery may drain, and how far it then charges.
+    fn floor_card(&self, layer: Layer, cx: &mut Context<Self>) -> Div {
         let live = layer.live() && self.denial.document.is_some();
         let floor = self.number(BYPASS_FLOOR, 20);
         let margin = self.number(BYPASS_MARGIN, 10);
         let floor_row = self
             .row(
                 "bypass-floor",
-                Some(Icon::Battery),
+                None,
                 tr("Charge again below"),
-                Some(tr("When a game draws more than the charger gives").into()),
-                (true, false),
+                None,
+                (false, false),
             )
             .child(self.value(format!("{floor}%")))
             .child(self.chevron());
@@ -284,22 +369,29 @@ impl Settings {
             this.pick_number("Charge again below", BYPASS_FLOOR, &FLOORS, floor, cx)
         });
         let margin_row = self
-            .row(
-                "bypass-margin",
-                Some(Icon::Plus),
-                tr("Charge up by"),
-                Some(tr("Then the bypass holds again").into()),
-                (false, true),
-            )
+            .row("bypass-margin", None, tr("Charge up by"), None, (false, true))
             .child(self.value(format!("{margin}%")))
             .child(self.chevron());
         let margin_row = self.live(margin_row, live, cx, move |this, _, cx| {
             this.pick_number("Charge up by", BYPASS_MARGIN, &MARGINS, margin, cx)
         });
-        island(&self.look)
+        self.labelled("While bypassed")
+            .child(self.explanation(
+                "A game can draw more than the charger gives. Then the battery charges a little and holds again.",
+            ))
             .child(floor_row)
-            .child(self.separator(0.))
+            .child(self.separator(ROW_PAD))
             .child(margin_row)
+    }
+
+    /// A line under a card's heading that says what the card is for.
+    fn explanation(&self, text: &'static str) -> Div {
+        gpui::div()
+            .px(px(ROW_PAD))
+            .pb(px(4.))
+            .text_size(px(13.))
+            .text_color(denial_look_gpui::solid(self.look.palette.secondary))
+            .child(denial_look_gpui::say(text))
     }
 
     /// Picks one of `options`, in percent, for `key`.
@@ -346,7 +438,7 @@ impl Settings {
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
-            None => self.tile(Icon::Apps, APP_ICON).into_any_element(),
+            None => self.tile(Icon::Apps, TILE).into_any_element(),
         };
         let name: SharedString = found
             .map_or_else(|| id.clone(), |app| app.name.clone())
@@ -359,7 +451,7 @@ impl Settings {
             .gap(px(ROW_GAP))
             .px(px(ROW_PAD))
             .py(px(10.))
-            .child(gpui::div().flex_none().size(px(APP_ICON)).child(picture))
+            .child(gpui::div().flex_none().size(px(TILE)).child(picture))
             .child(gpui::div().flex_1().min_w_0().truncate().child(name))
             .child(self.compact_icon(
                 format!("bypass-remove:{id}"),
