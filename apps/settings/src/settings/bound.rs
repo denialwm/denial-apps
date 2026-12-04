@@ -114,6 +114,14 @@ impl Settings {
         {
             return false;
         }
+        if item.key == "display.autoBrightness" && !crate::light_sensor::present() {
+            return false;
+        }
+        if item.key == "display.homeLabels"
+            && std::env::var("DENIAL_SHELL_PROFILE").as_deref() != Ok("mobile")
+        {
+            return false;
+        }
         // The editor is hosted by the mobile shell. Window size alone
         // also matches large desktop windows, whose shell ignores the action.
         if item.key == "style.lockLayout" {
