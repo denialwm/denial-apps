@@ -97,7 +97,7 @@ impl State {
                 self.orientation = Orientation::parse(value.downcast_ref::<&str>().unwrap_or(""))
             }
             "HasLight" => self.has_light = flag().unwrap_or(false),
-            "Light" => self.light = value.downcast_ref::<f64>().unwrap_or(0.0),
+            "Light" => self.light = value.downcast_ref::<f64>().unwrap_or(0.0).max(0.0),
             "HasProximity" => self.has_proximity = flag().unwrap_or(false),
             "Near" => self.near = flag().unwrap_or(false),
             "HasAccel" => self.has_accel = flag().unwrap_or(false),
