@@ -1025,7 +1025,8 @@ impl Manager {
     /// to do; then it waits for the requests it started.
     pub fn resume(&self) -> Result<()> {
         let store = &self.store;
-        let Some(_lock) = store.try_named_lock("resume.lock")? else {
+        // The last session's resume ends with that session.
+        let Some(lock) = store.named_lock("resume.lock", Duration::from_secs(10))? else {
             // Another resume already keeps the user informed.
             return Ok(());
         };
@@ -1087,6 +1088,8 @@ impl Manager {
             sleep: &std::thread::sleep,
         })
         .run();
+        // A rebuild it started goes on; the next resume reports it.
+        drop(lock);
         finish();
         outcome
     }

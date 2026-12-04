@@ -465,6 +465,20 @@ fn resume_restores_the_plugins_and_thanks_the_user() {
 }
 
 #[test]
+fn resume_ends_with_its_session() {
+    let fixture = Fixture::new();
+    let world = world(&fixture);
+    resume(&fixture, &world, |world| {
+        world.until(|world| !world.shown().is_empty());
+        world.emit(Event::Ended);
+    });
+    assert_eq!(
+        world.store.read("resume.json").unwrap()["outcome"],
+        "running"
+    );
+}
+
+#[test]
 fn resume_offers_recovery_once_then_later_logins_only_remind() {
     let fixture = Fixture::new();
     let world = world(&fixture);

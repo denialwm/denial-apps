@@ -109,8 +109,16 @@ impl Store {
     /// The manager lock. An operation that resumes after waiting may `wait`
     /// briefly for a short one, such as one Plugins started, to end.
     pub fn lock(&self, wait: Duration) -> Result<Lock> {
+        match self.named_lock("manager.lock", wait)? {
+            Some(lock) => Ok(lock),
+            None => fail(BUSY),
+        }
+    }
+
+    /// Takes `name`'s lock; None when someone still holds it after `wait`.
+    pub fn named_lock(&self, name: &str, wait: Duration) -> Result<Option<Lock>> {
         std::fs::create_dir_all(&self.root).map_err(|error| Error::file(&self.root, &error))?;
-        let path = self.file("manager.lock");
+        let path = self.file(name);
         let file = OpenOptions::new()
             .append(true)
             .create(true)
@@ -119,10 +127,10 @@ impl Store {
         let deadline = Instant::now() + wait;
         loop {
             if try_lock(&file)? {
-                return Ok(Lock { _file: file });
+                return Ok(Some(Lock { _file: file }));
             }
             if Instant::now() >= deadline {
-                return fail(BUSY);
+                return Ok(None);
             }
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -132,18 +140,6 @@ impl Store {
     pub fn exclusive<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
         let _lock = self.lock(Duration::ZERO)?;
         action()
-    }
-
-    /// Takes `name`'s lock if nobody holds it; None when someone does.
-    pub fn try_named_lock(&self, name: &str) -> Result<Option<Lock>> {
-        std::fs::create_dir_all(&self.root).map_err(|error| Error::file(&self.root, &error))?;
-        let path = self.file(name);
-        let file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&path)
-            .map_err(|error| Error::file(&path, &error))?;
-        Ok(try_lock(&file)?.then_some(Lock { _file: file }))
     }
 
     pub fn selection(&self) -> Result<Map> {

@@ -39,14 +39,8 @@ pub enum Event {
     Closed {
         id: u32,
     },
-}
-
-impl Event {
-    pub fn id(&self) -> u32 {
-        match self {
-            Event::Action { id, .. } | Event::Closed { id } => *id,
-        }
-    }
+    /// The server ended, and the notifications with it.
+    Ended,
 }
 
 pub trait Notifier {
@@ -101,6 +95,7 @@ impl DesktopNotifications {
             .build();
         let signals = MessageIterator::for_match_rule(rule, &connection, None).map_err(bus)?;
         let (sender, events) = channel();
+        let ended = sender.clone();
         std::thread::Builder::new()
             .name("notifications".into())
             .spawn(move || {
@@ -144,6 +139,16 @@ impl DesktopNotifications {
                 }
             })?;
         let proxy = Proxy::new_owned(connection, INTERFACE, PATH, INTERFACE).map_err(bus)?;
+        let owners = proxy.receive_owner_changed().map_err(bus)?;
+        std::thread::Builder::new()
+            .name("notification server".into())
+            .spawn(move || {
+                for owner in owners {
+                    if owner.is_none() && ended.send(Event::Ended).is_err() {
+                        return;
+                    }
+                }
+            })?;
         let notifications = Self { proxy, events };
         notifications
             .proxy

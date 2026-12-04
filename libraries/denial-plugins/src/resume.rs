@@ -458,10 +458,10 @@ impl<'a> Resume<'a> {
         let started = (self.session.clock)();
         loop {
             if let Some(event) = self.session.notifier.next(self.session.tick) {
-                if event.id() != self.id {
-                    continue;
-                }
                 match event {
+                    // The next session has its own.
+                    Event::Ended => return Ok(()),
+                    Event::Closed { id } | Event::Action { id, .. } if id != self.id => {}
                     Event::Closed { .. } => {
                         self.open = false;
                         // A dismissed progress notification still deserves
