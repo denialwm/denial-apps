@@ -640,10 +640,16 @@ impl Link {
         Ok(())
     }
 
-    /// Asks the shell to edit the tablet lock screen's layout in place.
     pub async fn shortcut_request(&self, method: &str, params: Option<Value>) -> Result<Value, Refusal> {
         self.ask_with_error(method, params, true).await.map(|(answer, _)| answer)
     }
+
+    /// The settings pages of the plugins the shell runs.
+    pub async fn plugin_pages(&self) -> Result<Value, Refusal> {
+        self.call("settings.plugins.get", None).await
+    }
+
+    /// Asks the shell to edit the tablet lock screen's layout in place.
 
     pub async fn edit_lock_screen(&self) -> Result<(), Refusal> {
         self.call("shell.lockScreen.edit", None).await.map(drop)

@@ -414,7 +414,7 @@ impl Settings {
             .update(cx, |field, cx| field.set_text(current, cx));
         self.show(
             Dialog::TextEdit {
-                title: "Flutter source workspace",
+                title: "Flutter source workspace".into(),
                 detail: "Select a Flutter project containing pubspec.yaml and lib/main.dart. Source changes can replace any shell UI that does not require a new native protocol.",
                 valid: Rc::new(|text| crate::plugins::located(text).starts_with('/')),
                 save: Rc::new(|this, text, cx| {

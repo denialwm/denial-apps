@@ -1387,6 +1387,8 @@ pub static CHINESE: &[(&str, &str)] = &[
         "已安装 Dart {installed}，但构建插件需要 {required}。",
     ),
     ("Plugin support is being prepared.", "正在准备插件支持。"),
+    ("Plugin settings", "插件设置"),
+    ("This plugin is not running.", "此插件未运行。"),
     (
         "Your plugins were built but did not start. Denial kept the desktop it was running.",
         "你的插件已构建但未能启动。Denial 保留了之前运行的桌面。",

@@ -407,6 +407,11 @@ impl Settings {
             ));
         }
 
+        if let Some(pages) = self.plugin_pages(live, cx) {
+            parts.push(self.chip_row(tr("Plugin settings")));
+            parts.push(pages);
+        }
+
         // The plugins the user has, and the ones the community list offers.
         let (mine, offered): (Vec<&Plugin>, Vec<&Plugin>) = state
             .listing
@@ -924,7 +929,7 @@ impl Settings {
             .update(cx, |field, cx| field.set_text(String::new(), cx));
         self.show(
             Dialog::TextEdit {
-                title: "Add a plugin",
+                title: "Add a plugin".into(),
                 detail: "A folder on this computer, or a Git link. A plugin becomes part of your desktop: add code you trust.",
                 valid: Rc::new(|text| !text.trim().is_empty()),
                 save: Rc::new(|this, text, cx| this.find_plugin(plugins::located(&text), cx)),

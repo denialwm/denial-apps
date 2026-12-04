@@ -459,7 +459,7 @@ impl Settings {
                 let initial = self.shown(item).to_string();
                 self.output_field.update(cx, |field, cx| field.set_text(initial, cx));
                 self.show(Dialog::TextEdit {
-                    title: "Custom accent colour",
+                    title: "Custom accent colour".into(),
                     detail: "Enter a six-digit hex colour such as #6B3F73.",
                     valid: Rc::new(|text| parse_rgb(text).is_some()),
                     save: Rc::new(|this, text, cx| {

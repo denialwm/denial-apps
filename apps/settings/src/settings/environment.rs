@@ -473,7 +473,7 @@ impl Settings {
                     .update(cx, |field, cx| field.set_text(String::new(), cx));
                 this.show(
                     Dialog::TextEdit {
-                        title: "Search application scopes",
+                        title: "Search application scopes".into(),
                         detail: "Enter an application name or desktop file ID.",
                         valid: Rc::new(|_| true),
                         save: Rc::new(|this, text, cx| this.choose_scope(&text, cx)),

@@ -176,7 +176,7 @@ impl Settings {
             .update(cx, |field, cx| field.set_text(initial, cx));
         self.show(
             Dialog::TextEdit {
-                title: "Shortcut chord",
+                title: "Shortcut chord".into(),
                 detail: "Enter a chord such as Super+Shift+F.",
                 valid: Rc::new(|text| !text.trim().is_empty()),
                 save: Rc::new(move |this, chord, cx| {
@@ -327,7 +327,7 @@ impl Settings {
         self.output_field
             .update(cx, |field, cx| field.set_text(initial, cx));
         self.show(Dialog::TextEdit {
-            title: if shell { "Shell command" } else { "Executable and arguments" },
+            title: if shell { "Shell command" } else { "Executable and arguments" }.into(),
             detail: if shell { "This command runs in a shell when you press the shortcut." }
                 else { "Enter a JSON list, for example [\"program\", \"argument\"]." },
             valid: Rc::new(move |text| if shell { !text.trim().is_empty() } else { command_arguments(text).is_some() }),

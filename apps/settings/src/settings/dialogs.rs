@@ -277,8 +277,8 @@ impl Settings {
                 .child(gpui::img(image.clone()).size(px(112.)).rounded_full())
                 .child(self.answers("Save", Fill::Accent, true, cx)),
             Dialog::TextEdit { title, detail, valid, .. } => self.form(island)
-                .child(self.dialog_title(*title))
-                .child(self.said(*detail, false))
+                .child(self.dialog_title(title.clone()))
+                .children((!detail.is_empty()).then(|| self.said(*detail, false)))
                 .child(self.dialog_field(&self.output_field, false, cx))
                 .child(self.answers("Save", Fill::Accent, valid(self.output_field.read(cx).text()), cx)),
             Dialog::OutputPosition { name } => self.form(island)

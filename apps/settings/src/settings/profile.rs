@@ -208,7 +208,7 @@ impl Settings {
                 .update(cx, |field, cx| field.set_text(initial, cx));
             this.show(
                 Dialog::TextEdit {
-                    title: "Display name",
+                    title: "Display name".into(),
                     detail: "Leave blank to use your account name.",
                     valid: Rc::new(valid_name),
                     save: Rc::new(|this, name, cx| this.save_profile(Edit::Name(name), cx)),
