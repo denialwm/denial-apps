@@ -272,7 +272,7 @@ impl Settings {
         layer: Layer,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let changes = item.source.changes();
+        let changes = item.source.changes() && !self.held_opaque(item);
         let live = layer.live() && changes;
         if item.key == "style.cursorTheme" {
             return self.cursor_cards(item.key, (first, last), live, cx);

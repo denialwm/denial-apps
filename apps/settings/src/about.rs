@@ -107,6 +107,12 @@ fn cores() -> (usize, Option<f64>) {
     (count, top_khz.map(|khz| khz as f64 / 1e6))
 }
 
+/// Whether deniald found too little memory here for translucent windows: they
+/// stay opaque until the user accepts what they cost.
+pub fn opaque_windows() -> bool {
+    std::env::var("DENIAL_OPAQUE_WINDOWS").as_deref() == Ok("1")
+}
+
 fn meminfo_kib(key: &str) -> Option<u64> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
     meminfo.lines().find_map(|line| {

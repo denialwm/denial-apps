@@ -23,6 +23,37 @@ use crate::wallpaper;
 const MEDIA: &str = "sound.media";
 
 impl Settings {
+    /// Whether windows stay opaque until the user accepts what translucent
+    /// ones cost on a machine with little memory.
+    fn opaque_until_accepted(&self) -> bool {
+        crate::about::opaque_windows()
+            && self.kept("appearance.windowTransparencyAccepted") != Some(&json!(true))
+    }
+
+    /// Whether `item` is a window opacity that does not apply yet.
+    pub(super) fn held_opaque(&self, item: &Item) -> bool {
+        matches!(item.key, "style.focusOpacity" | "style.unfocusedOpacity")
+            && self.opaque_until_accepted()
+    }
+
+    fn ask_transparent_windows(&mut self, cx: &mut Context<Self>) {
+        self.show(
+            Dialog::Confirm {
+                title: "Attention: this device has little memory".into(),
+                consequence: "Transparent windows need a lot of it. They can make this device slow, and apps or Denial itself may crash. Are you sure?".into(),
+                action: "I understand",
+                confirm: Rc::new(|this, _, cx| {
+                    this.change(
+                        "Allow transparent windows",
+                        |document| denial::put(document, "appearance.windowTransparencyAccepted", json!(true)),
+                        cx,
+                    )
+                }),
+            },
+            cx,
+        );
+    }
+
     /// The value at `path` in Denial's document, when it is there.
     pub(super) fn kept(&self, path: &str) -> Option<&Value> {
         let document = self.denial.document.as_ref()?;
@@ -49,6 +80,9 @@ impl Settings {
         let Kind::Slider(start) = item.kind else {
             return 0.0;
         };
+        if self.held_opaque(item) {
+            return 1.0;
+        }
         match item.source {
             Source::Range(path, low, high) => self
                 .kept(path)
@@ -103,6 +137,9 @@ impl Settings {
         }
         if item.key == "time.country" {
             return country::available();
+        }
+        if item.key == "style.allowTransparency" {
+            return self.opaque_until_accepted();
         }
         // The always-on display needs a panel that keeps a picture while
         // off; the sensor's ring, an under-display sensor too.
@@ -236,6 +273,13 @@ impl Settings {
 
     /// The line under a row's title.
     pub(super) fn detail(&self, item: &Item) -> Option<SharedString> {
+        if self.held_opaque(item) {
+            return Some("Stays at 100% until you allow transparent windows".into());
+        }
+        // Accepted, the warning stays in sight.
+        if item.key == "style.focusOpacity" && crate::about::opaque_windows() {
+            return Some("You allowed transparent windows on a device with little memory. They can make it slow or crash it.".into());
+        }
         item.detail.map(SharedString::from)
     }
 
@@ -426,6 +470,7 @@ impl Settings {
             Kind::Action(_) if item.key == "power.reset" => {
                 self.reset_idle_power(cx);
             }
+            Kind::Action(_) if item.key == "style.allowTransparency" => self.ask_transparent_windows(cx),
             Kind::Action(_) if item.key == "language.reset" => self.use_system_language(true, cx),
             Kind::Action(_) if item.key == "style.resetAccent" => self.change(item.title, |document| {
                 denial::put(document, "appearance.customAccentColor", json!(0xFF6B3F73_u32));

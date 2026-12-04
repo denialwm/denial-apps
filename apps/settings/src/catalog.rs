@@ -880,6 +880,8 @@ pub static GROUPS: &[Group] = &[
                                 Kind::Toggle(true),
                             )
                             .denial("appearance.focusedWindowBorderEnabled"),
+                            item("style.allowTransparency", "Allow transparent windows", Kind::Action(""))
+                                .from(Source::Own),
                             measured(
                                 "style.focusOpacity", "Focused-window opacity",
                                 "appearance.focusedWindowOpacity",

@@ -332,6 +332,21 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Behind apps", "应用背后"),
     ("Frost", "磨砂"),
     ("How much glass blurs", "玻璃的模糊程度"),
+    ("Allow transparent windows", "允许透明窗口"),
+    (
+        "Stays at 100% until you allow transparent windows",
+        "在您允许透明窗口之前始终为 100%",
+    ),
+    ("Attention: this device has little memory", "注意：此设备内存较小"),
+    (
+        "Transparent windows need a lot of it. They can make this device slow, and apps or Denial itself may crash. Are you sure?",
+        "透明窗口需要大量内存，可能使设备变慢，应用或 Denial 本身也可能崩溃。确定要启用吗？",
+    ),
+    ("I understand", "我已了解"),
+    (
+        "You allowed transparent windows on a device with little memory. They can make it slow or crash it.",
+        "您已在内存较小的设备上允许透明窗口，这可能使设备变慢或崩溃。",
+    ),
     ("Blur quality", "模糊质量"),
     ("Low", "低"),
     ("Medium", "中"),
