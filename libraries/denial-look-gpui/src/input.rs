@@ -34,6 +34,14 @@ actions!(
         SelectAll,
         Home,
         End,
+        SelectHome,
+        SelectEnd,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
         Paste,
         Cut,
         Copy,
@@ -66,6 +74,26 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-x" } else { "ctrl-x" }, Cut, context),
         KeyBinding::new("home", Home, context),
         KeyBinding::new("end", End, context),
+        KeyBinding::new("shift-home", SelectHome, context),
+        KeyBinding::new("shift-end", SelectEnd, context),
+        KeyBinding::new(if cfg!(target_os = "macos") { "alt-left" } else { "ctrl-left" }, WordLeft, context),
+        KeyBinding::new(if cfg!(target_os = "macos") { "alt-right" } else { "ctrl-right" }, WordRight, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "alt-shift-left" } else { "ctrl-shift-left" },
+            SelectWordLeft,
+            context,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "alt-shift-right" } else { "ctrl-shift-right" },
+            SelectWordRight,
+            context,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "alt-backspace" } else { "ctrl-backspace" },
+            DeleteWordLeft,
+            context,
+        ),
+        KeyBinding::new(if cfg!(target_os = "macos") { "alt-delete" } else { "ctrl-delete" }, DeleteWordRight, context),
         KeyBinding::new("enter", Enter, context),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" }, Submit, context),
     ]);
@@ -281,6 +309,52 @@ impl TextInput {
         self.move_to(self.content.len(), cx);
     }
 
+    fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.content.len(), cx);
+    }
+
+    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.previous_word_start(self.cursor_offset()), cx);
+    }
+
+    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.next_word_end(self.cursor_offset()), cx);
+    }
+
+    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.previous_word_start(self.cursor_offset()), cx);
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.next_word_end(self.cursor_offset()), cx);
+    }
+
+    fn delete_word_left(&mut self, _: &DeleteWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            let start = self.previous_word_start(self.cursor_offset());
+            if start == self.cursor_offset() {
+                return;
+            }
+            self.select_to(start, cx)
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    fn delete_word_right(&mut self, _: &DeleteWordRight, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            let end = self.next_word_end(self.cursor_offset());
+            if end == self.cursor_offset() {
+                return;
+            }
+            self.select_to(end, cx)
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             let previous = self.previous_boundary(self.cursor_offset());
@@ -448,6 +522,23 @@ impl TextInput {
             .grapheme_indices(true)
             .find_map(|(index, _)| (index > offset).then_some(index))
             .unwrap_or(self.content.len())
+    }
+
+    /// Where Ctrl+Left goes: the start of the word before `offset`, past any
+    /// spaces and punctuation. A secret field has no words to show.
+    fn previous_word_start(&self, offset: usize) -> usize {
+        if self.secret {
+            return 0;
+        }
+        previous_word_start(&self.content, offset)
+    }
+
+    /// Where Ctrl+Right goes: the end of the word after `offset`.
+    fn next_word_end(&self, offset: usize) -> usize {
+        if self.secret {
+            return self.content.len();
+        }
+        next_word_end(&self.content, offset)
     }
 
     /// What the field shows, the placeholder when empty, and its runs: the
@@ -918,6 +1009,14 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
@@ -936,5 +1035,49 @@ impl Render for TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+/// A word is a segment with a letter or digit in it; spaces and punctuation
+/// between words are skipped over.
+fn is_word(segment: &str) -> bool {
+    segment.chars().any(char::is_alphanumeric)
+}
+
+fn previous_word_start(text: &str, offset: usize) -> usize {
+    text.split_word_bound_indices()
+        .rev()
+        .find_map(|(index, segment)| (index < offset && is_word(segment)).then_some(index))
+        .unwrap_or(0)
+}
+
+fn next_word_end(text: &str, offset: usize) -> usize {
+    text.split_word_bound_indices()
+        .find_map(|(index, segment)| {
+            let end = index + segment.len();
+            (end > offset && is_word(segment)).then_some(end)
+        })
+        .unwrap_or(text.len())
+}
+
+#[cfg(test)]
+mod word_tests {
+    use super::{next_word_end, previous_word_start};
+
+    #[test]
+    fn moves_by_word() {
+        let text = "connect to my-wifi  now";
+        assert_eq!(previous_word_start(text, text.len()), 20);
+        assert_eq!(previous_word_start(text, 20), 14);
+        assert_eq!(previous_word_start(text, 14), 11);
+        assert_eq!(previous_word_start(text, 3), 0);
+        assert_eq!(previous_word_start(text, 0), 0);
+        assert_eq!(next_word_end(text, 0), 7);
+        assert_eq!(next_word_end(text, 7), 10);
+        assert_eq!(next_word_end(text, 10), 13);
+        assert_eq!(next_word_end(text, 18), 23);
+        assert_eq!(next_word_end(text, 23), 23);
+        assert_eq!(previous_word_start("...", 3), 0);
+        assert_eq!(next_word_end("...", 0), 3);
     }
 }
