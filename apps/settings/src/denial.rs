@@ -875,6 +875,7 @@ pub fn reset_desktop_layout(document: &mut Value) {
     let defaults = json!({
         "windowLayout": "stacking",
         "windowFrames": false,
+        "focusFollowsCursor": false,
         "scrollingLayoutPreserveSwapSizes": true,
         "scrollingLayoutDefaultColumnWidth": 0.6,
         "scrollingLayoutWheelSpeed": 1.0,

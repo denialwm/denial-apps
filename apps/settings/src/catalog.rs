@@ -366,6 +366,8 @@ pub static GROUPS: &[Group] = &[
                         item("layout.frames", "Show window frames", Kind::Toggle(false))
                             .denial("layout.windowFrames")
                             .only("layout.windows", &[0]),
+                        item("layout.focus", "Focus follows the cursor", Kind::Toggle(false))
+                            .denial("layout.focusFollowsCursor"),
                         item("layout.minimized", "Minimized windows", Kind::Segmented(&["On desktop", "Off-screen"], 1))
                             .from(Source::Words("layout.minimizedWindowPlacement", &["desktop", "offscreen"])),
                         measured(
