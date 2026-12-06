@@ -96,6 +96,7 @@ pub struct Camera {
     font: Font,
     focus_handle: FocusHandle,
     commands: Commands,
+    recycle: async_channel::Sender<Vec<u8>>,
     library: async_channel::Sender<Request>,
     screen: Screen,
     /// The screen fading in.
@@ -175,6 +176,7 @@ impl Camera {
     pub fn new(
         commands: Commands,
         events: async_channel::Receiver<Event>,
+        recycle: async_channel::Sender<Vec<u8>>,
         library: async_channel::Sender<Request>,
         loaded: async_channel::Receiver<Loaded>,
         window: &mut Window,
@@ -186,6 +188,7 @@ impl Camera {
             look,
             focus_handle: cx.focus_handle(),
             commands,
+            recycle,
             library,
             screen: Screen::Camera,
             entered: None,
@@ -304,7 +307,12 @@ impl Camera {
             }
             Event::Preview(image) => {
                 if let Some(old) = self.preview.replace(image) {
-                    let _ = window.drop_image(old);
+                    let _ = window.drop_image(old.clone());
+                    if let Ok(old) = Arc::try_unwrap(old)
+                        && let Some(frame) = old.into_frames().into_iter().next()
+                    {
+                        let _ = self.recycle.try_send(frame.into_buffer().into_raw());
+                    }
                 }
                 self.state = State::Live;
             }

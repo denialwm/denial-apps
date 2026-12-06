@@ -136,6 +136,7 @@ struct Shot {
 
 struct Engine {
     events: async_channel::Sender<Event>,
+    recycle: async_channel::Receiver<Vec<u8>>,
     session: Option<Session>,
     cameras: Vec<Info>,
     /// The camera the window picked; until it does, the main back one.
@@ -152,9 +153,14 @@ struct Engine {
 }
 
 /// Runs the camera until the window goes away.
-pub fn run(inbox: Inbox, events: async_channel::Sender<Event>) {
+pub fn run(
+    inbox: Inbox,
+    events: async_channel::Sender<Event>,
+    recycle: async_channel::Receiver<Vec<u8>>,
+) {
     let mut engine = Engine {
         events,
+        recycle,
         session: None,
         cameras: Vec::new(),
         wanted: None,
@@ -328,13 +334,22 @@ impl Engine {
                     });
                 }
                 Reply::Frame { slot, width, height, .. } => {
-                    let pixels = session.frame(slot, width, height).map(<[u8]>::to_vec);
+                    // The window takes one preview at a time; skip copying
+                    // frames it has no time for yet.
+                    if self.events.is_full() {
+                        self.send(&Request::Release(slot), &[]);
+                        continue;
+                    }
+                    let pixels = session.frame(slot, width, height).map(|src| {
+                        let mut buf = self.recycle.try_recv().unwrap_or_default();
+                        buf.clear();
+                        buf.extend_from_slice(src);
+                        buf
+                    });
                     self.send(&Request::Release(slot), &[]);
                     let Some(image) = pixels.and_then(|pixels| RgbaImage::from_raw(width, height, pixels)) else {
                         continue;
                     };
-                    // The window takes one preview at a time; one it has no
-                    // time for is dropped.
                     let _ = self.events.try_send(Event::Preview(Arc::new(RenderImage::new([Frame::new(image)]))));
                 }
                 Reply::Captured(shot) => {
