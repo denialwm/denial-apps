@@ -323,6 +323,9 @@ struct Live {
     incoming: bool,
     phase: Phase,
     muted: bool,
+    /// On the loudspeaker.
+    speaker: bool,
+    /// On hold, as dmail lists it: Hold asks, and dmail's list moves it.
     held: bool,
     /// The in-call keypad shows in place of the controls.
     keypad: bool,
@@ -896,6 +899,7 @@ impl Calls {
             incoming,
             phase: Phase::Ringing,
             muted: false,
+            speaker: false,
             held: false,
             keypad: false,
             tones: String::new(),
@@ -1001,6 +1005,64 @@ impl Calls {
                     view.note(tr("The microphone could not be muted"), cx);
                 })
                 .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Moves the call to the loudspeaker or back to the earpiece, through
+    /// callaudio.
+    fn toggle_speaker(&mut self, cx: &mut Context<Self>) {
+        let Some(live) = self.live.as_mut().filter(|live| !live.ended()) else {
+            return;
+        };
+        live.speaker = !live.speaker;
+        let (id, speaker) = (live.id, live.speaker);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let set = async {
+                let bus = zbus::Connection::session().await?;
+                CallAudio1Proxy::new(&bus).await?.set_speaker(speaker).await
+            };
+            if let Err(error) = set.await {
+                eprintln!("calls: speaker: {error}");
+                this.update(cx, |view, cx| {
+                    if let Some(live) = view.live.as_mut().filter(|live| live.id == id) {
+                        live.speaker = !speaker;
+                    }
+                    view.note(tr("The call could not switch speakers"), cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Puts the call on hold or takes it off, through dmail. The button
+    /// follows dmail's list, which shows the call held once the network
+    /// has done it.
+    fn toggle_hold(&mut self, cx: &mut Context<Self>) {
+        let Some(live) = self.live.as_ref().filter(|live| !live.ended()) else {
+            return;
+        };
+        let (Some(modem), Some(voice)) = (live.modem, self.voice.clone()) else {
+            return;
+        };
+        let held = live.held;
+        cx.spawn(async move |this, cx| {
+            let done = if held {
+                voice.resume(modem).await
+            } else {
+                voice.hold(modem).await
+            };
+            if let Err(error) = done {
+                eprintln!("calls: hold: {error}");
+                let note = if held {
+                    tr("The call could not be taken off hold")
+                } else {
+                    tr("The call could not be put on hold")
+                };
+                this.update(cx, |view, cx| view.note(note, cx)).ok();
             }
         })
         .detach();
