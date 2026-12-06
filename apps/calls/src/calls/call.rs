@@ -183,20 +183,27 @@ impl Calls {
                     cx,
                     |live| live.keypad = true,
                 ),
-                // Neither callaudio routes the speech nor dmail holds a
-                // call yet: Speaker and Hold stay dimmed.
-                self.control(
+                self.control_face(
                     "speaker",
                     Icon::Speaker,
                     tr("Speaker"),
-                    false,
-                    false,
+                    live.speaker,
+                    active,
                     cx,
-                    |_| {},
+                    |this, _, cx| this.toggle_speaker(cx),
                 ),
             ]))
             .child(row([
-                self.control("hold", Icon::Hold, tr("Hold"), live.held, false, cx, |_| {}),
+                // Only a call that has connected can go on hold.
+                self.control_face(
+                    "hold",
+                    Icon::Hold,
+                    tr("Hold"),
+                    live.held,
+                    active && live.modem.is_some() && matches!(live.phase, Phase::Connected(_)),
+                    cx,
+                    |this, _, cx| this.toggle_hold(cx),
+                ),
                 self.action_control(
                     "message",
                     Icon::Message,

@@ -7,9 +7,11 @@ sends its digits as DTMF tones. The call on screen follows dmail's `Calls`:
 it connects when the other side answers, and ends when they hang up. A call
 coming in while Calls runs comes on screen and raises its window, as does a
 call going on when Calls starts. A caller who withheld their number shows as
-Unknown caller. Mute turns the microphone off through Phonewave's
-callaudio, `org.callaudio.CallAudio1` on the session bus; Speaker and Hold
-are dimmed.
+Unknown caller. Mute turns the microphone off and Speaker moves the call to
+the loudspeaker, through Phonewave's callaudio, `org.callaudio.CallAudio1` on
+the session bus; each call starts unmuted, on the earpiece. Hold puts a call
+that has connected on hold through dmail, and takes it off again; the call
+shows On hold once dmail lists it held.
 
 It is drawn to Denial's mobile materials, Islands
 (denial/docs/MOBILE_APP_MATERIALS.md), as Messages is, and shares its

@@ -1,5 +1,6 @@
 //! dmail's `org.dmail.Voice1`, the modem's calls, and callaudio's
-//! `org.callaudio.CallAudio1`, which mutes the microphone during one. See
+//! `org.callaudio.CallAudio1`, which mutes the microphone during one and
+//! moves it to the loudspeaker. See
 //! Phonewave's services/modem/dmail/DESIGN.md and services/audio/callaudio.
 
 use zbus::proxy;
@@ -34,6 +35,13 @@ pub trait Voice1 {
     /// Returns once the digits have sounded.
     fn send_dtmf(&self, id: u8, digits: &str) -> zbus::Result<()>;
 
+    /// Puts an active call on hold; it shows held in `Calls` once the
+    /// network has done it.
+    fn hold(&self, id: u8) -> zbus::Result<()>;
+
+    /// Takes a held call off hold, as Hold.
+    fn resume(&self, id: u8) -> zbus::Result<()>;
+
     /// Up to `limit` logged calls with ids below `before` (0 for the newest),
     /// newest first.
     fn list_call_log(&self, before: u64, limit: u32) -> zbus::Result<Vec<LoggedCall>>;
@@ -61,4 +69,12 @@ pub trait CallAudio1 {
 
     #[zbus(property)]
     fn set_muted(&self, muted: bool) -> zbus::Result<()>;
+
+    /// The call plays on the loudspeaker, else the earpiece; each call
+    /// starts on the earpiece.
+    #[zbus(property)]
+    fn speaker(&self) -> zbus::Result<bool>;
+
+    #[zbus(property)]
+    fn set_speaker(&self, speaker: bool) -> zbus::Result<()>;
 }
