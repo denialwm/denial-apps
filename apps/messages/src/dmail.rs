@@ -14,6 +14,11 @@ pub type MessageRow = (u64, bool, String, i64, String);
 pub type FoundRow = (String, u64, bool, String, i64, String);
 /// A message from a blocked sender: id, sender, text, time.
 pub type BlockedRow = (u64, String, String, i64);
+/// A message's attachment: content type, file name, size.
+pub type PartRow = (String, String, u64);
+/// An attachment in a conversation: message id, index among its message's
+/// attachments, content type, file name, size.
+pub type ConversationPartRow = (u64, u32, String, String, u64);
 
 #[proxy(
     interface = "org.dmail.Messages1",
@@ -69,6 +74,15 @@ pub trait Messages1 {
     /// The blocked folder, newest first, older than `before` (0 for the
     /// newest).
     fn list_blocked_messages(&self, before: i64, limit: u32) -> zbus::Result<Vec<BlockedRow>>;
+
+    /// A message's attachments (an MMS's pictures), in order; none for SMS.
+    fn list_parts(&self, id: u64) -> zbus::Result<Vec<PartRow>>;
+
+    /// Every attachment in the conversation with `peer`.
+    fn list_conversation_parts(&self, peer: &str) -> zbus::Result<Vec<ConversationPartRow>>;
+
+    /// The attachment at `index` in ListParts, opened read-only.
+    fn open_part(&self, id: u64, index: u32) -> zbus::Result<zbus::zvariant::OwnedFd>;
 
     #[zbus(signal)]
     fn message_received(&self, id: u64, peer: String) -> zbus::Result<()>;

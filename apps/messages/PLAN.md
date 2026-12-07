@@ -67,7 +67,8 @@ Size is at our pace. P1 is this round, P2 next, P3 when it is asked for.
 | Delivery reports, off by default, a setting turns them on | dmail, then app setting | 1 day | P2 |
 | Blocking numbers, kept in a hidden blocked folder | dmail, then app | ½ day dmail + ¼ app | P3 |
 | Dual SIM: slot 1 by default, set once in settings | dmail, then app setting; per-conversation picker later | 1–2 days | P3 |
-| MMS: pictures, group texts | not now (decision 2); see note 2 | ~2 weeks | — |
+| MMS: receiving pictures | done 2026-12-07 with dmail's ListConversationParts and OpenPart: pictures in bubbles, full screen on tap | — | — |
+| MMS: sending, group texts | not now (decision 2); see note 2 | ~2 weeks | — |
 
 Note 1: `ListMessages` returns messages with `time < before`. Paging with the
 oldest loaded time would skip messages sharing that second, so the app asks
@@ -93,7 +94,7 @@ dmail, a few days in the app, plus carrier testing. Not started.
    writing the cards; Messages and `denial-contacts` only read them. Since
    round 3, vdirsyncer's collection subfolders are read one level deep, and
    a card in more than one counts once, by its UID.
-2. MMS: not now. Messages stays SMS only.
+2. MMS: receiving is in (2026-12-07); sending and group texts not now.
 3. Delivery reports: off by default, a setting turns them on. Needs dmail.
 4. Dual SIM: slot 1 by default, set once in settings. A per-conversation
    picker comes later. Needs dmail.

@@ -1,9 +1,10 @@
 //! Conversations as dmail keeps them, how their peers and times read.
 
 use denial_look::words::{fill, tr};
+use std::collections::HashMap;
 use std::ops::Range;
 
-use ::messages::dmail::{ConversationRow, MessageRow};
+use ::messages::dmail::{ConversationPartRow, ConversationRow, MessageRow};
 use denial_look::Tween;
 
 use crate::detect::{self, Span};
@@ -91,6 +92,37 @@ impl Message {
     }
 }
 
+/// A picture or other file that came with a message (MMS).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    /// Its place among its message's attachments, as dmail counts them.
+    pub index: u32,
+    /// Its content type, such as image/jpeg.
+    pub kind: String,
+    pub name: String,
+    pub size: u64,
+}
+
+impl Attachment {
+    pub fn picture(&self) -> bool {
+        self.kind.starts_with("image/")
+    }
+}
+
+/// dmail's attachment rows, by message.
+pub fn attachments(rows: Vec<ConversationPartRow>) -> HashMap<u64, Vec<Attachment>> {
+    let mut by_message: HashMap<u64, Vec<Attachment>> = HashMap::new();
+    for (id, index, kind, name, size) in rows {
+        by_message.entry(id).or_default().push(Attachment {
+            index,
+            kind,
+            name,
+            size,
+        });
+    }
+    by_message
+}
+
 pub struct Conversation {
     /// The number or sender name dmail files the conversation under.
     pub peer: String,
@@ -113,6 +145,8 @@ pub struct Conversation {
     pub local: bool,
     /// One of the made-up conversations of `samples`, which dmail never sees.
     pub sample: bool,
+    /// The attachments of its messages, by message id.
+    pub attachments: HashMap<u64, Vec<Attachment>>,
 }
 
 impl Conversation {
@@ -133,6 +167,7 @@ impl Conversation {
             loading: false,
             local: false,
             sample: false,
+            attachments: HashMap::new(),
         }
     }
 
@@ -244,6 +279,15 @@ pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A file's size as people read it: 840 B, 20 KB, 1.2 MB.
+pub fn size(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{} KB", bytes / 1_000),
+        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.0),
+    }
 }
 
 /// "18:02".

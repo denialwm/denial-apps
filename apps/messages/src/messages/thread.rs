@@ -9,12 +9,12 @@ use denial_look::{INSET, MIN_RADIUS, ease_out_cubic, motion};
 use denial_look_gpui::{Icon, chip, glass_island, icon, island_run, lifted, solid};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Focusable, FontWeight, HighlightStyle, MouseButton,
-    StyledText, UnderlineStyle, div, list, prelude::*, px, relative,
+    ObjectFit, SharedString, StyledText, UnderlineStyle, div, img, list, prelude::*, px, relative,
 };
 
 use super::parts::{Face, Fill, ICON, place};
-use super::{Confirm, Held, Layer, Link, Messages, Motion, Overlay};
-use crate::data::{self, Message};
+use super::{Confirm, Held, Layer, Link, Messages, Motion, Overlay, Picture};
+use crate::data::{self, Attachment, Message};
 use crate::segments;
 use denial_look_gpui::input;
 
@@ -23,6 +23,10 @@ const SIDE: f32 = 11.0;
 /// The composer shows how much of the last SMS is left from this many
 /// characters, and always on a long message.
 const COUNTER_FROM: usize = 20;
+/// A picture's width in its bubble; its height follows its shape.
+const PICTURE_WIDTH: f32 = 232.0;
+/// The space a picture takes while it is read.
+const PICTURE_WAIT_HEIGHT: f32 = 174.0;
 
 impl Messages {
     /// The thread's top group: Back, then who it is with.
@@ -129,7 +133,11 @@ impl Messages {
                 .justify_center()
                 .child(chip(&self.look).child(data::day(message.time, data::now())))
         });
-        let bubble = self.bubble(message, last, layer, lift, cx);
+        let attachments = self.conversations[index]
+            .attachments
+            .get(&message.id)
+            .map_or(&[][..], Vec::as_slice);
+        let bubble = self.bubble(message, attachments, last, layer, lift, cx);
         let side = |column: Div| {
             if message.outgoing {
                 column.items_end()
@@ -170,9 +178,112 @@ impl Messages {
         }
     }
 
+    /// The picture tapped in a thread, over the whole screen on black, fading
+    /// in. A tap or Back closes it.
+    pub(super) fn viewer(
+        &self,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let Some((Overlay::Picture(id, index), shown)) = &self.overlay else {
+            return None;
+        };
+        let Some(Picture::Ready(source)) = self.pictures.get(&(*id, *index)) else {
+            return None;
+        };
+        let fade = ease_out_cubic(shown.segment(0, motion::DIM).progress(now));
+        Some(
+            div()
+                .id("viewer")
+                .absolute()
+                .inset_0()
+                .bg(gpui::black())
+                .opacity(fade)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    img(source.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.dismiss(cx);
+                })),
+        )
+    }
+
+    /// An attachment in a bubble: the picture, or a line naming the file.
+    /// A picture opens over the whole screen when tapped.
+    fn attachment(
+        &self,
+        id: u64,
+        part: &Attachment,
+        ink: gpui::Hsla,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let radius = px(self.look.bubble_radius() - 4.0);
+        let picture = part
+            .picture()
+            .then(|| self.pictures.get(&(id, part.index)))
+            .flatten();
+        match picture {
+            Some(Picture::Ready(source)) => {
+                let index = part.index;
+                div()
+                    .id(SharedString::from(format!("picture-{id}-{index}")))
+                    .child(
+                        img(source.clone())
+                            .w(px(PICTURE_WIDTH))
+                            .object_fit(ObjectFit::Contain)
+                            .rounded(radius),
+                    )
+                    .when(live, |picture| {
+                        picture.on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if this.overlay.is_some() {
+                                return this.dismiss(cx);
+                            }
+                            this.show(Overlay::Picture(id, index), cx);
+                        }))
+                    })
+                    .into_any_element()
+            }
+            Some(Picture::Loading) => div()
+                .w(px(PICTURE_WIDTH))
+                .h(px(PICTURE_WAIT_HEIGHT))
+                .rounded(radius)
+                .bg(denial_look_gpui::color(self.look.palette.secondary, 0.15))
+                .into_any_element(),
+            _ => {
+                let what = if part.picture() {
+                    tr("Picture that cannot be shown")
+                } else {
+                    tr("Attachment")
+                };
+                div()
+                    .px(px(10.))
+                    .py(px(5.))
+                    .flex()
+                    .flex_col()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(what))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(ink.opacity(0.8))
+                            .child(format!("{} · {}", part.name, data::size(part.size))),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
     fn bubble(
         &self,
         message: &Message,
+        attachments: &[Attachment],
         last: bool,
         layer: Layer,
         lift: Option<f32>,
@@ -206,11 +317,27 @@ impl Messages {
         let mut bubble = fill
             .id(("message", message.id as usize))
             .max_w(relative(0.78))
-            .px(px(14.))
-            .py(px(9.))
             .text_color(solid(ink))
-            .line_height(relative(1.4))
-            .child(text);
+            .line_height(relative(1.4));
+        bubble = if attachments.is_empty() {
+            bubble.px(px(14.)).py(px(9.)).child(text)
+        } else {
+            // Pictures fill the bubble but for a thin edge; text goes under.
+            let ink = solid(ink);
+            bubble
+                .p(px(4.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .children(
+                    attachments
+                        .iter()
+                        .map(|part| self.attachment(message.id, part, ink, layer.live(), cx)),
+                )
+                .when(!message.text.is_empty(), |bubble| {
+                    bubble.child(div().px(px(10.)).py(px(5.)).child(text))
+                })
+        };
         if last {
             bubble = if message.outgoing {
                 bubble.rounded_br(px(MIN_RADIUS))
@@ -223,9 +350,14 @@ impl Messages {
         }
         if layer.live() {
             let id = message.id;
+            // A bubble of pictures alone draws no text: its layout was never
+            // measured, and asking it where a tap fell would panic.
+            let drawn = attachments.is_empty() || !message.text.is_empty();
             bubble = bubble.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                let at = layout.index_for_position(event.position()).ok();
+                let at = drawn
+                    .then(|| layout.index_for_position(event.position()).ok())
+                    .flatten();
                 this.tap_message(id, at, cx);
             }));
             bubble = self.holdable(bubble, Held::Message(id), cx);
