@@ -10,13 +10,16 @@ mod thread;
 
 use denial_look::words::{fill, tr};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ::messages::dmail::{
-    BlockedRow, ConversationRow, FoundRow, MessageRow, Messages1Proxy, Modem1Proxy,
+    BlockedRow, ConversationPartRow, ConversationRow, FoundRow, MessageRow, Messages1Proxy,
+    Modem1Proxy,
 };
 use denial_contacts::{Contacts, Watch, dialable, same_number};
 use denial_look::mobile::{
@@ -29,8 +32,8 @@ use denial_look_gpui::{Icon, backing, glass_group, solid};
 use futures_lite::{Stream, StreamExt};
 use gpui::{
     AnyElement, App, AsyncApp, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Font,
-    FontFallbacks, KeyboardInset, ListAlignment, ListOffset, ListState, SharedString, Subscription,
-    Task, WeakEntity, Window, actions, canvas, div, prelude::*, px,
+    FontFallbacks, Image, ImageSource, KeyboardInset, ListAlignment, ListOffset, ListState,
+    SharedString, Subscription, Task, WeakEntity, Window, actions, canvas, div, prelude::*, px,
 };
 
 use crate::data::{self, Conversation, Message};
@@ -122,6 +125,8 @@ enum Overlay {
     /// The list's menu, under the top group.
     Menu,
     Confirm(Confirm),
+    /// A message's picture, by message id and index, over the whole screen.
+    Picture(u64, u32),
 }
 
 /// Which of the screens drawn at once: the one shown, or the one leaving
@@ -301,6 +306,9 @@ pub struct Messages {
     blocked_messages: Vec<BlockedRow>,
     /// The contacts, for names and photos.
     people: People,
+    /// Pictures that came with messages, by message id and index, read
+    /// from dmail as their conversations load.
+    pictures: HashMap<(u64, u32), Picture>,
     search: Entity<TextInput>,
     /// The search text dmail was last asked about.
     query: String,
@@ -428,6 +436,7 @@ impl Messages {
             blocked: Vec::new(),
             blocked_messages: Vec::new(),
             people,
+            pictures: HashMap::new(),
             search,
             query: String::new(),
             hits: Default::default(),
@@ -936,6 +945,7 @@ impl Messages {
                     Err(error) => break Err(error),
                 }
             };
+            let parts = attachment_rows(&dmail, &peer).await;
             let _ = this.update(cx, |view, cx| {
                 let full = match read {
                     Ok(full) => full,
@@ -944,6 +954,7 @@ impl Messages {
                 let Some(index) = view.conversation(&peer) else {
                     return;
                 };
+                view.take_attachments(index, parts, cx);
                 let open = view.open_thread() == Some(index);
                 let conversation = &mut view.conversations[index];
                 conversation.complete = !full;
@@ -1056,16 +1067,70 @@ impl Messages {
                 ))
             };
             let read = read.await;
+            let parts = attachment_rows(&dmail, &peer).await;
             let _ = this.update(cx, |view, cx| match read {
                 Ok((rows, newest)) => {
                     view.merge(rows);
                     view.take_newest(&peer, newest);
+                    if let Some(index) = view.conversation(&peer) {
+                        view.take_attachments(index, parts, cx);
+                    }
                     cx.notify();
                 }
                 Err(error) => eprintln!("messages: reading {peer}: {error}"),
             });
         })
         .detach();
+    }
+
+    /// Takes a conversation's attachments and starts reading the pictures
+    /// not read yet.
+    fn take_attachments(
+        &mut self,
+        index: usize,
+        rows: Vec<ConversationPartRow>,
+        cx: &mut Context<Self>,
+    ) {
+        let attachments = data::attachments(rows);
+        let wanted: Vec<(u64, u32)> = attachments
+            .iter()
+            .flat_map(|(id, parts)| {
+                parts
+                    .iter()
+                    .filter(|part| part.picture())
+                    .map(move |part| (*id, part.index))
+            })
+            .filter(|key| !self.pictures.contains_key(key))
+            .collect();
+        self.conversations[index].attachments = attachments;
+        let Some(dmail) = self.dmail() else {
+            return;
+        };
+        for key in wanted {
+            self.pictures.insert(key, Picture::Loading);
+            let dmail = dmail.clone();
+            cx.spawn(async move |this, cx| {
+                let picture = match dmail.open_part(key.0, key.1).await {
+                    Ok(fd) => {
+                        let fd = std::os::fd::OwnedFd::from(fd);
+                        let image = cx.background_spawn(async move { read_picture(fd) }).await;
+                        match image {
+                            Some(image) => Picture::Ready(ImageSource::Image(Arc::new(image))),
+                            None => Picture::Failed,
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("messages: opening a picture: {error}");
+                        Picture::Failed
+                    }
+                };
+                let _ = this.update(cx, |view, cx| {
+                    view.pictures.insert(key, picture);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     /// Brings dmail's newest messages with `peer` into its thread: states
@@ -2059,6 +2124,7 @@ impl Render for Messages {
             .child(shown)
             .child(self.top_group(now, cx))
             .children(self.menu(now, cx))
+            .children(self.viewer(now, cx))
     }
 }
 
@@ -2073,4 +2139,34 @@ fn with_samples(mut conversations: Vec<Conversation>, on: bool) -> Vec<Conversat
         conversations.sort_by_key(|c| std::cmp::Reverse(c.last_time));
     }
     conversations
+}
+
+/// A picture that came with a message, as far as it is read.
+pub(crate) enum Picture {
+    Loading,
+    Ready(ImageSource),
+    /// Unreadable, or in a format the app cannot show.
+    Failed,
+}
+
+/// No picture in an MMS is near this: carriers cap messages near 1 MB.
+const PICTURE_MAX: u64 = 16 << 20;
+
+/// Reads a picture dmail opened; its format comes from its first bytes.
+fn read_picture(fd: std::os::fd::OwnedFd) -> Option<Image> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let read = std::fs::File::from(fd)
+        .take(PICTURE_MAX)
+        .read_to_end(&mut bytes);
+    read.ok()?;
+    Some(Image::from_bytes(crate::people::format(&bytes)?, bytes))
+}
+
+/// A conversation's attachments; none from a dmail without them.
+async fn attachment_rows(dmail: &Messages1Proxy<'_>, peer: &str) -> Vec<ConversationPartRow> {
+    dmail
+        .list_conversation_parts(peer)
+        .await
+        .unwrap_or_default()
 }

@@ -186,7 +186,7 @@ async fn post(
     replaces: u32,
 ) -> zbus::Result<u32> {
     let newest = dmail.list_messages(peer, 0, 1).await?;
-    let text = newest.first().map(|m| m.2.as_str()).unwrap_or_default();
+    let text = newest.first().map(|m| m.2.clone()).unwrap_or_default();
     // Read afresh each time: messages are rare and the folder can change.
     let contacts = Contacts::folder().map(|folder| Contacts::load(&folder));
     let name = contacts
@@ -194,6 +194,18 @@ async fn post(
         .and_then(|contacts| Some(contacts.all()[contacts.find(peer)?].name.as_str()));
     // The language too: the user may have changed it since.
     denial_look::words::load();
+    // A message with no text came with attachments (MMS): say what.
+    let text = match newest.first() {
+        Some(m) if text.is_empty() => {
+            let parts = dmail.list_parts(m.0).await.unwrap_or_default();
+            if parts.iter().any(|p| p.0.starts_with("image/")) {
+                tr("Picture").to_owned()
+            } else {
+                tr("Attachment").to_owned()
+            }
+        }
+        _ => text,
+    };
     let hints = HashMap::from([
         ("desktop-entry", Value::from(messages::app::NAME)),
         ("category", Value::from("im.received")),
@@ -204,7 +216,7 @@ async fn post(
             replaces,
             "internet-mail",
             name.unwrap_or(peer),
-            text,
+            &text,
             &["default", tr("Open"), "read", tr("Mark as read")],
             hints,
             -1,

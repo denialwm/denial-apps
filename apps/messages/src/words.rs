@@ -20,6 +20,10 @@ pub static CHINESE: &[(&str, &str)] = &[
         "用这张 SIM 卡收发的短信会显示在这里。",
     ),
     ("Draft: {draft}", "草稿：{draft}"),
+    // Attachments (MMS).
+    ("Attachment", "附件"),
+    ("Picture", "图片"),
+    ("Picture that cannot be shown", "无法显示的图片"),
     ("You: {text}", "我：{text}"),
     ("You", "我"),
     ("Pin", "置顶"),

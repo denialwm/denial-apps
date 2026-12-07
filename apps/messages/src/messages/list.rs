@@ -312,6 +312,8 @@ impl Messages {
                 Some(draft) => fill("Draft: {draft}", &[("draft", draft)]),
                 None => tr("New conversation").into(),
             },
+            // A message with no text came with attachments (MMS).
+            (text, false) if text.is_empty() => tr("Attachment").into(),
             (text, false) if conversation.last_outgoing => fill("You: {text}", &[("text", text)]),
             (text, false) => text.clone(),
         };
