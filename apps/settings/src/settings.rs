@@ -1672,18 +1672,22 @@ impl Settings {
     ) -> AnyElement {
         let scroll = self.scroll(screen);
         let parts = self.screen_parts(screen, layer, width, cx);
+        let sliding = self.arrival.gone(now).is_some();
         let this = cx.entity().downgrade();
         let content = div()
             .cull_offscreen()
             // A scroll shows the last frame moved, unless the top group
-            // moves with it.
-            .replay_scroll(move |_, _, cx| {
-                this.update(cx, |this, _| {
-                    let away = this.top_away.away();
-                    this.follow_scroll();
-                    this.top_away.away() != away
+            // moves with it. Skip during slide transitions and on the leaving
+            // layer, which are not scrolling and do not need the replay margin.
+            .when(layer.live() && !sliding, |div| {
+                div.replay_scroll(move |_, _, cx| {
+                    this.update(cx, |this, _| {
+                        let away = this.top_away.away();
+                        this.follow_scroll();
+                        this.top_away.away() != away
+                    })
+                    .unwrap_or(true)
                 })
-                .unwrap_or(true)
             })
             .id(screen.key())
             .size_full()
