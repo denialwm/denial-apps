@@ -40,28 +40,30 @@ fn main() {
                 KeyBinding::new("escape", Back, None),
             ]);
             let bounds = Bounds::centered(None, size(px(540.), px(1100.)), cx);
-            let window = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        window_background: WindowBackgroundAppearance::Opaque,
-                        titlebar: Some(TitlebarOptions {
-                            title: Some("Camera".into()),
-                            ..Default::default()
-                        }),
-                        app_id: Some(APP_ID.into()),
+            let open_window = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_background: WindowBackgroundAppearance::Opaque,
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Camera".into()),
                         ..Default::default()
-                    },
-                    |window, cx| {
-                        cx.new(|cx| Camera::new(commands, events, recycle_tx, library, loaded, window, cx))
-                    },
-                )
-                .unwrap();
-            window
-                .update(cx, |view, window, cx| {
-                    window.focus(&view.focus_handle(cx), cx);
-                })
-                .unwrap();
+                    }),
+                    app_id: Some(APP_ID.into()),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    cx.new(|cx| Camera::new(commands, events, recycle_tx, library, loaded, window, cx))
+                },
+            );
+            cx.spawn(async move |cx| {
+                let window = open_window.await.unwrap();
+                window
+                    .update(cx, |view, window, cx| {
+                        window.focus(&view.focus_handle(cx), cx);
+                    })
+                    .unwrap();
+            })
+            .detach();
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             cx.activate(true);
         });

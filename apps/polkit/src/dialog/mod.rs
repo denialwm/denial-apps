@@ -157,6 +157,7 @@ fn open<V: Receive + Render>(
         };
         let window = cx
             .open_window(options, |window, cx| cx.new(|cx| build(window, cx)))
+            .await
             .expect("the dialog's window");
         let mut next = first;
         loop {

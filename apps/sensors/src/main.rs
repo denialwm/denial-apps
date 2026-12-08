@@ -39,28 +39,27 @@ fn main() {
             ]);
 
             let bounds = Bounds::centered(None, size(px(540.), px(1100.)), cx);
-            let window = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        window_background: WindowBackgroundAppearance::Transparent,
-                        titlebar: Some(TitlebarOptions {
-                            title: Some("Sensors".into()),
-                            ..Default::default()
-                        }),
-                        app_id: Some(instance::NAME.into()),
+            let open_window = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Sensors".into()),
                         ..Default::default()
-                    },
-                    |window, cx| cx.new(|cx| Sensors::new(window, cx)),
-                )
-                .unwrap();
-            window
-                .update(cx, |view, window, cx| {
-                    window.focus(&view.focus_handle(cx), cx);
-                })
-                .unwrap();
+                    }),
+                    app_id: Some(instance::NAME.into()),
+                    ..Default::default()
+                },
+                |window, cx| cx.new(|cx| Sensors::new(window, cx)),
+            );
             cx.spawn(async move |cx| {
                 let _bus = bus;
+                let window = open_window.await.unwrap();
+                window
+                    .update(cx, |view, window, cx| {
+                        window.focus(&view.focus_handle(cx), cx);
+                    })
+                    .unwrap();
                 while let Ok(token) = opens.recv().await {
                     let shown = window.update(cx, |_, window, _| {
                         if token.is_empty() {

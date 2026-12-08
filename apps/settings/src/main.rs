@@ -91,34 +91,33 @@ fn main() {
             // A phone gives the window its screen whatever it asks for;
             // this is its size on a desk.
             let bounds = Bounds::centered(None, size(px(1000.), px(720.)), cx);
-            let window = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        window_background: WindowBackgroundAppearance::Transparent,
-                        titlebar: Some(TitlebarOptions {
-                            title: Some(
-                                if welcome {
-                                    denial_look_gpui::say("Welcome to Denial")
-                                } else {
-                                    "Settings".into()
-                                },
-                            ),
-                            ..Default::default()
-                        }),
-                        app_id: Some(name.into()),
+            let open_window = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(
+                            if welcome {
+                                denial_look_gpui::say("Welcome to Denial")
+                            } else {
+                                "Settings".into()
+                            },
+                        ),
                         ..Default::default()
-                    },
-                    |window, cx| cx.new(|cx| Settings::new(page, welcome, bus, window, cx)),
-                )
-                .unwrap();
-            log::info!("Settings window opened");
-            window
-                .update(cx, |view, window, cx| {
-                    window.focus(&view.focus_handle(cx), cx);
-                })
-                .unwrap();
+                    }),
+                    app_id: Some(name.into()),
+                    ..Default::default()
+                },
+                move |window, cx| cx.new(|cx| Settings::new(page, welcome, bus, window, cx)),
+            );
             cx.spawn(async move |cx| {
+                let window = open_window.await.unwrap();
+                log::info!("Settings window opened");
+                window
+                    .update(cx, |view, window, cx| {
+                        window.focus(&view.focus_handle(cx), cx);
+                    })
+                    .unwrap();
                 while let Ok((page, token)) = opens.recv().await {
                     let shown = window.update(cx, |view, window, cx| {
                         if !page.is_empty() {

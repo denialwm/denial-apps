@@ -59,28 +59,27 @@ fn main() {
             ]);
 
             let bounds = Bounds::centered(None, size(px(420.), px(820.)), cx);
-            let window = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        window_background: WindowBackgroundAppearance::Transparent,
-                        titlebar: Some(TitlebarOptions {
-                            title: Some("Messages".into()),
-                            ..Default::default()
-                        }),
-                        app_id: Some(app::NAME.into()),
+            let open_window = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Messages".into()),
                         ..Default::default()
-                    },
-                    |window, cx| cx.new(|cx| Messages::new(peer, window, cx)),
-                )
-                .unwrap();
-            window
-                .update(cx, |view, window, cx| {
-                    window.focus(&view.focus_handle(cx), cx);
-                })
-                .unwrap();
+                    }),
+                    app_id: Some(app::NAME.into()),
+                    ..Default::default()
+                },
+                |window, cx| cx.new(|cx| Messages::new(peer, window, cx)),
+            );
             cx.spawn(async move |cx| {
                 let _bus = bus;
+                let window = open_window.await.unwrap();
+                window
+                    .update(cx, |view, window, cx| {
+                        window.focus(&view.focus_handle(cx), cx);
+                    })
+                    .unwrap();
                 while let Ok((peer, token)) = opens.recv().await {
                     let shown = window.update(cx, |view, window, cx| {
                         if !peer.is_empty() {
