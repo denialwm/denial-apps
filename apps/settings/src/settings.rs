@@ -664,6 +664,9 @@ pub struct Settings {
     /// The home screen's top group leaves as the pages scroll on, and comes
     /// back as they scroll back.
     top_away: ScrollAway,
+    /// Mirrors `-top_away.away()` so replayed scroll frames can slide the top
+    /// group in lockstep without re-rendering the view.
+    top_bar_offset: ScrollHandle,
     /// Each screen's scroll position, by `Screen::key`. A page opened afresh
     /// starts at its top; one gone back to is where it was left.
     scrolls: HashMap<&'static str, ScrollHandle>,
@@ -941,6 +944,7 @@ impl Settings {
             nested: std::cell::Cell::new(false),
             appeared: Default::default(),
             top_away: ScrollAway::default(),
+            top_bar_offset: ScrollHandle::new(),
             scrolls: HashMap::new(),
             dialog: None,
             password,
@@ -1489,6 +1493,8 @@ impl Settings {
             }
             offset => self.top_away = ScrollAway::shown(offset.unwrap_or(0.0)),
         }
+        self.top_bar_offset
+            .set_offset(gpui::point(px(0.), px(-self.top_away.away())));
     }
 
     fn show(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
@@ -1676,15 +1682,15 @@ impl Settings {
         let this = cx.entity().downgrade();
         let content = div()
             .cull_offscreen()
-            // A scroll shows the last frame moved, unless the top group
-            // moves with it. Skip during slide transitions and on the leaving
-            // layer, which are not scrolling and do not need the replay margin.
+            // A scroll shows the last frame moved, translating both the list
+            // and the top group without re-rendering. Skip during slide
+            // transitions and on the leaving layer, which are not scrolling and
+            // do not need the replay margin.
             .when(layer.live() && !sliding, |div| {
                 div.replay_scroll(move |_, _, cx| {
                     this.update(cx, |this, _| {
-                        let away = this.top_away.away();
                         this.follow_scroll();
-                        this.top_away.away() != away
+                        false
                     })
                     .unwrap_or(true)
                 })
@@ -1850,12 +1856,20 @@ impl Settings {
             .filter(|_| self.arrival.gone(now).is_some())
             .map(|screen| contents(screen, Layer::Leaving, cx));
         let shown = contents(&self.screen, Layer::Shown, cx);
+        let replay_top = self.screen == Screen::Home
+            && !self.searching
+            && self.arrival.gone(now).is_none();
         div()
             .absolute()
-            .top(px(INSET - self.top_away.away()))
+            .top(px(if replay_top {
+                INSET
+            } else {
+                INSET - self.top_away.away()
+            }))
             .left(px(INSET))
             .right(px(INSET))
             .h(px(GROUP_HEIGHT))
+            .when(replay_top, |div| div.replay_offset(&self.top_bar_offset))
             .child(
                 glass_group(&self.look)
                     .size_full()
