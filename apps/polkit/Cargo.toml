@@ -5,7 +5,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 # Built in Settings' workspace, with its lock and profile: Denial builds both
-# programs from this repository and gpui-touch, in one Cargo run.
+# programs from this repository and gpui, in one Cargo run.
 workspace = "../settings"
 
 [dependencies]
@@ -20,6 +20,6 @@ serde_json = "1"
 tempfile = "3"
 zbus = "5.19"
 zeroize = "1"
-# The local gpui-touch checkout, as Settings builds against.
-gpui = { path = "../../../gpui-touch/crates/gpui" }
-gpui_platform = { path = "../../../gpui-touch/crates/gpui_platform", features = ["wayland"] }
+# The local denialwm/gpui checkout, as Settings builds against.
+gpui = { path = "../../../gpui/crates/gpui" }
+gpui_platform = { path = "../../../gpui/crates/gpui_platform", features = ["wayland"] }

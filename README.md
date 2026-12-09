@@ -14,12 +14,10 @@ Device services and per-device configuration are in
 | `libraries/<name>/` | Our crates shared by the apps. |
 
 Everything but Settings and the Polkit agent is one Cargo workspace. The root `Cargo.toml` carries
-the release profile and the `[patch.crates-io]` entries GPUI needs (zed's
-`async-process`, `async-task` and `calloop`); a member's own patches are
-ignored. Settings is a workspace of its own, with its own `Cargo.lock` and
-the same profile and patches in `apps/settings/Cargo.toml`, and the Polkit
+the release profile. Settings is a workspace of its own, with its own `Cargo.lock` and
+the same profile in `apps/settings/Cargo.toml`, and the Polkit
 agent is its second member: Denial builds both for every distribution from
-this repository and gpui-touch alone, and Camera needs Phonewave beside them. Keep the two in step when a patch or the
+this repository and gpui alone, and Camera needs Phonewave beside them. Keep the two in step when the
 profile changes.
 
 ## Apps

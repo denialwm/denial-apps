@@ -8,5 +8,5 @@ publish.workspace = true
 [dependencies]
 denial-look = { path = "../denial-look" }
 unicode-segmentation = "1"
-# The apps' GPUI, gpui-touch; see apps/messages/Cargo.toml for the pin.
-gpui = { path = "../../../gpui-touch/crates/gpui" }
+# The apps' GPUI fork, denialwm/gpui; see apps/messages/Cargo.toml for details.
+gpui = { path = "../../../gpui/crates/gpui" }

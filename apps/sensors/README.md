@@ -47,7 +47,7 @@ bus, and a second `sensors` raises its window and exits.
 ## Dependencies
 
 - `libraries/denial-look` and `libraries/denial-look-gpui`.
-- The local gpui-touch checkout, as in Messages (see its README).
+- The local `../gpui` checkout, as in Messages (see its README).
 
 ## Build
 

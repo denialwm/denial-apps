@@ -93,7 +93,7 @@ nothing.
   for Mute.
 - `libraries/denial-look`, `libraries/denial-look-gpui` and
   `libraries/denial-contacts`, as in Messages.
-- The local gpui-touch checkout, as in Messages (see its README).
+- The local `../gpui` checkout, as in Messages (see its README).
 
 ## Build
 

@@ -361,7 +361,7 @@ Denial's packaging checks the baseline; a function it names goes there.
 ## Dependencies
 
 - `libraries/denial-look` and `libraries/denial-look-gpui`, as in Messages.
-- The local gpui-touch checkout, as in Messages (see its README).
+- The local `../gpui` checkout, as in Messages (see its README).
 
 ## Build
 
@@ -378,7 +378,7 @@ Denial builds both in one run; Cargo here builds Settings unless told
 other apps do.
 
 Denial builds and packages it. `denial/settings/SOURCE_LOCK.json` names the
-commit of this repository and of gpui-touch that Denial builds, for every
+commit of this repository and of `denialwm/gpui` that Denial builds, for every
 distribution and for the phones; the `denial` package installs the binary as
 `/usr/lib/denial-apps/settings`, with `/usr/bin/denial-settings` naming it.
 A change here reaches a release once it is pushed and that lock names its
