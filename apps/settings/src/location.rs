@@ -67,6 +67,9 @@ pub struct State {
     pub used: u32,
     /// Satellites the engine hears now.
     pub tracked: u32,
+    /// Whether GeoClue may send the Wi-Fi networks nearby to an online
+    /// service for a position. None for a dmail from before the choice.
+    pub wifi: Option<bool>,
 }
 
 /// The way to dmail's location.
@@ -84,6 +87,14 @@ impl Link {
 
     pub async fn stop(&self) -> zbus::Result<()> {
         self.call("Stop").await
+    }
+
+    /// Turns Wi-Fi location on or off. dmail saves it and restarts GeoClue.
+    pub async fn set_wifi(&self, on: bool) -> zbus::Result<()> {
+        self.bus
+            .call_method(Some(NAME), PATH, Some(LOCATION), "SetWifiLocation", &(on,))
+            .await
+            .map(drop)
     }
 
     async fn call(&self, method: &str) -> zbus::Result<()> {
@@ -125,6 +136,7 @@ impl Link {
             fix: position.and_then(fix),
             used: get(&props, "SatellitesUsed").unwrap_or(0),
             tracked: get(&props, "SatellitesTracked").unwrap_or(0),
+            wifi: get(&props, "WifiLocation"),
         }))
     }
 }

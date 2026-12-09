@@ -610,6 +610,8 @@ struct Location {
     locating: bool,
     /// A Start or Stop on its way to dmail.
     asking: bool,
+    /// A Wi-Fi location change on its way to dmail.
+    asking_wifi: bool,
 }
 
 /// Bluetooth as Settings knows it.

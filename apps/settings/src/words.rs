@@ -1088,6 +1088,12 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("In use · located", "使用中 · 已定位"),
     ("In use · looking for satellites", "使用中 · 正在搜索卫星"),
     ("Could not start the GPS", "无法启动 GPS"),
+    ("Wi-Fi location", "Wi-Fi 定位"),
+    (
+        "Faster, indoors too. Sends the Wi-Fi networks nearby to Positon, an online service.",
+        "更快，室内也可用。会将附近的 Wi-Fi 网络发送到在线服务 Positon。",
+    ),
+    ("Could not change Wi-Fi location", "无法更改 Wi-Fi 定位"),
     ("You", "个人资料"),
     ("Account name, display name, profile photo", "账户名称、显示名称、头像"),
     ("Account name", "账户名称"),

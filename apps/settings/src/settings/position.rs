@@ -1,5 +1,6 @@
 //! The Location page: where the GPS is, a switch that has it locate the
-//! phone while the page is open, the position it found, and each app's
+//! phone while the page is open, the position it found, the Wi-Fi location
+//! choice (dmail writes it into GeoClue's configuration), and each app's
 //! answer to Denial's location question. The GPS goes through dmail's
 //! `location::Link`; the answers live in the portal permission store, where
 //! denial-portal's GeoClue agent writes them.
@@ -85,6 +86,28 @@ impl Settings {
         .detach();
     }
 
+    /// Turns Wi-Fi location on or off through dmail. The switch follows
+    /// dmail's property once it changes.
+    fn set_wifi_location(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(link) = self.location.link.clone() else {
+            return;
+        };
+        self.location.asking_wifi = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = link.set_wifi(on).await;
+            let _ = this.update(cx, |view, cx| {
+                view.location.asking_wifi = false;
+                if let Err(error) = result {
+                    eprintln!("settings: Wi-Fi location: {error}");
+                    view.note("Could not change Wi-Fi location", cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn location_page(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
         let mut parts = Vec::new();
         let location = &self.location;
@@ -97,8 +120,10 @@ impl Settings {
                     "The modem has no location engine, or it stopped"
                 };
                 parts.push(self.missing(Icon::Location, "No GPS", why));
+                parts.extend(self.wifi_island(layer, cx));
             } else {
                 parts.push(self.gps_island(layer, cx));
+                parts.extend(self.wifi_island(layer, cx));
                 if let Some(fix) = state.fix {
                     parts.push(self.chip_row("Position"));
                     parts.push(self.info_island(self.position_rows(&fix, state)));
@@ -186,6 +211,31 @@ impl Settings {
             .child(self.live(switch, live, cx, move |this, _, cx| {
                 this.set_locating(!locating, cx)
             }))
+    }
+
+    /// The Wi-Fi location switch, where dmail offers it. It works without a
+    /// GPS: GeoClue asks the online service itself.
+    fn wifi_island(&self, layer: Layer, cx: &mut Context<Self>) -> Option<Div> {
+        let location = &self.location;
+        location.link.as_ref()?;
+        let on = location.state.wifi?;
+        let detail =
+            "Faster, indoors too. Sends the Wi-Fi networks nearby to Positon, an online service.";
+        let switch = self
+            .row(
+                "wifi-location",
+                Some(Icon::Wifi),
+                "Wi-Fi location",
+                Some(detail.into()),
+                (true, true),
+            )
+            .child(self.toggle(on));
+        let live = layer.live() && !location.asking_wifi;
+        Some(
+            island(&self.look).child(self.live(switch, live, cx, move |this, _, cx| {
+                this.set_wifi_location(!on, cx)
+            })),
+        )
     }
 
     fn position_rows(&self, fix: &Fix, state: &location::State) -> Vec<Info> {
