@@ -34,4 +34,12 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Never allow", "始终拒绝"),
     ("Decline once", "仅拒绝这一次"),
     ("An app", "某个应用"),
+    ("Open with", "打开方式"),
+    ("Search apps", "搜索应用"),
+    ("Always", "始终"),
+    ("Just once", "仅此一次"),
+    (
+        "No app on this device opens this.",
+        "此设备上没有可打开它的应用。",
+    ),
 ];

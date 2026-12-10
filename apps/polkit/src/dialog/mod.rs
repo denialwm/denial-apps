@@ -1,7 +1,9 @@
-//! The two dialogs, drawn with GPUI: the authentication prompt (`prompt`)
-//! and denial-portal's Access request (`access`).
+//! The dialogs, drawn with GPUI: the authentication prompt (`prompt`),
+//! denial-portal's Access request (`access`) and its app chooser
+//! (`chooser`).
 //!
-//! Each is named `dev.denial.Polkit` or `dev.denial.Access` and takes the
+//! Each is named `dev.denial.Polkit`, `dev.denial.Access` or
+//! `dev.denial.AppChooser` and takes the
 //! keyboard only when clicked or tapped: typing meant for another window
 //! never lands in it. Its window opens once the other end's first message
 //! is in, so it never shows empty, and takes the card's height.
@@ -15,6 +17,7 @@
 //! the mobile materials, as Settings' dialogs are.
 
 mod access;
+mod chooser;
 mod link;
 mod prompt;
 
@@ -56,6 +59,8 @@ pub enum Kind {
     Prompt,
     /// An Access request; denial-portal started it.
     Access,
+    /// Which app opens a link or file; denial-portal started it.
+    AppChooser,
 }
 
 pub fn run(kind: Kind) {
@@ -71,6 +76,12 @@ pub fn run(kind: Kind) {
             "DENIAL_ACCESS_TOKEN",
             "dev.denial.Access",
             "Permission",
+        ),
+        Kind::AppChooser => (
+            "DENIAL_ACCESS_SOCKET",
+            "DENIAL_ACCESS_TOKEN",
+            "dev.denial.AppChooser",
+            "Open with",
         ),
     };
     let (link, incoming) = match link::Link::connect(socket, token) {
@@ -120,6 +131,12 @@ pub fn run(kind: Kind) {
                 Kind::Access => open(
                     options,
                     |window, cx| access::Access::new(frame, link, window, cx),
+                    incoming,
+                    cx,
+                ),
+                Kind::AppChooser => open(
+                    options,
+                    |window, cx| chooser::Chooser::new(frame, link, window, cx),
                     incoming,
                     cx,
                 ),
