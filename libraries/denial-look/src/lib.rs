@@ -221,8 +221,34 @@ pub mod motion {
 /// How many of the screen's logical pixels one of an app's own is: Denial's
 /// apps are laid out a tenth smaller than the screen's scale, and the App
 /// size setting multiplies that again. They still draw at the screen's full
-/// resolution. `denial_look_gpui::zoom_app` applies it.
+/// resolution. Never applied alone: [`app_zoom`] gives the whole zoom, and
+/// `denial_look_gpui::zoom_app` sets it.
 pub const APP_ZOOM: f32 = 0.9;
+
+/// What an app's windows are to Denial, which decides who applies the apps
+/// scale (Settings' App size).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    /// An ordinary window. Denial draws it at the apps scale itself.
+    Window,
+    /// A layer-shell surface, such as a phone's system dialog. Denial keeps
+    /// it at the shell's scale, so the app applies the apps scale itself.
+    Layer,
+}
+
+/// The zoom an app's windows take, so every app comes out the same size
+/// at any App size: [`APP_ZOOM`], times the apps scale where Denial does
+/// not apply it. `denial_look_gpui::zoom_app` sets it.
+pub fn app_zoom(surface: Surface) -> f32 {
+    zoom_for(surface, apps_scale())
+}
+
+fn zoom_for(surface: Surface, apps_scale: f32) -> f32 {
+    match surface {
+        Surface::Window => APP_ZOOM,
+        Surface::Layer => APP_ZOOM * apps_scale,
+    }
+}
 
 /// Layout of a phone screen, in the app's own units ([`APP_ZOOM`]). What
 /// the shell draws over the window keeps the shell's size on the screen.
@@ -407,9 +433,8 @@ fn settings() -> Value {
 }
 
 /// Denial's apps scale (`apps.scale`, 1 to 3): how much larger than the
-/// shell apps are drawn. Denial applies it to app windows itself; a
-/// layer-shell surface stays at the shell's size and applies it on its own.
-pub fn apps_scale() -> f32 {
+/// shell apps are drawn. Read only through [`app_zoom`].
+fn apps_scale() -> f32 {
     settings()["apps"]["scale"]
         .as_f64()
         .map(|scale| scale as f32)
@@ -761,6 +786,18 @@ fn luminance(rgb: u32) -> f32 {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// A layer surface comes out as large as a window of the same app at
+    /// any App size: Denial scales the window, the app scales the layer.
+    #[test]
+    fn a_layer_surface_matches_a_window() {
+        for scale in [1.0, 1.5, 2.25, 3.0] {
+            let window = zoom_for(Surface::Window, scale) * scale;
+            let layer = zoom_for(Surface::Layer, scale);
+            assert!((window - layer).abs() < 1e-6, "apps scale {scale}");
+            assert_eq!(zoom_for(Surface::Window, scale), APP_ZOOM);
+        }
+    }
 
     /// `fill` at `alpha` over `under`.
     fn over(fill: u32, alpha: f32, under: u32) -> u32 {

@@ -12,10 +12,11 @@ use gpui::{BoxShadow, Div, Hsla, Pixels, Styled, div, point, prelude::*, px, rel
 
 pub use icons::{Assets, Icon, icon};
 
-/// Lays the app's windows out at [`denial_look::APP_ZOOM`]. Call it before
-/// the app opens its first window.
-pub fn zoom_app() {
-    gpui::set_app_zoom(denial_look::APP_ZOOM);
+/// Lays the app's windows out at Denial's app size
+/// ([`denial_look::app_zoom`]) for what they are. Call it before the app
+/// opens its first window, and never `gpui::set_app_zoom` directly.
+pub fn zoom_app(surface: denial_look::Surface) {
+    gpui::set_app_zoom(denial_look::app_zoom(surface));
 }
 
 /// `text` in the app's language, when the app translates it

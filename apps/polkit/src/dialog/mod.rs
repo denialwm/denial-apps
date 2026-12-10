@@ -99,7 +99,7 @@ pub fn run(kind: Kind) {
     // A phone's card is a layer surface, which Denial leaves at the shell's
     // scale: it takes the apps scale itself, as large as an app's dialog.
     if phone {
-        gpui::set_app_zoom(denial_look::apps_scale());
+        denial_look_gpui::zoom_app(denial_look::Surface::Layer);
     }
     let material = Material::new(&look, phone);
     application()
