@@ -1079,9 +1079,7 @@ impl Manager {
             open_plugins: plugins
                 .is_some()
                 .then_some(&open_plugins as &dyn Fn(Option<&str>)),
-            open_url: &|url, token| {
-                let _ = notifications::launch_detached(&["xdg-open".into(), url.into()], token);
-            },
+            open_url: &|url, token| notifications::open_url(url, token),
             online: &notifications::network_connected,
             tick: Duration::from_secs(1),
             clock: &clock,

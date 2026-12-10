@@ -221,6 +221,31 @@ impl Notifier for DesktopNotifications {
 /// NetworkManager's global connectivity: Some(true) when connected,
 /// Some(false) when it knows the session is offline, None when nobody can
 /// tell.
+/// Opens `url` in the app the desktop picks for it, through the desktop
+/// portal, which asks which app when more than one could and none is
+/// remembered; `gio open` when no portal answers. Not `xdg-open`: phones
+/// carry no xdg-utils.
+pub fn open_url(url: &str, token: Option<&str>) {
+    let through_portal = || -> zbus::Result<()> {
+        let connection = Connection::session()?;
+        let mut options = std::collections::HashMap::new();
+        if let Some(token) = token {
+            options.insert("activation_token", zbus::zvariant::Value::from(token));
+        }
+        connection.call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.OpenURI"),
+            "OpenURI",
+            &("", url, options),
+        )?;
+        Ok(())
+    };
+    if through_portal().is_err() {
+        let _ = launch_detached(&["gio".into(), "open".into(), url.into()], token);
+    }
+}
+
 pub fn network_connected() -> Option<bool> {
     let connection = Connection::system().ok()?;
     let proxy = Proxy::new(
