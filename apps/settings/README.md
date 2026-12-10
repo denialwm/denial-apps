@@ -59,6 +59,23 @@ and the selection's fill fades on a spring that settles in about 200 ms,
 and what a row opens fades in. All of it runs on Denial's animation
 duration scale; at zero nothing moves.
 
+Colour is real too (`src/color.rs`, `src/settings/color.rs`): the
+desktop's grade through Denial's `color.grade.*` methods, as the shell's
+color panel made it. Its sections follow the order Denial runs a grade in:
+white balance and light (temperature, tint, exposure, saturation: one
+matrix), tone (contrast and the levels of the shadow, midtone and highlight
+wheels: one curve per channel), then the look table (a `.cube` base look
+from `~/.local/share/denial/luts`, and vibrance). Under each section a line
+says where that stage runs on each display (`color.outputs.get`): in the
+display hardware, at no rendering cost, or on the GPU, which copies the
+whole screen through the grade on every frame. The top island says where
+the grade shown now runs and warns while the GPU draws it, naming the parts
+that would stay in the hardware. A slider shows its change at once and saves
+it when the finger lets go; Hold to compare shows the desktop without the
+grade while held; Reset and Start from a look (Denial's shipped looks) set
+the whole grade. A wheel's level moves its three channels together and keeps
+the hue the shell's wheels gave it.
+
 Wi-Fi is real (`src/wifi.rs`, `src/settings/networks.rs`). It talks to
 NetworkManager when its name is on the system bus, since NetworkManager may
 drive iwd itself, else to iwd directly, as Denial's shell decides; it

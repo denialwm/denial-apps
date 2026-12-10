@@ -44,6 +44,8 @@ pub enum Content {
     Lights,
     /// The display, through deniald.
     Display,
+    /// The desktop's color grade, and where each display does it.
+    Color,
     OutputConfiguration,
     Input,
     Permissions,
@@ -339,6 +341,13 @@ pub static GROUPS: &[Group] = &[
                 icon: Icon::FitScreen,
                 summary: "Resolution, refresh rate, scale, rotation",
                 content: Content::OutputConfiguration,
+            },
+            Page {
+                id: "color",
+                title: "Colour",
+                icon: Icon::Palette,
+                summary: "White balance, saturation, contrast, looks",
+                content: Content::Color,
             },
             Page {
                 id: "shortcuts",
@@ -1448,6 +1457,7 @@ pub fn items() -> impl Iterator<Item = (&'static Page, &'static Section, &'stati
             | Content::Bluetooth
             | Content::Battery
             | Content::Lights
+            | Content::Color
             | Content::Input
             | Content::Permissions
             | Content::Profile

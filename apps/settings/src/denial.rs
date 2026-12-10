@@ -5,7 +5,7 @@
 //! request per connection; the document is followed by a subscription that
 //! streams it on every change.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_channel::Sender;
@@ -406,6 +406,34 @@ impl Link {
     /// state after it, or why Denial refused, in its words.
     pub async fn ui(&self, method: &str, params: Option<Value>) -> Result<Value, Refusal> {
         Ok(self.ask_with_error(method, params, true).await?.0)
+    }
+
+    /// The desktop's grade and base look.
+    pub async fn color_target(&self) -> Result<crate::color::Target, Refusal> {
+        Ok(serde_json::from_value(self.call("color.grade.get", Some(json!({}))).await?)?)
+    }
+
+    /// Shows `grade` on the desktop, saved when `save`.
+    pub async fn set_grade(&self, grade: &crate::color::Grade, save: bool) -> Result<(), Refusal> {
+        self.call("color.grade.set", Some(json!({"grade": grade, "save": save})))
+            .await
+            .map(drop)
+    }
+
+    /// Where each display does the grade's parts, and the grade shown now.
+    pub async fn color_outputs(&self) -> Result<Vec<crate::color::Output>, Refusal> {
+        let state: crate::color::Outputs =
+            serde_json::from_value(self.call("color.outputs.get", None).await?)?;
+        Ok(state.outputs)
+    }
+
+    /// Puts the `.cube` look at `path` under the desktop's grade, or none.
+    pub async fn set_base(&self, path: Option<&Path>) -> Result<(), Refusal> {
+        match path {
+            Some(path) => self.call("color.lut.load", Some(json!({"path": path}))).await,
+            None => self.call("color.lut.clear", None).await,
+        }
+        .map(drop)
     }
 
     /// Every display with its ICC profile.

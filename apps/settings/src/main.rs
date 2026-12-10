@@ -4,6 +4,7 @@ mod battery;
 mod bluetooth;
 mod catalog;
 mod clock;
+mod color;
 mod countries;
 mod country;
 mod cursor_theme;
