@@ -13,8 +13,10 @@
 //! and without the keyboard (its `own_dialogs`). On a phone
 //! (`DENIAL_SHELL_PROFILE=mobile`) it is a layer-shell overlay across the
 //! screen: the shell centers it above the keyboard, dims the rest and draws
-//! the phone's window glass under all of it. There the card is an island of
-//! the mobile materials, as Settings' dialogs are.
+//! the phone's window glass under all of it. Denial leaves a layer surface
+//! at the shell's scale, so there the dialog takes the apps scale itself.
+//! There the card is an island of the mobile materials, as Settings'
+//! dialogs are.
 
 mod access;
 mod chooser;
@@ -38,8 +40,8 @@ actions!(polkit_dialog, [Cancel, Confirm]);
 
 /// The desktop window's width, and its height until the card is laid out.
 const DESKTOP_SIZE: (f32, f32) = (520.0, 320.0);
-/// The gap a phone leaves at each side of the card.
-const PHONE_MARGIN: f32 = 8.0;
+/// The gap a phone leaves at each side of the card, in the screen's units.
+const PHONE_MARGIN: f32 = 24.0;
 /// A window whose first message does not come within this long opens
 /// anyway.
 const REVEAL_DEADLINE: Duration = Duration::from_millis(900);
@@ -94,6 +96,11 @@ pub fn run(kind: Kind) {
     denial_look::words::register_chinese(crate::words::CHINESE);
     let look = Look::load();
     let phone = std::env::var("DENIAL_SHELL_PROFILE").is_ok_and(|profile| profile == "mobile");
+    // A phone's card is a layer surface, which Denial leaves at the shell's
+    // scale: it takes the apps scale itself, as large as an app's dialog.
+    if phone {
+        gpui::set_app_zoom(denial_look::apps_scale());
+    }
     let material = Material::new(&look, phone);
     application()
         .with_assets(denial_look_gpui::Assets)

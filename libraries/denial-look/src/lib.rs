@@ -406,6 +406,17 @@ fn settings() -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Denial's apps scale (`apps.scale`, 1 to 3): how much larger than the
+/// shell apps are drawn. Denial applies it to app windows itself; a
+/// layer-shell surface stays at the shell's size and applies it on its own.
+pub fn apps_scale() -> f32 {
+    settings()["apps"]["scale"]
+        .as_f64()
+        .map(|scale| scale as f32)
+        .filter(|scale| (1.0..=3.0).contains(scale))
+        .unwrap_or(1.0)
+}
+
 /// Where Denial keeps the accent it took from the wallpaper:
 /// `$XDG_STATE_HOME/denial/accent-color-v1`, else under `~/.local/state`.
 fn wallpaper_accent_path() -> Option<PathBuf> {
