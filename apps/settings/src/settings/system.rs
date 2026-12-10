@@ -159,6 +159,7 @@ impl Settings {
             if reset {
                 denial::put(document, "localization.twentyFourHourClock", json!(true));
                 denial::put(document, "osk.predictionLanguages", json!(["en"]));
+                denial::put(document, "osk.activePredictionLanguage", json!(null));
                 denial::put(document, "osk.autocorrect", json!(true));
                 denial::put(document, "osk.keyPopup", json!(true));
             }
@@ -216,6 +217,11 @@ impl Settings {
                 Some(code) => country::name(code).into(),
                 None => tr("Not set").into(),
             }),
+            "language.layout" => {
+                let (layout, variant) =
+                    language::active_keyboard_layout(self.kept("keyboard.layouts"));
+                Some(language::keyboard_layout_name(&layout, &variant).into())
+            }
             "language.suggestions" => {
                 let selected = language::selected_prediction_languages(
                     self.kept("osk.predictionLanguages"),
@@ -246,6 +252,10 @@ impl Settings {
             }
             "time.date" => self.ask_clock(true, None, window, cx),
             "time.time" => self.ask_clock(false, None, window, cx),
+            "language.layout" => {
+                self.layout_field.update(cx, |input, cx| input.clear(cx));
+                self.open(Screen::KeyboardLayouts, window, cx);
+            }
             "language.suggestions" => {
                 self.prediction_languages = language::prediction_languages();
                 self.open(Screen::SuggestionLanguages, window, cx);
@@ -471,9 +481,114 @@ impl Settings {
         }
         self.change(
             "Suggestion languages",
-            move |document| denial::put(document, "osk.predictionLanguages", json!(next)),
+            move |document| {
+                denial::put(document, "osk.predictionLanguages", json!(next));
+                let active = denial::at(document, "osk.activePredictionLanguage")
+                    .as_str()
+                    .map(str::to_ascii_lowercase);
+                if next.len() <= 1
+                    || active.is_some_and(|code| !next.contains(&code))
+                {
+                    denial::put(document, "osk.activePredictionLanguage", json!(null));
+                }
+            },
             cx,
         );
+    }
+
+    /// Searchable list of keyboard layouts; picking one makes it the active
+    /// XKB layout for both the on-screen keyboard and physical keyboards.
+    pub(super) fn keyboard_layouts_screen(
+        &self,
+        layer: Layer,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let typed = self.layout_field.read(cx).text().to_owned();
+        let (current_layout, current_variant) =
+            language::active_keyboard_layout(self.kept("keyboard.layouts"));
+        let mut choices: Vec<language::KeyboardLayoutChoice> = language::KEYBOARD_LAYOUTS
+            .iter()
+            .copied()
+            .filter(|choice| language::keyboard_layout_matches(choice, &typed))
+            .collect();
+        if typed.trim().is_empty()
+            && let Some(pos) = choices.iter().position(|choice| {
+                choice.layout == current_layout && choice.variant == current_variant
+            })
+        {
+            let active = choices.remove(pos);
+            choices.insert(0, active);
+        }
+        let field = div()
+            .id("layout-field")
+            .flex()
+            .child(self.field(
+                icon(Icon::Search, px(ICON), solid(self.look.palette.secondary)),
+                &self.layout_field,
+            ))
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.layout_field.focus_handle(cx), cx);
+            }));
+        let mut parts = vec![div().child(field)];
+        if !choices.is_empty() {
+            parts.push(self.rows_island(choices.into_iter(), 0., |choice, ends| {
+                let picked =
+                    choice.layout == current_layout && choice.variant == current_variant;
+                let id = if choice.variant.is_empty() {
+                    format!("kbd-layout-{}", choice.layout)
+                } else {
+                    format!("kbd-layout-{}-{}", choice.layout, choice.variant)
+                };
+                let row = self
+                    .row(
+                        SharedString::from(id),
+                        None,
+                        choice.name,
+                        Some(choice.detail.into()),
+                        ends,
+                    )
+                    .child(self.radio(picked));
+                self.live(row, layer.live() && !picked, cx, move |this, window, cx| {
+                    let back = Self::parent(&this.screen);
+                    this.open_at(back, true, window, cx);
+                    this.pick_keyboard_layout(choice.layout, choice.variant, cx);
+                })
+            }));
+        }
+        parts
+    }
+
+    fn pick_keyboard_layout(
+        &mut self,
+        layout: &'static str,
+        variant: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let link = self.denial.link.clone();
+        cx.spawn(async move |this, cx| {
+            let applied = async {
+                let mut snapshot = link.keyboard().await?;
+                language::apply_keyboard_layout_choice(&mut snapshot.settings, layout, variant);
+                link.set_keyboard(snapshot.revision, &snapshot.settings).await
+            }
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                match applied {
+                    Ok(snapshot) => {
+                        view.input.take_keyboard(snapshot, cx);
+                    }
+                    Err(error) => {
+                        view.note(
+                            tr("Could not change the keyboard layout: {why}")
+                                .replace("{why}", &error.0),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Sets the country the Wi-Fi rules follow.

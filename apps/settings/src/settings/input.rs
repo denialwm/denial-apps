@@ -40,7 +40,7 @@ impl Input {
         }
     }
 
-    fn take_keyboard(&mut self, snapshot: KeyboardSnapshot, cx: &mut Context<Settings>) {
+    pub(super) fn take_keyboard(&mut self, snapshot: KeyboardSnapshot, cx: &mut Context<Settings>) {
         let settings = &snapshot.settings;
         self.layouts.update(cx, |input, cx| {
             let layouts = settings

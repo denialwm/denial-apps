@@ -1110,6 +1110,8 @@ pub static GROUPS: &[Group] = &[
                     section(
                         "Keyboard",
                         &[
+                            item("language.layout", "Keyboard layout", Kind::Opens)
+                                .from(Source::Own),
                             item("language.suggestions", "Suggestion languages", Kind::Opens)
                                 .from(Source::Own),
                             item("language.correct", "Autocorrect", Kind::Toggle(true))

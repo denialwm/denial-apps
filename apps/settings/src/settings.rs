@@ -112,6 +112,8 @@ enum Screen {
     Countries,
     /// On-screen keyboard word suggestion languages.
     SuggestionLanguages,
+    /// Keyboard XKB layout choices.
+    KeyboardLayouts,
     /// One Android app, by its package.
     AndroidApp {
         package: SharedString,
@@ -138,6 +140,7 @@ impl PartialEq for Screen {
             | (Screen::Zones, Screen::Zones)
             | (Screen::Countries, Screen::Countries)
             | (Screen::SuggestionLanguages, Screen::SuggestionLanguages)
+            | (Screen::KeyboardLayouts, Screen::KeyboardLayouts)
             | (Screen::Charging { .. }, Screen::Charging { .. }) => true,
             (Screen::Page(a), Screen::Page(b)) => std::ptr::eq(*a, *b),
             (Screen::Network { id: a, .. }, Screen::Network { id: b, .. }) => a == b,
@@ -164,6 +167,7 @@ impl Screen {
             Screen::Zones => "zones",
             Screen::Countries => "countries",
             Screen::SuggestionLanguages => "suggestion-languages",
+            Screen::KeyboardLayouts => "keyboard-layouts",
             Screen::AndroidApp { .. } => "android-app",
             Screen::PluginOptions { .. } => "plugin-options",
             Screen::Charging { .. } => "charging",
@@ -702,6 +706,8 @@ pub struct Settings {
     wallhaven_field: Entity<TextInput>,
     /// What to look for among the countries.
     country_field: Entity<TextInput>,
+    /// What to look for among the keyboard layouts.
+    layout_field: Entity<TextInput>,
     /// The slider under a finger or the mouse.
     /// The key of the slider the finger holds.
     sliding: Option<ElementId>,
@@ -813,6 +819,7 @@ impl Settings {
         let wallhaven_field = cx.new(|cx| TextInput::new("Search Wallhaven", &look, 1, cx));
         let input = input::Input::new(&look, cx);
         let country_field = cx.new(|cx| TextInput::new("Search countries", &look, 1, cx));
+        let layout_field = cx.new(|cx| TextInput::new("Search layouts", &look, 1, cx));
         let secret = |hint: &str, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let mut input = TextInput::new(hint, &look, 1, cx);
@@ -854,6 +861,7 @@ impl Settings {
             cx.observe(&clock_field, |_, _, cx| cx.notify()),
             cx.observe(&wallhaven_field, |this, _, cx| this.typed_wallhaven(cx)),
             cx.observe(&country_field, |_, _, cx| cx.notify()),
+            cx.observe(&layout_field, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &wallhaven_field,
                 window,
@@ -969,6 +977,7 @@ impl Settings {
             output_field,
             wallhaven_field,
             country_field,
+            layout_field,
             sliding: None,
             notice: None,
             screen,
@@ -1090,6 +1099,7 @@ impl Settings {
             &self.output_field,
             &self.wallhaven_field,
             &self.country_field,
+            &self.layout_field,
             &self.input.layouts,
             &self.input.options,
         ] {
@@ -1431,7 +1441,7 @@ impl Settings {
             Screen::Zones | Screen::Countries => {
                 catalog::page("time").map_or(Screen::Home, Screen::Page)
             }
-            Screen::SuggestionLanguages => {
+            Screen::SuggestionLanguages | Screen::KeyboardLayouts => {
                 catalog::page("language").map_or(Screen::Home, Screen::Page)
             }
             Screen::AndroidApp { .. } => {
@@ -1672,6 +1682,7 @@ impl Settings {
             Screen::Zones => self.zones_screen(layer, cx),
             Screen::Countries => self.countries_screen(layer, cx),
             Screen::SuggestionLanguages => self.suggestion_languages_screen(layer, cx),
+            Screen::KeyboardLayouts => self.keyboard_layouts_screen(layer, cx),
             Screen::AndroidApp { package } => self.android_app_screen(package, layer, cx),
             Screen::PluginOptions { page } => self.plugin_options_screen(page, layer, cx),
             Screen::Charging { from_battery } => self.charging_screen(*from_battery, layer, cx),
@@ -1923,6 +1934,7 @@ impl Settings {
             Screen::Zones => "Time zone".into(),
             Screen::Countries => "Country or region".into(),
             Screen::SuggestionLanguages => "Suggestion languages".into(),
+            Screen::KeyboardLayouts => "Keyboard layout".into(),
             Screen::Charging { .. } => "Battery and charging".into(),
             Screen::PluginOptions { page } => self.plugin_page_title(page),
             Screen::AndroidApp { package } => self
