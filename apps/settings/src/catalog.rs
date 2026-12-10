@@ -549,6 +549,10 @@ pub static GROUPS: &[Group] = &[
                             item("sound.keys", "Keyboard vibration", Kind::Toggle(true))
                                 .denial("sound.keyboardVibration")
                                 .only("sound.vibration", &[1]),
+                            item("sound.swipe", "Swipe typing vibration", Kind::Toggle(false))
+                                .detail("A faint pulse at each key a swipe crosses")
+                                .denial("sound.swipeVibration")
+                                .only("sound.vibration", &[1]),
                         ],
                     ),
                 ]),
