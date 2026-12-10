@@ -306,22 +306,302 @@ impl Settings {
         let scale = value("lockScreen.clockScale", 1.0).clamp(0.65, 1.4);
         let status = self.kept("lockScreen.showSystemStatus").and_then(serde_json::Value::as_bool).unwrap_or(true);
         let military = self.kept("localization.twentyFourHourClock").and_then(serde_json::Value::as_bool).unwrap_or(true);
-        island(&self.look).child(div()
-            .id("lock-preview")
-            .role(gpui::Role::Image)
-            .aria_label("Lock screen preview")
-            .relative()
-            .w_full()
-            .h(px(160.))
-            .rounded(px(self.look.group_radius()))
-            .overflow_hidden()
-            .bg(solid(self.look.palette.raised))
-            .children(picture.map(|file| img(file).absolute().inset_0().object_fit(ObjectFit::Cover)))
-            .child(div().absolute().inset_0().backdrop_blur(px(blur / 2.0)).bg(denial_look_gpui::color(0, dim)))
-            .child(div().relative().p(px(18.)).text_color(solid(0xFFFFFF)).flex().flex_col().gap(px(5.))
-                .child(div().text_size(px(44. * scale)).child(if military { "09:41" } else { "9:41 AM" }))
-                .child(say("Monday, October 26"))
-                .when(status, |clock| clock.child(div().text_size(px(11.)).child(say("Wi-Fi · 80%"))))))
+        let style = self.kept("lockScreen.clockStyle").and_then(serde_json::Value::as_str).unwrap_or("classic");
+        let bright = solid(0xFFFFFF);
+        let soft = denial_look_gpui::color(0xFFFFFF, 0.72);
+        let semi = denial_look_gpui::color(0xFFFFFF, 0.55);
+        let (hours, minutes, period) = if military { ("10", "39", None) } else { ("10", "39", Some("AM")) };
+
+        let face = match style {
+            "editorial" => {
+                let big = (25.0 * scale).clamp(18.0, 32.0);
+                let small = (10.0 * scale).clamp(8.5, 12.0);
+                div()
+                    .relative()
+                    .h_full()
+                    .px(px(18.))
+                    .py(px(14.))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .pb(px(3.))
+                            .text_size(px(small))
+                            .text_color(soft)
+                            .child("10 Thu")
+                            .child(icon(Icon::Sun, px(small + 1.0), soft))
+                            .child("- °C"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .text_size(px(big))
+                            .line_height(px(big * 0.94))
+                            .text_color(soft)
+                            .child(format!("{hours}:{minutes}"))
+                            .children(period.map(|p| {
+                                div()
+                                    .pl(px(4.))
+                                    .pt(px(3.))
+                                    .text_size(px(small * 0.9))
+                                    .text_color(semi)
+                                    .child(p)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .text_size(px(big))
+                                    .line_height(px(big * 0.94))
+                                    .child(div().text_color(soft).child("10"))
+                                    .child(div().text_color(semi).child("/"))
+                                    .child(div().text_color(soft).child("12")),
+                            )
+                            .child(
+                                div()
+                                    .pt(px(1.))
+                                    .text_size(px(small))
+                                    .text_color(semi)
+                                    .child("THU"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_size(px(big))
+                                    .line_height(px(big * 0.86))
+                                    .text_color(soft)
+                                    .child("-"),
+                            )
+                            .child(
+                                div()
+                                    .h(px(big * 0.86))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .pt(px(1.))
+                                            .text_size(px(small * 1.1))
+                                            .line_height(px(small * 1.1))
+                                            .text_color(semi)
+                                            .child("°C"),
+                                    )
+                                    .child(
+                                        div()
+                                            .pl(px(4.))
+                                            .child(icon(Icon::Sun, px(small * 1.15), soft)),
+                                    ),
+                            ),
+                    )
+                    .when(status, |clock| {
+                        clock.child(
+                            div()
+                                .pt(px(4.))
+                                .text_size(px(9.5))
+                                .text_color(bright)
+                                .child(say("Wi-Fi · 80%")),
+                        )
+                    })
+            }
+            "stacked" => {
+                let big = (42.0 * scale).clamp(30.0, 52.0);
+                div()
+                    .relative()
+                    .h_full()
+                    .p(px(14.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(semi)
+                            .child(say("Thursday, 10 December")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(big))
+                            .line_height(px(big * 0.88))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(bright)
+                            .child(hours),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(big))
+                            .line_height(px(big * 0.88))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(denial_look_gpui::color(0xFFFFFF, 0.9))
+                            .child(minutes),
+                    )
+                    .when(status, |clock| {
+                        clock.child(
+                            div()
+                                .pt(px(4.))
+                                .text_size(px(10.))
+                                .text_color(bright)
+                                .child(say("Wi-Fi · 80%")),
+                        )
+                    })
+            }
+            "compact" => {
+                let big = (38.0 * scale).clamp(28.0, 48.0);
+                div()
+                    .relative()
+                    .h_full()
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .text_size(px(big))
+                            .line_height(px(big))
+                            .font_weight(gpui::FontWeight::LIGHT)
+                            .child(div().text_color(bright).child(hours))
+                            .child(div().text_color(semi).child(":"))
+                            .child(div().text_color(bright).child(minutes))
+                            .children(period.map(|p| {
+                                div()
+                                    .pl(px(4.))
+                                    .pt(px(4.))
+                                    .text_size(px(11.))
+                                    .text_color(semi)
+                                    .child(p)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(semi)
+                            .child(say("Thursday, 10 December")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .text_size(px(10.5))
+                            .text_color(semi)
+                            .child(icon(Icon::Sun, px(11.), semi))
+                            .child("- °C · Nowhere"),
+                    )
+                    .when(status, |clock| {
+                        clock.child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(bright)
+                                .child(say("Wi-Fi · 80%")),
+                        )
+                    })
+            }
+            "mono" => {
+                let big = (36.0 * scale).clamp(26.0, 46.0);
+                div()
+                    .relative()
+                    .h_full()
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.))
+                    .font_family("JetBrains Mono")
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .text_size(px(big))
+                            .line_height(px(big))
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(bright)
+                                    .child(hours),
+                            )
+                            .child(div().text_color(semi).child(":"))
+                            .child(div().text_color(bright).child(minutes)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .text_size(px(10.))
+                            .text_color(semi)
+                            .child("THU 10/12 ·")
+                            .child(icon(Icon::Sun, px(10.5), semi))
+                            .child("- °C · NOWHERE"),
+                    )
+                    .when(status, |clock| {
+                        clock.child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(bright)
+                                .child(say("Wi-Fi · 80%")),
+                        )
+                    })
+            }
+            _ => div()
+                .relative()
+                .h_full()
+                .p(px(18.))
+                .text_color(bright)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(5.))
+                .child(div().text_size(px(12.)).child(say("Thursday, 10 December")))
+                .child(
+                    div()
+                        .text_size(px(44. * scale))
+                        .line_height(px(44. * scale))
+                        .font_weight(gpui::FontWeight::LIGHT)
+                        .child(if military { "10:39" } else { "10:39 AM" }),
+                )
+                .when(status, |clock| {
+                    clock.child(div().text_size(px(11.)).child(say("Wi-Fi · 80%")))
+                }),
+        };
+
+        island(&self.look).child(
+            div()
+                .id("lock-preview")
+                .role(gpui::Role::Image)
+                .aria_label("Lock screen preview")
+                .relative()
+                .w_full()
+                .h(px(188.))
+                .rounded(px(self.look.group_radius()))
+                .overflow_hidden()
+                .bg(solid(self.look.palette.raised))
+                .children(picture.map(|file| img(file).absolute().inset_0().object_fit(ObjectFit::Cover)))
+                .child(div().absolute().inset_0().backdrop_blur(px(blur / 2.0)).bg(denial_look_gpui::color(0, dim)))
+                .child(face),
+        )
     }
 
     fn lock_wallpaper_island(&self, width: f32, live: bool, cx: &mut Context<Self>) -> Div {

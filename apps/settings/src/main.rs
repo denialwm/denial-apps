@@ -28,6 +28,7 @@ mod settings;
 mod values;
 mod wallhaven;
 mod wallpaper;
+mod weather;
 mod welcome;
 mod wifi;
 mod words;

@@ -37,8 +37,10 @@ impl Settings {
         self.reading_clock = Some(cx.spawn(async move |this, cx| {
             loop {
                 let state = clock::read().await;
+                let weather = crate::weather::read().await;
                 let taken = this.update(cx, |view, cx| {
                     view.clock = state;
+                    view.weather = weather;
                     cx.notify();
                 });
                 if taken.is_err() {
@@ -217,6 +219,42 @@ impl Settings {
                 Some(code) => country::name(code).into(),
                 None => tr("Not set").into(),
             }),
+            "time.weatherCountry" => {
+                let code = self
+                    .kept("weather.country")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                Some(match code {
+                    Some(code) => {
+                        let name = country::name(code);
+                        if name.is_empty() {
+                            code.to_owned().into()
+                        } else {
+                            name.into()
+                        }
+                    }
+                    None => tr("Not set").into(),
+                })
+            }
+            "time.weatherCity" => {
+                let city = self
+                    .kept("weather.city")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                Some(match city {
+                    Some(city) => city.to_owned().into(),
+                    None => tr("Not set").into(),
+                })
+            }
+            "time.weatherStatus" => {
+                let fahrenheit = self
+                    .kept("localization.temperatureUnit")
+                    .and_then(Value::as_str)
+                    == Some("fahrenheit");
+                Some(crate::weather::format_status(self.weather.as_ref(), fahrenheit).into())
+            }
             "language.layout" => {
                 let (layout, variant) =
                     language::active_keyboard_layout(self.kept("keyboard.layouts"));
@@ -250,6 +288,11 @@ impl Settings {
                 self.country_field.update(cx, |input, cx| input.clear(cx));
                 self.open(Screen::Countries, window, cx);
             }
+            "time.weatherCountry" => {
+                self.country_field.update(cx, |input, cx| input.clear(cx));
+                self.open(Screen::WeatherCountries, window, cx);
+            }
+            "time.weatherCity" => self.ask_weather_city(window, cx),
             "time.date" => self.ask_clock(true, None, window, cx),
             "time.time" => self.ask_clock(false, None, window, cx),
             "language.layout" => {
@@ -389,9 +432,28 @@ impl Settings {
 
     /// The countries to pick from, the search field over them: the one set
     /// first, else the time zone's.
-    pub(super) fn countries_screen(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
+    pub(super) fn countries_screen(
+        &self,
+        weather: bool,
+        layer: Layer,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
         let typed = self.country_field.read(cx).text().to_owned();
-        let first = self.country.or_else(|| {
+        let current = if weather {
+            let kept = self
+                .kept("weather.country")
+                .and_then(Value::as_str)
+                .map(str::trim);
+            kept.and_then(|code| {
+                COUNTRIES
+                    .iter()
+                    .find(|(each, _, _)| each.eq_ignore_ascii_case(code))
+                    .map(|(each, _, _)| *each)
+            })
+        } else {
+            self.country
+        };
+        let first = current.or_else(|| {
             self.clock
                 .as_ref()
                 .and_then(|state| country::for_zone(&state.zone))
@@ -417,18 +479,56 @@ impl Settings {
         let mut parts = vec![div().child(field)];
         if !codes.is_empty() {
             parts.push(self.rows_island(codes.into_iter(), 0., |code, ends| {
-                let picked = self.country == Some(code);
+                let picked = current == Some(code);
                 let row = self
                     .row(code, None, country::name(code), None, ends)
                     .child(self.radio(picked));
                 self.live(row, layer.live() && !picked, cx, move |this, window, cx| {
                     let back = Self::parent(&this.screen);
                     this.open_at(back, true, window, cx);
-                    this.set_country(code, cx);
+                    if weather {
+                        this.set_weather_country(code, cx);
+                    } else {
+                        this.set_country(code, cx);
+                    }
                 })
             }));
         }
         parts
+    }
+
+    pub(super) fn set_weather_country(&mut self, code: &'static str, cx: &mut Context<Self>) {
+        self.change(
+            "Country",
+            move |document| {
+                denial::put(document, "weather.country", json!(code));
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn ask_weather_city(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .kept("weather.city")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        self.city_field
+            .update(cx, |input, cx| input.set_text(current, cx));
+        self.show(Dialog::WeatherCity, cx);
+        window.focus(&self.city_field.focus_handle(cx), cx);
+    }
+
+    pub(super) fn set_weather_city(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let city = self.city_field.read(cx).text().trim().to_owned();
+        self.dismiss(window, cx);
+        self.change(
+            "City",
+            move |document| {
+                denial::put(document, "weather.city", json!(city));
+            },
+            cx,
+        );
     }
 
     /// Available on-screen keyboard word suggestion languages, toggled on or

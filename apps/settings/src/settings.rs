@@ -110,6 +110,8 @@ enum Screen {
     Zones,
     /// The countries the Wi-Fi rules can follow.
     Countries,
+    /// The country for manual weather lookup.
+    WeatherCountries,
     /// On-screen keyboard word suggestion languages.
     SuggestionLanguages,
     /// Keyboard XKB layout choices.
@@ -139,6 +141,7 @@ impl PartialEq for Screen {
             | (Screen::Fingers, Screen::Fingers)
             | (Screen::Zones, Screen::Zones)
             | (Screen::Countries, Screen::Countries)
+            | (Screen::WeatherCountries, Screen::WeatherCountries)
             | (Screen::SuggestionLanguages, Screen::SuggestionLanguages)
             | (Screen::KeyboardLayouts, Screen::KeyboardLayouts)
             | (Screen::Charging { .. }, Screen::Charging { .. }) => true,
@@ -166,6 +169,7 @@ impl Screen {
             Screen::Fingers => "fingers",
             Screen::Zones => "zones",
             Screen::Countries => "countries",
+            Screen::WeatherCountries => "weather-countries",
             Screen::SuggestionLanguages => "suggestion-languages",
             Screen::KeyboardLayouts => "keyboard-layouts",
             Screen::AndroidApp { .. } => "android-app",
@@ -436,6 +440,8 @@ enum Dialog {
         date: bool,
         error: Option<&'static str>,
     },
+    /// The city name for manual weather lookup.
+    WeatherCity,
 }
 
 /// Wi-Fi as Settings knows it.
@@ -706,6 +712,8 @@ pub struct Settings {
     wallhaven_field: Entity<TextInput>,
     /// What to look for among the countries.
     country_field: Entity<TextInput>,
+    /// The city name for manual weather lookup.
+    city_field: Entity<TextInput>,
     /// What to look for among the keyboard layouts.
     layout_field: Entity<TextInput>,
     /// The slider under a finger or the mouse.
@@ -733,6 +741,9 @@ pub struct Settings {
     about: About,
     /// The clock as timedated says; None while it does not answer.
     clock: Option<clock::State>,
+    /// Live status of `org.denialwm.Weather` on the session bus, read while
+    /// Date and time shows.
+    weather: Option<crate::weather::Status>,
     /// The country the Wi-Fi rules follow; None while none is set.
     country: Option<&'static str>,
     storage: Storage,
@@ -819,6 +830,7 @@ impl Settings {
         let wallhaven_field = cx.new(|cx| TextInput::new("Search Wallhaven", &look, 1, cx));
         let input = input::Input::new(&look, cx);
         let country_field = cx.new(|cx| TextInput::new("Search countries", &look, 1, cx));
+        let city_field = cx.new(|cx| TextInput::new("City name", &look, 1, cx));
         let layout_field = cx.new(|cx| TextInput::new("Search layouts", &look, 1, cx));
         let secret = |hint: &str, cx: &mut Context<Self>| {
             cx.new(|cx| {
@@ -861,6 +873,7 @@ impl Settings {
             cx.observe(&clock_field, |_, _, cx| cx.notify()),
             cx.observe(&wallhaven_field, |this, _, cx| this.typed_wallhaven(cx)),
             cx.observe(&country_field, |_, _, cx| cx.notify()),
+            cx.observe(&city_field, |_, _, cx| cx.notify()),
             cx.observe(&layout_field, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &wallhaven_field,
@@ -872,6 +885,11 @@ impl Settings {
             }),
             cx.subscribe_in(
                 &clock_field,
+                window,
+                |this, _, _: &Submitted, window, cx| this.submit_dialog(window, cx),
+            ),
+            cx.subscribe_in(
+                &city_field,
                 window,
                 |this, _, _: &Submitted, window, cx| this.submit_dialog(window, cx),
             ),
@@ -977,6 +995,7 @@ impl Settings {
             output_field,
             wallhaven_field,
             country_field,
+            city_field,
             layout_field,
             sliding: None,
             notice: None,
@@ -1025,6 +1044,7 @@ impl Settings {
                 denial: None,
             },
             clock: None,
+            weather: None,
             storage: Storage::default(),
             installed: Installed::default(),
             wallpapers: Wallpapers {
@@ -1099,6 +1119,7 @@ impl Settings {
             &self.output_field,
             &self.wallhaven_field,
             &self.country_field,
+            &self.city_field,
             &self.layout_field,
             &self.input.layouts,
             &self.input.options,
@@ -1438,7 +1459,7 @@ impl Settings {
                 catalog::page("monitor").map_or(Screen::Home, Screen::Page)
             }
             Screen::Fingers => catalog::page("security").map_or(Screen::Home, Screen::Page),
-            Screen::Zones | Screen::Countries => {
+            Screen::Zones | Screen::Countries | Screen::WeatherCountries => {
                 catalog::page("time").map_or(Screen::Home, Screen::Page)
             }
             Screen::SuggestionLanguages | Screen::KeyboardLayouts => {
@@ -1680,7 +1701,8 @@ impl Settings {
             }
             Screen::Fingers => self.fingers_screen(layer, cx),
             Screen::Zones => self.zones_screen(layer, cx),
-            Screen::Countries => self.countries_screen(layer, cx),
+            Screen::Countries => self.countries_screen(false, layer, cx),
+            Screen::WeatherCountries => self.countries_screen(true, layer, cx),
             Screen::SuggestionLanguages => self.suggestion_languages_screen(layer, cx),
             Screen::KeyboardLayouts => self.keyboard_layouts_screen(layer, cx),
             Screen::AndroidApp { package } => self.android_app_screen(package, layer, cx),
@@ -1933,6 +1955,7 @@ impl Settings {
             Screen::Fingers => "Fingerprint".into(),
             Screen::Zones => "Time zone".into(),
             Screen::Countries => "Country or region".into(),
+            Screen::WeatherCountries => "Country".into(),
             Screen::SuggestionLanguages => "Suggestion languages".into(),
             Screen::KeyboardLayouts => "Keyboard layout".into(),
             Screen::Charging { .. } => "Battery and charging".into(),

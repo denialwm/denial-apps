@@ -312,6 +312,14 @@ impl Settings {
                     .child(self.dialog_field(&self.clock_field, false, cx))
                     .child(self.answers("Set", Fill::Accent, typed, cx))
             }
+            Dialog::WeatherCity => {
+                let typed = !self.city_field.read(cx).text().trim().is_empty();
+                self.form(island)
+                    .child(self.dialog_title("City"))
+                    .child(self.said("Enter a city name, such as Rome or Tokyo", false))
+                    .child(self.dialog_field(&self.city_field, false, cx))
+                    .child(self.answers("Set", Fill::Accent, typed, cx))
+            }
             Dialog::Finger { finger } => {
                 let named = !self.finger_field.read(cx).text().trim().is_empty();
                 let form = self
@@ -578,6 +586,7 @@ impl Settings {
                 }
             }
             Dialog::Clock { date, .. } => self.set_clock(date, window, cx),
+            Dialog::WeatherCity => self.set_weather_city(window, cx),
             Dialog::Finger { finger } => {
                 let name = self.finger_field.read(cx).text().trim().to_owned();
                 if !name.is_empty() {

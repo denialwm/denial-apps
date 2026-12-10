@@ -494,7 +494,8 @@ impl Settings {
             Kind::Action(_) if item.key == "style.resetLock" => self.change(item.title, |document| {
                 denial::put(document, "lockScreen", json!({
                     "useSystemWallpaper": true, "wallpaper": "", "dimAmount": 0.24,
-                    "blurRadius": 8, "clockScale": 1, "showSystemStatus": true,
+                    "blurRadius": 8, "clockStyle": "classic", "clockScale": 1,
+                    "showSystemStatus": true,
                     "fingerprintUnlock": true, "callsApp": "org.denialwm.Calls",
                     "tabletPadSide": "right", "tabletClockX": 0.5,
                     "tabletClockY": 0.27, "tabletClockScale": 1.25
