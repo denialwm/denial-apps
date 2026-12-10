@@ -532,8 +532,23 @@ pub static GROUPS: &[Group] = &[
                         "Feedback",
                         &[
                             item("sound.touch", "Touch sounds", Kind::Toggle(false)).fixed(),
+                            item("sound.vibration", "Vibration", Kind::Toggle(true))
+                                .detail("Taps, keys, long presses and a rejected fingerprint")
+                                .icon(Icon::Vibrate)
+                                .denial("sound.vibration"),
+                            measured(
+                                "sound.vibrationStrength",
+                                "Vibration strength",
+                                "sound.vibrationStrength",
+                                1.0,
+                                0.25,
+                                2.0,
+                                SliderUnit::Percent,
+                            )
+                            .only("sound.vibration", &[1]),
                             item("sound.keys", "Keyboard vibration", Kind::Toggle(true))
-                                .denial("sound.keyboardVibration"),
+                                .denial("sound.keyboardVibration")
+                                .only("sound.vibration", &[1]),
                         ],
                     ),
                 ]),
