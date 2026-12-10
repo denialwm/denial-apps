@@ -655,6 +655,11 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Could not restart Android: {why}", "无法重启安卓：{why}"),
     ("Android said: {why}", "安卓回复：{why}"),
     ("Installed apps", "已安装的应用"),
+    ("Clear default apps", "清除默认应用"),
+    ("Ask again which app opens links and files", "重新询问用哪个应用打开链接和文件"),
+    ("No default apps to clear", "没有可清除的默认应用"),
+    ("Default apps cleared", "已清除默认应用"),
+    ("Could not clear default apps", "无法清除默认应用"),
     ("Droidloom is not installed", "未安装 Droidloom"),
     (
         "Android apps run through Droidloom; install it to run them",

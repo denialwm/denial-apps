@@ -14,6 +14,7 @@ mod devices;
 mod display_controls;
 mod dialogs;
 mod cursor;
+mod default_apps;
 mod fingers;
 mod environment;
 mod home;

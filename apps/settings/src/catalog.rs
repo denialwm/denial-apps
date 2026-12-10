@@ -1088,6 +1088,9 @@ pub static GROUPS: &[Group] = &[
                         item("apps.phone", "Phone", Kind::Choice(&["Calls"], 0))
                             .icon(Icon::Phone)
                             .fixed(),
+                        item("apps.clearDefaults", "Clear default apps", Kind::Action(""))
+                            .detail("Ask again which app opens links and files")
+                            .from(Source::Own),
                     ],
                 )]),
             },
