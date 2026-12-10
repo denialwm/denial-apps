@@ -408,16 +408,32 @@ impl Link {
         Ok(self.ask_with_error(method, params, true).await?.0)
     }
 
-    /// The desktop's grade and base look.
-    pub async fn color_target(&self) -> Result<crate::color::Target, Refusal> {
-        Ok(serde_json::from_value(self.call("color.grade.get", Some(json!({}))).await?)?)
+    /// The grade and base look of the desktop, or of the app `app_id`.
+    pub async fn color_target(
+        &self,
+        app_id: Option<&str>,
+    ) -> Result<crate::color::Target, Refusal> {
+        let params = match app_id {
+            Some(app_id) => json!({"app_id": app_id}),
+            None => json!({}),
+        };
+        Ok(serde_json::from_value(
+            self.call("color.grade.get", Some(params)).await?,
+        )?)
     }
 
-    /// Shows `grade` on the desktop, saved when `save`.
-    pub async fn set_grade(&self, grade: &crate::color::Grade, save: bool) -> Result<(), Refusal> {
-        self.call("color.grade.set", Some(json!({"grade": grade, "save": save})))
-            .await
-            .map(drop)
+    /// Shows `grade` on the desktop or the app `app_id`, saved when `save`.
+    pub async fn set_grade(
+        &self,
+        app_id: Option<&str>,
+        grade: &crate::color::Grade,
+        save: bool,
+    ) -> Result<(), Refusal> {
+        let mut params = json!({"grade": grade, "save": save});
+        if let Some(app_id) = app_id {
+            params["app_id"] = json!(app_id);
+        }
+        self.call("color.grade.set", Some(params)).await.map(drop)
     }
 
     /// Where each display does the grade's parts, and the grade shown now.
@@ -427,11 +443,26 @@ impl Link {
         Ok(state.outputs)
     }
 
-    /// Puts the `.cube` look at `path` under the desktop's grade, or none.
-    pub async fn set_base(&self, path: Option<&Path>) -> Result<(), Refusal> {
-        match path {
-            Some(path) => self.call("color.lut.load", Some(json!({"path": path}))).await,
-            None => self.call("color.lut.clear", None).await,
+    /// Puts the `.cube` look at `path` under the grade of the desktop or the
+    /// app `app_id`, or none.
+    pub async fn set_base(&self, app_id: Option<&str>, path: Option<&Path>) -> Result<(), Refusal> {
+        match (app_id, path) {
+            (Some(app_id), Some(path)) => {
+                self.call(
+                    "color.app.lut.load",
+                    Some(json!({"app_id": app_id, "path": path})),
+                )
+                .await
+            }
+            (Some(app_id), None) => {
+                self.call("color.app.lut.clear", Some(json!({"app_id": app_id})))
+                    .await
+            }
+            (None, Some(path)) => {
+                self.call("color.lut.load", Some(json!({"path": path})))
+                    .await
+            }
+            (None, None) => self.call("color.lut.clear", None).await,
         }
         .map(drop)
     }

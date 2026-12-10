@@ -182,6 +182,31 @@ impl Grade {
         }
     }
 
+    /// A wheel's puck in the unit disc (red at the top, clockwise) and its
+    /// ring level in -1..1, from its channels.
+    pub fn wheel(&self, tone: Tone) -> ((f32, f32), f32) {
+        let channels = self.tone(tone);
+        let mean = channels.iter().sum::<f32>() / 3.;
+        let (mut x, mut y) = (0., 0.);
+        for (channel, value) in channels.iter().enumerate() {
+            let at = channel as f32 * 2. * PI / 3.;
+            x += (value - mean) * at.sin();
+            y -= (value - mean) * at.cos();
+        }
+        let scale = 2. / 3. / tone.chroma();
+        (
+            clamp_disc((x * scale, y * scale)),
+            (mean / tone.level()).clamp(-1., 1.),
+        )
+    }
+
+    /// Moves a wheel's puck to `puck`, kept in the unit disc; its level
+    /// stays.
+    pub fn set_wheel(&mut self, tone: Tone, puck: (f32, f32)) {
+        let (_, level) = self.wheel(tone);
+        *self.tone_mut(tone) = tone.channels(clamp_disc(puck), level);
+    }
+
     /// The control as a slider's level, 0..1 with none in the middle.
     pub fn level(&self, control: Control) -> f32 {
         (self.get(control) / control.range() * 0.5 + 0.5).clamp(0., 1.)
@@ -198,6 +223,21 @@ impl Grade {
         };
         self.set(control, value);
     }
+}
+
+fn clamp_disc((x, y): (f32, f32)) -> (f32, f32) {
+    let distance = x.hypot(y);
+    if distance > 1. {
+        (x / distance, y / distance)
+    } else {
+        (x, y)
+    }
+}
+
+/// The hue a wheel shows at `puck`, 0..1 from red, and how strongly.
+pub fn wheel_hue((x, y): (f32, f32)) -> (f32, f32) {
+    let hue = x.atan2(-y) / (2. * PI);
+    (hue.rem_euclid(1.), x.hypot(y).min(1.))
 }
 
 /// The looks that ship with Denial, as the shell's color panel has them.
@@ -356,6 +396,19 @@ mod tests {
                 .all(|(after, before)| (after - before - shift).abs() < 1e-6)
         );
         assert!((grade.get(Control::Tone(Tone::Lift)) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_wheel_reads_back_where_it_was_put() {
+        let mut grade = Grade::default();
+        grade.set(Control::Tone(Tone::Gain), 0.3);
+        grade.set_wheel(Tone::Gain, (0.2, -0.5));
+        let ((x, y), level) = grade.wheel(Tone::Gain);
+        assert!((x - 0.2).abs() < 1e-4 && (y + 0.5).abs() < 1e-4, "{x} {y}");
+        assert!((level - 0.3).abs() < 1e-4);
+        // Red sits at the top: a puck pushed up warms the red channel most.
+        grade.set_wheel(Tone::Gain, (0., -1.));
+        assert!(grade.gain[0] > grade.gain[1] && grade.gain[0] > grade.gain[2]);
     }
 
     #[test]

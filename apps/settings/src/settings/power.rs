@@ -611,7 +611,7 @@ impl Settings {
 
 /// The app id an app's windows carry: its window class when the desktop
 /// entry names one (an Android app's package), else the entry's id.
-fn app_id(app: &App) -> String {
+pub(super) fn app_id(app: &App) -> String {
     app.startup_wm_class.clone().unwrap_or_else(|| {
         app.id
             .strip_suffix(".desktop")
