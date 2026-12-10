@@ -41,6 +41,7 @@ mod device_state {
     pub const IP_CONFIG: u32 = 70;
     pub const SECONDARIES: u32 = 90;
     pub const ACTIVATED: u32 = 100;
+    pub const DEACTIVATING: u32 = 110;
     pub const FAILED: u32 = 120;
 }
 
@@ -384,12 +385,8 @@ async fn outcome(mut states: MessageStream, security: Security) -> Result<(), Fa
             let Ok((new, _, why)) = message.body().deserialize::<(u32, u32, u32)>() else {
                 continue;
             };
-            started |= new >= device_state::PREPARE;
-            match new {
-                device_state::ACTIVATED => return Ok(()),
-                device_state::FAILED => return Err(failure(why, security)),
-                device_state::DISCONNECTED if started => return Err(failure(why, security)),
-                _ => {}
+            if let Some(joined) = judge(&mut started, new, why, security) {
+                return joined;
             }
         }
         Err(Failure::Other("NetworkManager stopped"))
@@ -399,6 +396,25 @@ async fn outcome(mut states: MessageStream, security: Security) -> Result<(), Fa
         Err(Failure::Other("The network did not answer"))
     })
     .await
+}
+
+/// What one device state change says about a join, None while it goes on.
+/// A device on another network first leaves it (deactivating, then
+/// disconnected); the join has started only once the device prepares, so
+/// leaving the old network is not taken for the new one failing.
+fn judge(
+    started: &mut bool,
+    new: u32,
+    why: u32,
+    security: Security,
+) -> Option<Result<(), Failure>> {
+    *started |= (device_state::PREPARE..=device_state::ACTIVATED).contains(&new);
+    match new {
+        device_state::ACTIVATED => Some(Ok(())),
+        device_state::FAILED => Some(Err(failure(why, security))),
+        device_state::DISCONNECTED if *started => Some(Err(failure(why, security))),
+        _ => None,
+    }
 }
 
 fn failure(why: u32, security: Security) -> Failure {
@@ -625,6 +641,47 @@ fn addresses(config: Option<&Props>) -> Vec<String> {
 #[cfg(test)]
 mod connectivity_tests {
     use super::*;
+
+    /// The outcome of a join, given the device states that follow its call.
+    fn joined(states: &[(u32, u32)]) -> Option<Result<(), Failure>> {
+        let mut started = false;
+        states
+            .iter()
+            .find_map(|&(new, why)| judge(&mut started, new, why, Security::Personal))
+    }
+
+    #[test]
+    fn leaving_another_network_is_not_a_failed_join() {
+        use device_state::*;
+        // NM_DEVICE_STATE_REASON_NEW_ACTIVATION
+        let new_activation = 60;
+        assert_eq!(
+            joined(&[
+                (DEACTIVATING, new_activation),
+                (DISCONNECTED, new_activation),
+                (PREPARE, 0),
+                (NEED_AUTH, 0),
+                (IP_CONFIG, 0),
+                (ACTIVATED, 0),
+            ]),
+            Some(Ok(()))
+        );
+        assert_eq!(
+            joined(&[
+                (DEACTIVATING, new_activation),
+                (DISCONNECTED, new_activation),
+                (PREPARE, 0),
+                (NEED_AUTH, 0),
+                (FAILED, reason::NO_SECRETS),
+            ]),
+            Some(Err(Failure::WrongPassword))
+        );
+        assert_eq!(
+            joined(&[(PREPARE, 0), (DISCONNECTED, reason::SSID_NOT_FOUND)]),
+            Some(Err(Failure::NotInRange))
+        );
+        assert_eq!(joined(&[(DEACTIVATING, 0), (DISCONNECTED, 0)]), None);
+    }
 
     #[test]
     fn connectivity_checks_only_describe_an_activated_wifi_device() {
