@@ -1110,13 +1110,16 @@ pub static GROUPS: &[Group] = &[
                     section(
                         "Keyboard",
                         &[
-                            item("language.correct", "Autocorrect", Kind::Toggle(false)).fixed(),
+                            item("language.suggestions", "Suggestion languages", Kind::Opens)
+                                .from(Source::Own),
+                            item("language.correct", "Autocorrect", Kind::Toggle(true))
+                                .denial("osk.autocorrect"),
                             item(
                                 "language.popup",
                                 "Show the key you press",
-                                Kind::Toggle(false),
+                                Kind::Toggle(true),
                             )
-                            .fixed(),
+                            .denial("osk.keyPopup"),
                             item("language.height", "Keyboard height", Kind::Slider(0.5)).fixed(),
                         ],
                     ),

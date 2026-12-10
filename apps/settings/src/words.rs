@@ -1546,6 +1546,11 @@ pub static CHINESE: &[(&str, &str)] = &[
         "Select a Flutter project containing pubspec.yaml and lib/main.dart. Source changes can replace any shell UI that does not require a new native protocol.",
         "选择包含 pubspec.yaml 和 lib/main.dart 的 Flutter 项目。源代码更改可以替换不需要新原生协议的任何 Shell UI。",
     ),
+    ("Suggestion languages", "联想词语言"),
+    (
+        "Up to 8 suggestion languages can be active at once",
+        "最多可同时启用 8 种联想词语言",
+    ),
 ];
 
 #[cfg(test)]

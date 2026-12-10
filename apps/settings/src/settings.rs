@@ -110,6 +110,8 @@ enum Screen {
     Zones,
     /// The countries the Wi-Fi rules can follow.
     Countries,
+    /// On-screen keyboard word suggestion languages.
+    SuggestionLanguages,
     /// One Android app, by its package.
     AndroidApp {
         package: SharedString,
@@ -135,6 +137,7 @@ impl PartialEq for Screen {
             | (Screen::Fingers, Screen::Fingers)
             | (Screen::Zones, Screen::Zones)
             | (Screen::Countries, Screen::Countries)
+            | (Screen::SuggestionLanguages, Screen::SuggestionLanguages)
             | (Screen::Charging { .. }, Screen::Charging { .. }) => true,
             (Screen::Page(a), Screen::Page(b)) => std::ptr::eq(*a, *b),
             (Screen::Network { id: a, .. }, Screen::Network { id: b, .. }) => a == b,
@@ -160,6 +163,7 @@ impl Screen {
             Screen::Fingers => "fingers",
             Screen::Zones => "zones",
             Screen::Countries => "countries",
+            Screen::SuggestionLanguages => "suggestion-languages",
             Screen::AndroidApp { .. } => "android-app",
             Screen::PluginOptions { .. } => "plugin-options",
             Screen::Charging { .. } => "charging",
@@ -713,6 +717,8 @@ pub struct Settings {
     power: Power,
     /// The device's own lights, read once: they are part of it.
     lights: Vec<crate::lights::Light>,
+    /// Installed on-screen keyboard prediction dictionaries.
+    prediction_languages: Vec<String>,
     denial: Denial,
     display_controls: display_controls::DisplayControls,
     output_modes: output_modes::OutputModes,
@@ -982,6 +988,7 @@ impl Settings {
                 catalog::set_lights(!lights.is_empty());
                 lights
             },
+            prediction_languages: crate::language::prediction_languages(),
             _power: cx.spawn(async move |this, cx| Self::follow_power(this, cx).await),
             denial: Denial {
                 link: denial::Link::new(),
@@ -1424,6 +1431,9 @@ impl Settings {
             Screen::Zones | Screen::Countries => {
                 catalog::page("time").map_or(Screen::Home, Screen::Page)
             }
+            Screen::SuggestionLanguages => {
+                catalog::page("language").map_or(Screen::Home, Screen::Page)
+            }
             Screen::AndroidApp { .. } => {
                 catalog::page("android").map_or(Screen::Home, Screen::Page)
             }
@@ -1661,6 +1671,7 @@ impl Settings {
             Screen::Fingers => self.fingers_screen(layer, cx),
             Screen::Zones => self.zones_screen(layer, cx),
             Screen::Countries => self.countries_screen(layer, cx),
+            Screen::SuggestionLanguages => self.suggestion_languages_screen(layer, cx),
             Screen::AndroidApp { package } => self.android_app_screen(package, layer, cx),
             Screen::PluginOptions { page } => self.plugin_options_screen(page, layer, cx),
             Screen::Charging { from_battery } => self.charging_screen(*from_battery, layer, cx),
@@ -1911,6 +1922,7 @@ impl Settings {
             Screen::Fingers => "Fingerprint".into(),
             Screen::Zones => "Time zone".into(),
             Screen::Countries => "Country or region".into(),
+            Screen::SuggestionLanguages => "Suggestion languages".into(),
             Screen::Charging { .. } => "Battery and charging".into(),
             Screen::PluginOptions { page } => self.plugin_page_title(page),
             Screen::AndroidApp { package } => self

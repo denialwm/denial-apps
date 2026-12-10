@@ -158,6 +158,9 @@ impl Settings {
             denial::put(document, "localization.locale", json!("system"));
             if reset {
                 denial::put(document, "localization.twentyFourHourClock", json!(true));
+                denial::put(document, "osk.predictionLanguages", json!(["en"]));
+                denial::put(document, "osk.autocorrect", json!(true));
+                denial::put(document, "osk.keyPopup", json!(true));
             }
         }, cx);
     }
@@ -213,6 +216,21 @@ impl Settings {
                 Some(code) => country::name(code).into(),
                 None => tr("Not set").into(),
             }),
+            "language.suggestions" => {
+                let selected = language::selected_prediction_languages(
+                    self.kept("osk.predictionLanguages"),
+                );
+                Some(if selected.is_empty() {
+                    tr("Off").into()
+                } else {
+                    selected
+                        .iter()
+                        .map(|code| language::prediction_language_name(code))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                        .into()
+                })
+            }
             _ => None,
         }
     }
@@ -228,6 +246,10 @@ impl Settings {
             }
             "time.date" => self.ask_clock(true, None, window, cx),
             "time.time" => self.ask_clock(false, None, window, cx),
+            "language.suggestions" => {
+                self.prediction_languages = language::prediction_languages();
+                self.open(Screen::SuggestionLanguages, window, cx);
+            }
             "style.lockLayout" => self.edit_lock_screen(cx),
             _ => {}
         }
@@ -397,6 +419,61 @@ impl Settings {
             }));
         }
         parts
+    }
+
+    /// Available on-screen keyboard word suggestion languages, toggled on or
+    /// off independently.
+    pub(super) fn suggestion_languages_screen(
+        &self,
+        layer: Layer,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let selected =
+            language::selected_prediction_languages(self.kept("osk.predictionLanguages"));
+        let mut codes = self.prediction_languages.clone();
+        for code in &selected {
+            if !codes.contains(code) {
+                codes.push(code.clone());
+            }
+        }
+        vec![self.rows_island(codes.into_iter(), 0., |code, ends| {
+            let enabled = selected.contains(&code);
+            let name = language::prediction_language_name(&code).to_owned();
+            let subtitle = (name != code).then(|| SharedString::from(code.to_uppercase()));
+            let row = self
+                .row(
+                    SharedString::from(format!("suggestion-lang-{code}")),
+                    None,
+                    name,
+                    subtitle,
+                    ends,
+                )
+                .child(self.toggle(enabled));
+            self.live(row, layer.live(), cx, move |this, _, cx| {
+                this.toggle_prediction_language(&code, cx);
+            })
+        })]
+    }
+
+    fn toggle_prediction_language(&mut self, code: &str, cx: &mut Context<Self>) {
+        let mut next =
+            language::selected_prediction_languages(self.kept("osk.predictionLanguages"));
+        if let Some(pos) = next.iter().position(|existing| existing == code) {
+            next.remove(pos);
+        } else {
+            if next.len() >= language::MAX_PREDICTION_LANGUAGES {
+                return self.note(
+                    tr("Up to 8 suggestion languages can be active at once"),
+                    cx,
+                );
+            }
+            next.push(code.to_owned());
+        }
+        self.change(
+            "Suggestion languages",
+            move |document| denial::put(document, "osk.predictionLanguages", json!(next)),
+            cx,
+        );
     }
 
     /// Sets the country the Wi-Fi rules follow.
