@@ -505,7 +505,8 @@ impl Look {
         let glass_number =
             |key: &str, default: f32| number(&glass[key], number(&glass["opacity"], default));
         let (window_alpha, panel_alpha) = match appearance["transparencyMode"].as_str() {
-            Some("glass") => (
+            // Match ShellAppearanceSettings, which defaults to glass when omitted.
+            Some("glass") | None => (
                 glass_number("windowOpacity", GLASS_OPACITY),
                 glass_number("appPanelOpacity", GLASS_OPACITY),
             ),
@@ -869,6 +870,19 @@ mod tests {
         let own = look(serde_json::json!({ "opacity": 0.19, "windowOpacity": 0.6 }));
         assert_eq!(own.backing(), (palette::DARK.glass, 0.6));
         assert_eq!(look(serde_json::json!({})).backing().1, GLASS_OPACITY);
+
+        // Omitting transparencyMode defaults to glass, matching the shell.
+        let omitted = Look::from_settings(&serde_json::json!({
+            "appearance": { "glass": { "windowOpacity": 0.5, "appPanelOpacity": 0.4 } }
+        }));
+        assert_eq!(omitted.backing(), (palette::DARK.glass, 0.5));
+        assert_eq!(omitted.panel_alpha, 0.4);
+
+        let off = Look::from_settings(&serde_json::json!({
+            "appearance": { "transparencyMode": "off", "glass": { "windowOpacity": 0.5 } }
+        }));
+        assert_eq!(off.backing().1, 1.0);
+        assert_eq!(off.panel_alpha, 1.0);
     }
 
     #[test]
