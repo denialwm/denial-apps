@@ -674,6 +674,15 @@ impl Settings {
         let Some(Ok(details)) = details else {
             return parts;
         };
+        if let Some(background) = details.background {
+            parts.push(self.background_row(
+                package,
+                background,
+                details.background_fixed,
+                live,
+                cx,
+            ));
+        }
         let sizes = [
             ("App", details.app_bytes),
             ("Data", details.data_bytes),
@@ -770,6 +779,44 @@ impl Settings {
         parts
     }
 
+    /// Whether the app may run while it is not on screen: Android's
+    /// "Allow background usage". Apps Android keeps running show it faint.
+    fn background_row(
+        &self,
+        package: &SharedString,
+        on: bool,
+        fixed: bool,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let detail = match (fixed, on) {
+            (true, _) => "Android keeps it running",
+            (false, true) => "It may work while it is not on screen",
+            (false, false) => "Only while it is on screen",
+        };
+        let row = self
+            .row(
+                "android-background",
+                None,
+                tr("Run in the background"),
+                Some(tr(detail).into()),
+                (true, true),
+            )
+            .child(self.toggle(on));
+        if fixed {
+            return island(&self.look).child(row.opacity(FAINT));
+        }
+        let package = package.to_string();
+        island(&self.look).child(self.live(row, live, cx, move |this, _, cx| {
+            let action = if on {
+                Action::RestrictBackground
+            } else {
+                Action::AllowBackground
+            };
+            this.android_action(package.clone(), action, "Changing…", cx)
+        }))
+    }
+
     /// A button on an app's screen that acts on its package.
     #[allow(clippy::too_many_arguments)]
     fn app_button(
@@ -845,7 +892,13 @@ impl Settings {
                         view.note(tr("Uninstalled"), cx);
                     }
                     Ok(()) => {
-                        if matches!(action, Action::ClearCache | Action::ClearData) {
+                        if matches!(
+                            action,
+                            Action::ClearCache
+                                | Action::ClearData
+                                | Action::AllowBackground
+                                | Action::RestrictBackground
+                        ) {
                             view.read_details(package.clone(), cx);
                         }
                     }

@@ -88,6 +88,10 @@ pub struct Details {
     pub app_bytes: u64,
     pub data_bytes: u64,
     pub cache_bytes: u64,
+    /// It may run in the background; `None` when Droidloom does not say.
+    pub background: Option<bool>,
+    /// Android keeps it running in the background: it cannot be restricted.
+    pub background_fixed: bool,
 }
 
 /// What can be done to an Android app.
@@ -99,6 +103,10 @@ pub enum Action {
     ClearData,
     /// Opens Android's own settings for it: permissions, notifications.
     Settings,
+    /// Lets it run in the background, as Android's "Optimized".
+    AllowBackground,
+    /// Keeps it from running in the background, as Android's "Restricted".
+    RestrictBackground,
 }
 
 impl Action {
@@ -109,6 +117,8 @@ impl Action {
             Action::ClearCache => "clear_cache",
             Action::ClearData => "clear_data",
             Action::Settings => "settings",
+            Action::AllowBackground => "allow_background",
+            Action::RestrictBackground => "restrict_background",
         }
     }
 }
@@ -329,6 +339,8 @@ pub fn details(package: &str) -> Result<Details, String> {
         app_bytes: number("app_bytes"),
         data_bytes: number("data_bytes"),
         cache_bytes: number("cache_bytes"),
+        background: app["background"].as_bool(),
+        background_fixed: app["background_fixed"] == true,
     })
 }
 
