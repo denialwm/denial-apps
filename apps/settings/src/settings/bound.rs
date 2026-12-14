@@ -154,7 +154,7 @@ impl Settings {
         if item.key == "display.autoBrightness" && !crate::light_sensor::present() {
             return false;
         }
-        if item.key == "display.homeLabels"
+        if matches!(item.key, "display.homeLabels" | "display.hidePills")
             && std::env::var("DENIAL_SHELL_PROFILE").as_deref() != Ok("mobile")
         {
             return false;

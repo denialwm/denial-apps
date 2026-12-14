@@ -164,6 +164,7 @@ impl Settings {
                 denial::put(document, "osk.activePredictionLanguage", json!(null));
                 denial::put(document, "osk.autocorrect", json!(true));
                 denial::put(document, "osk.keyPopup", json!(true));
+                denial::put(document, "osk.resizeApps", json!(false));
             }
         }, cx);
     }

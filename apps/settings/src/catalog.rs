@@ -1165,6 +1165,13 @@ pub static GROUPS: &[Group] = &[
                                 Kind::Toggle(true),
                             )
                             .denial("osk.keyPopup"),
+                            item(
+                                "language.resize",
+                                "Resize apps above the keyboard",
+                                Kind::Toggle(false),
+                            )
+                            .detail("On a phone, the app fits above the keyboard instead of under it")
+                            .denial("osk.resizeApps"),
                             item("language.height", "Keyboard height", Kind::Slider(0.5)).fixed(),
                         ],
                     ),
@@ -1433,6 +1440,14 @@ pub static DISPLAY_SETTINGS: &[Section] = &[
         "Home screen",
         &[
             measured("display.homeLabels", "App name size", "appearance.homeLabelSize", 13.0, 11.0, 18.0, SliderUnit::Count),
+        ],
+    ),
+    section(
+        "Gestures",
+        &[
+            item("display.hidePills", "Hide gesture pills", Kind::Toggle(false))
+                .detail("The swipes still work where the pills were")
+                .denial("appearance.hideGesturePills"),
         ],
     ),
     section(
