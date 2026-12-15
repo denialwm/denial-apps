@@ -15,8 +15,13 @@ pub fn present() -> bool {
 
 async fn read() -> zbus::Result<bool> {
     let bus = zbus::Connection::system().await?;
-    zbus::Proxy::new(&bus, "org.steinerd", "/org/steinerd", "org.steinerd.Sensors1")
-        .await?
-        .get_property("HasLight")
-        .await
+    zbus::Proxy::new(
+        &bus,
+        "org.steinerd",
+        "/org/steinerd",
+        "org.steinerd.Sensors1",
+    )
+    .await?
+    .get_property("HasLight")
+    .await
 }

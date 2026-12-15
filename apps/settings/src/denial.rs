@@ -37,7 +37,10 @@ pub struct InputDeckStatus {
 
 impl InputDeckStatus {
     pub fn selected_output<'a>(&'a self, preferred: &'a str) -> Option<&'a str> {
-        self.touch_outputs.iter().find(|name| *name == preferred).map(String::as_str)
+        self.touch_outputs
+            .iter()
+            .find(|name| *name == preferred)
+            .map(String::as_str)
             .or(self.touch_output.as_deref())
     }
 }
@@ -169,7 +172,8 @@ pub struct ConfiguredOutput {
 
 impl ConfiguredOutput {
     pub fn mode(&self) -> Option<OutputMode> {
-        self.current_mode.or_else(|| self.modes.iter().copied().find(|mode| mode.preferred))
+        self.current_mode
+            .or_else(|| self.modes.iter().copied().find(|mode| mode.preferred))
             .or_else(|| self.modes.first().copied())
     }
 
@@ -182,7 +186,9 @@ impl ConfiguredOutput {
     }
 
     fn apply_payload(&self) -> Result<Value, Refusal> {
-        let mode = self.mode().ok_or_else(|| Refusal(format!("{} has no display mode", self.name)))?;
+        let mode = self
+            .mode()
+            .ok_or_else(|| Refusal(format!("{} has no display mode", self.name)))?;
         Ok(json!({
             "name": self.name,
             "enabled": self.enabled,
@@ -491,7 +497,9 @@ impl Link {
     }
 
     pub async fn keyboard(&self) -> Result<KeyboardSnapshot, Refusal> {
-        Ok(serde_json::from_value(self.call("settings.keyboard.get", None).await?)?)
+        Ok(serde_json::from_value(
+            self.call("settings.keyboard.get", None).await?,
+        )?)
     }
 
     pub async fn set_keyboard(
@@ -499,18 +507,30 @@ impl Link {
         revision: u64,
         keyboard: &KeyboardSettings,
     ) -> Result<KeyboardSnapshot, Refusal> {
-        let (applied, _) = self.ask_with_error("settings.keyboard.apply", Some(json!({
-            "expected_revision": revision,
-            "keyboard": keyboard,
-        })), true).await?;
+        let (applied, _) = self
+            .ask_with_error(
+                "settings.keyboard.apply",
+                Some(json!({
+                    "expected_revision": revision,
+                    "keyboard": keyboard,
+                })),
+                true,
+            )
+            .await?;
         Ok(serde_json::from_value(applied)?)
     }
 
     pub async fn pointer(&self) -> Result<PointerSettings, Refusal> {
-        Ok(serde_json::from_value(self.call("settings.input.get", None).await?)?)
+        Ok(serde_json::from_value(
+            self.call("settings.input.get", None).await?,
+        )?)
     }
 
-    pub async fn set_pointer(&self, settings: &PointerSettings, mouse: bool) -> Result<PointerSettings, Refusal> {
+    pub async fn set_pointer(
+        &self,
+        settings: &PointerSettings,
+        mouse: bool,
+    ) -> Result<PointerSettings, Refusal> {
         let (method, params) = if mouse {
             let mut fields = json!({
                 "speed": settings.mouse_speed,
@@ -519,38 +539,56 @@ impl Link {
             if let Some(natural) = settings.mouse_natural_scroll_enabled {
                 fields["naturalScrollEnabled"] = natural.into();
             }
-            ("settings.mouse.apply", json!({
-                "expected_revision": settings.revision,
-                "mouse": fields,
-            }))
+            (
+                "settings.mouse.apply",
+                json!({
+                    "expected_revision": settings.revision,
+                    "mouse": fields,
+                }),
+            )
         } else {
-            ("settings.touchpad.apply", json!({
-                "expected_revision": settings.revision,
-                "touchpad": {
-                    "tapToClickEnabled": settings.tap_to_click_enabled,
-                    "naturalScrollEnabled": settings.natural_scroll_enabled,
-                    "scrollSpeedFactor": settings.scroll_speed_factor,
-                    "scrollingLayoutSwipeSpeedFactor": settings.scrolling_layout_swipe_speed_factor,
-                },
-            }))
+            (
+                "settings.touchpad.apply",
+                json!({
+                    "expected_revision": settings.revision,
+                    "touchpad": {
+                        "tapToClickEnabled": settings.tap_to_click_enabled,
+                        "naturalScrollEnabled": settings.natural_scroll_enabled,
+                        "scrollSpeedFactor": settings.scroll_speed_factor,
+                        "scrollingLayoutSwipeSpeedFactor": settings.scrolling_layout_swipe_speed_factor,
+                    },
+                }),
+            )
         };
-        Ok(serde_json::from_value(self.call(method, Some(params)).await?)?)
+        Ok(serde_json::from_value(
+            self.call(method, Some(params)).await?,
+        )?)
     }
 
     pub async fn display_targets(&self) -> Result<DisplayTargets, Refusal> {
         let result = self.call("outputs.get", None).await?;
-        let outputs = result["outputs"].as_array().into_iter().flatten()
+        let outputs = result["outputs"]
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter(|output| output["enabled"] == true && output["connected"] == true)
             .filter_map(|output| {
                 let id = output["monitor_id"].as_i64().filter(|&id| id > 0)?;
                 let name = output["name"].as_str()?;
-                let description = output["description"].as_str().filter(|description| !description.is_empty());
+                let description = output["description"]
+                    .as_str()
+                    .filter(|description| !description.is_empty());
                 let label = match description {
                     Some(description) if description != name => format!("{description} ({name})"),
                     _ => name.to_owned(),
                 };
-                Some(DisplayTarget { id, name: name.to_owned(), label })
-            }).collect();
+                Some(DisplayTarget {
+                    id,
+                    name: name.to_owned(),
+                    label,
+                })
+            })
+            .collect();
         Ok(DisplayTargets {
             outputs,
             primary: result["primary_output"].as_str().map(str::to_owned),
@@ -567,50 +605,84 @@ impl Link {
     }
 
     pub async fn hardware_brightness(&self, output: &DisplayTarget) -> Result<f32, Refusal> {
-        let result = self.call("brightness.get", Some(json!({
-            "monitor_id": output.id,
-            "connector": output.name,
-        }))).await?;
-        result["level"].as_f64().map(|level| level.clamp(0.0, 1.0) as f32)
+        let result = self
+            .call(
+                "brightness.get",
+                Some(json!({
+                    "monitor_id": output.id,
+                    "connector": output.name,
+                })),
+            )
+            .await?;
+        result["level"]
+            .as_f64()
+            .map(|level| level.clamp(0.0, 1.0) as f32)
             .ok_or_else(|| Refusal("Brightness unavailable".to_owned()))
     }
 
-    pub async fn set_hardware_brightness(&self, output: &DisplayTarget, percent: u8) -> Result<(), Refusal> {
-        self.call("brightness.set", Some(json!({
-            "monitor_id": output.id,
-            "connector": output.name,
-            "percent": percent,
-        }))).await.map(drop)
+    pub async fn set_hardware_brightness(
+        &self,
+        output: &DisplayTarget,
+        percent: u8,
+    ) -> Result<(), Refusal> {
+        self.call(
+            "brightness.set",
+            Some(json!({
+                "monitor_id": output.id,
+                "connector": output.name,
+                "percent": percent,
+            })),
+        )
+        .await
+        .map(drop)
     }
 
     pub async fn software_dimming(&self, output: &DisplayTarget) -> Option<f32> {
-        let result = self.call("software_dimming.get", Some(json!({"monitor_id": output.id}))).await.ok()?;
+        let result = self
+            .call(
+                "software_dimming.get",
+                Some(json!({"monitor_id": output.id})),
+            )
+            .await
+            .ok()?;
         if result["supported"] != true {
             return None;
         }
-        result["level"].as_f64().map(|level| level.clamp(0.0, 1.0) as f32)
+        result["level"]
+            .as_f64()
+            .map(|level| level.clamp(0.0, 1.0) as f32)
     }
 
-    pub async fn set_software_dimming(&self, output: &DisplayTarget, percent: u8) -> Result<(), Refusal> {
-        self.call("software_dimming.set", Some(json!({
-            "monitor_id": output.id,
-            "percent": percent,
-        }))).await.map(drop)
+    pub async fn set_software_dimming(
+        &self,
+        output: &DisplayTarget,
+        percent: u8,
+    ) -> Result<(), Refusal> {
+        self.call(
+            "software_dimming.set",
+            Some(json!({
+                "monitor_id": output.id,
+                "percent": percent,
+            })),
+        )
+        .await
+        .map(drop)
     }
 
     /// App-managed wallpaper surfaces on the selected or primary output.
     /// None means the compositor could not report the scene.
     pub async fn wallpaper_status(&self, output: Option<&str>) -> Option<Vec<String>> {
         let outputs = self.call("outputs.get", None).await.ok()?;
-        let active = outputs["outputs"].as_array()?.iter().filter(|output| {
-            output["enabled"] == true && output["connected"] == true
-        });
+        let active = outputs["outputs"]
+            .as_array()?
+            .iter()
+            .filter(|output| output["enabled"] == true && output["connected"] == true);
         let name = output.or_else(|| outputs["primary_output"].as_str());
         let selected = match name {
             Some(name) => active.clone().find(|output| output["name"] == name),
-            None => active.clone().find(|output| {
-                internal(output["name"].as_str().unwrap_or_default())
-            }),
+            None => active
+                .clone()
+                .find(|output| internal(output["name"].as_str().unwrap_or_default())),
         };
         let monitor_id = selected.or_else(|| active.into_iter().next())?["monitor_id"].as_i64()?;
         let status = self.call("wallpaper.status", None).await.ok()?;
@@ -699,8 +771,14 @@ impl Link {
         Ok(())
     }
 
-    pub async fn shortcut_request(&self, method: &str, params: Option<Value>) -> Result<Value, Refusal> {
-        self.ask_with_error(method, params, true).await.map(|(answer, _)| answer)
+    pub async fn shortcut_request(
+        &self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Value, Refusal> {
+        self.ask_with_error(method, params, true)
+            .await
+            .map(|(answer, _)| answer)
     }
 
     /// The settings pages of the plugins the shell runs.
@@ -742,7 +820,9 @@ impl Link {
         self.call(
             "audio.stream.set",
             Some(json!({"stream_id": id, "percent": percent})),
-        ).await.map(drop)
+        )
+        .await
+        .map(drop)
     }
 
     /// Sets the media volume; `serial` tells this request's answer apart.
@@ -792,17 +872,25 @@ impl Link {
         &self,
         configuration: &OutputConfiguration,
     ) -> Result<OutputConfiguration, Refusal> {
-        let outputs: Vec<Value> = configuration.outputs.iter()
+        let outputs: Vec<Value> = configuration
+            .outputs
+            .iter()
             .filter(|output| output.connected)
             .map(ConfiguredOutput::apply_payload)
             .collect::<Result<_, _>>()?;
-        let (applied, _) = self.ask_with_error("outputs.apply", Some(json!({
-            "serial": configuration.serial,
-            "primary_output": configuration.primary_output,
-            "persistent": configuration.capabilities.persistent,
-            "confirmation_timeout_milliseconds": KEEP.as_millis() as u64,
-            "outputs": outputs,
-        })), true).await?;
+        let (applied, _) = self
+            .ask_with_error(
+                "outputs.apply",
+                Some(json!({
+                    "serial": configuration.serial,
+                    "primary_output": configuration.primary_output,
+                    "persistent": configuration.capabilities.persistent,
+                    "confirmation_timeout_milliseconds": KEEP.as_millis() as u64,
+                    "outputs": outputs,
+                })),
+                true,
+            )
+            .await?;
         let mut applied: OutputConfiguration = serde_json::from_value(applied)?;
         applied.outputs.retain(|output| output.connected);
         Ok(applied)
@@ -811,18 +899,22 @@ impl Link {
     /// Changes the refresh rate, keeping all other connected output settings.
     pub async fn try_rate(&self, name: &str, rate: u32) -> Result<u64, Refusal> {
         self.try_output(name, |output| {
-            let mut mode = output.mode().ok_or_else(|| Refusal("Display mode unavailable".into()))?;
+            let mut mode = output
+                .mode()
+                .ok_or_else(|| Refusal("Display mode unavailable".into()))?;
             mode.refresh_millihz = rate;
             output.current_mode = Some(mode);
             Ok(())
-        }).await
+        })
+        .await
     }
 
     pub async fn try_scale(&self, name: &str, scale: f64) -> Result<u64, Refusal> {
         self.try_output(name, |output| {
             output.scale = scale;
             Ok(())
-        }).await
+        })
+        .await
     }
 
     async fn try_output(
@@ -831,10 +923,15 @@ impl Link {
         change: impl FnOnce(&mut ConfiguredOutput) -> Result<(), Refusal>,
     ) -> Result<u64, Refusal> {
         let mut configuration = self.output_configuration().await?;
-        let output = configuration.outputs.iter_mut().find(|output| output.name == name)
+        let output = configuration
+            .outputs
+            .iter_mut()
+            .find(|output| output.name == name)
             .ok_or_else(|| Refusal("Display disconnected".into()))?;
         change(output)?;
-        self.apply_output_configuration(&configuration).await?.pending_confirmation
+        self.apply_output_configuration(&configuration)
+            .await?
+            .pending_confirmation
             .map(|confirmation| confirmation.token)
             .ok_or_else(|| Refusal("Denial kept no way back".into()))
     }
@@ -879,7 +976,10 @@ pub fn backlight() -> Option<f32> {
 
 /// One answer's result, or what went wrong: an error answer is refused
 /// with its code, so callers can tell a conflict.
-async fn answer(answers: &mut BufReader<Async<UnixStream>>, detailed: bool) -> Result<Value, Refusal> {
+async fn answer(
+    answers: &mut BufReader<Async<UnixStream>>,
+    detailed: bool,
+) -> Result<Value, Refusal> {
     let mut line = String::new();
     if answers.read_line(&mut line).await? == 0 {
         return Err(Refusal("deniald closed the connection".to_owned()));

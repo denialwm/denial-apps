@@ -4,9 +4,10 @@
 //! what it shows when it opens; the clock again every second while it
 //! shows.
 
+use std::rc::Rc;
 use std::time::Duration;
 
-use denial_look::words::tr;
+use denial_look::words::{fill, tr};
 use denial_look_gpui::{Icon, icon, solid};
 use gpui::{
     Context, Div, Focusable, ObjectFit, SharedString, Stateful, StyledImage, Window, div, img,
@@ -51,6 +52,45 @@ impl Settings {
         }));
     }
 
+    /// Reads UnifiedPush state while Notifications or Registered apps shows.
+    pub(super) fn follow_push(&mut self, cx: &mut Context<Self>) {
+        if !self.screen.is_page("notifications") && self.screen != Screen::PushApps {
+            self.reading_push = None;
+            return;
+        }
+        if self.reading_push.is_some() {
+            return;
+        }
+        self.reading_push = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let status = crate::push::read().await;
+                let taken = this.update(cx, |view, cx| {
+                    if view.push != status {
+                        view.push = status;
+                        cx.notify();
+                    }
+                });
+                if taken.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        }));
+    }
+
+    fn refresh_push(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let status = crate::push::read().await;
+            let _ = this.update(cx, |view, cx| {
+                if view.push != status {
+                    view.push = status;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Reads how full the storage is at once, and counts the home folder
     /// meanwhile.
     pub(super) fn read_storage(&mut self, cx: &mut Context<Self>) {
@@ -86,12 +126,39 @@ impl Settings {
         match item.key {
             "time.auto" => self.clock.as_ref().is_some_and(|clock| clock.network),
             "android.run" => self.installed.droidloom,
+            "notifications.pushEnabled" => self.push.as_ref().is_some_and(|push| push.enabled),
             _ => false,
         }
     }
 
     pub(super) fn own_flip(&mut self, item: &'static Item, cx: &mut Context<Self>) {
         match item.key {
+            "notifications.pushEnabled" => {
+                let Some(state) = self.push.as_mut() else {
+                    return self.note(tr("No push service installed"), cx);
+                };
+                let next = !state.enabled;
+                state.enabled = next;
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let res = crate::push::set_enabled(next).await;
+                    let latest = crate::push::read().await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.push = latest;
+                        if let Err(err) = res {
+                            view.note(
+                                fill(
+                                    tr("Could not update push notifications: {why}"),
+                                    &[("why", &err)],
+                                ),
+                                cx,
+                            );
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
             "time.auto" => {
                 let Some(state) = self.clock.as_mut() else {
                     return self.note(tr("The clock does not answer"), cx);
@@ -142,31 +209,42 @@ impl Settings {
 
     pub(super) fn language_picked(&self) -> usize {
         let kept = self.kept("localization.locale").and_then(Value::as_str);
-        language::LANGUAGES.iter().position(|language| Some(language.denial) == kept)
+        language::LANGUAGES
+            .iter()
+            .position(|language| Some(language.denial) == kept)
             .map_or(0, |index| index + 1)
     }
 
     pub(super) fn use_system_language(&mut self, reset: bool, cx: &mut Context<Self>) {
-        self.change("Language", move |document| {
-            let current = denial::at(document, "localization.locale").as_str();
-            let previous = language::LANGUAGES.iter().find(|language| Some(language.denial) == current);
-            if let Some(variables) = document.get_mut("applicationEnvironment")
-                .and_then(|environment| environment.get_mut("default"))
-                .and_then(Value::as_object_mut)
-                && previous.is_some_and(|language| variables.get("LANG").and_then(Value::as_str) == Some(language.locale))
-            {
-                variables.remove("LANG");
-            }
-            denial::put(document, "localization.locale", json!("system"));
-            if reset {
-                denial::put(document, "localization.twentyFourHourClock", json!(true));
-                denial::put(document, "osk.predictionLanguages", json!(["en"]));
-                denial::put(document, "osk.activePredictionLanguage", json!(null));
-                denial::put(document, "osk.autocorrect", json!(true));
-                denial::put(document, "osk.keyPopup", json!(true));
-                denial::put(document, "osk.resizeApps", json!(false));
-            }
-        }, cx);
+        self.change(
+            "Language",
+            move |document| {
+                let current = denial::at(document, "localization.locale").as_str();
+                let previous = language::LANGUAGES
+                    .iter()
+                    .find(|language| Some(language.denial) == current);
+                if let Some(variables) = document
+                    .get_mut("applicationEnvironment")
+                    .and_then(|environment| environment.get_mut("default"))
+                    .and_then(Value::as_object_mut)
+                    && previous.is_some_and(|language| {
+                        variables.get("LANG").and_then(Value::as_str) == Some(language.locale)
+                    })
+                {
+                    variables.remove("LANG");
+                }
+                denial::put(document, "localization.locale", json!("system"));
+                if reset {
+                    denial::put(document, "localization.twentyFourHourClock", json!(true));
+                    denial::put(document, "osk.predictionLanguages", json!(["en"]));
+                    denial::put(document, "osk.activePredictionLanguage", json!(null));
+                    denial::put(document, "osk.autocorrect", json!(true));
+                    denial::put(document, "osk.keyPopup", json!(true));
+                    denial::put(document, "osk.resizeApps", json!(false));
+                }
+            },
+            cx,
+        );
     }
 
     /// Changes the language of Denial, of the apps it starts and of the
@@ -256,15 +334,31 @@ impl Settings {
                     == Some("fahrenheit");
                 Some(crate::weather::format_status(self.weather.as_ref(), fahrenheit).into())
             }
+            "notifications.pushServer" => Some(match self.push.as_ref() {
+                Some(state) if !state.server_url.is_empty() => state.server_url.clone().into(),
+                _ => crate::push::DEFAULT_NTFY_URL.into(),
+            }),
+            "notifications.pushAuth" => Some(
+                if self.push.as_ref().is_some_and(|state| state.has_auth_token) {
+                    tr("Set").into()
+                } else {
+                    tr("None").into()
+                },
+            ),
+            "notifications.pushApps" => {
+                Some(crate::push::format_apps_count(self.push.as_ref()).into())
+            }
+            "notifications.pushStatus" => {
+                Some(crate::push::format_status(self.push.as_ref()).into())
+            }
             "language.layout" => {
                 let (layout, variant) =
                     language::active_keyboard_layout(self.kept("keyboard.layouts"));
                 Some(language::keyboard_layout_name(&layout, &variant).into())
             }
             "language.suggestions" => {
-                let selected = language::selected_prediction_languages(
-                    self.kept("osk.predictionLanguages"),
-                );
+                let selected =
+                    language::selected_prediction_languages(self.kept("osk.predictionLanguages"));
                 Some(if selected.is_empty() {
                     tr("Off").into()
                 } else {
@@ -294,6 +388,9 @@ impl Settings {
                 self.open(Screen::WeatherCountries, window, cx);
             }
             "time.weatherCity" => self.ask_weather_city(window, cx),
+            "notifications.pushServer" => self.ask_push_server(window, cx),
+            "notifications.pushAuth" => self.ask_push_auth(window, cx),
+            "notifications.pushApps" => self.open(Screen::PushApps, window, cx),
             "time.date" => self.ask_clock(true, None, window, cx),
             "time.time" => self.ask_clock(false, None, window, cx),
             "language.layout" => {
@@ -532,6 +629,171 @@ impl Settings {
         );
     }
 
+    pub(super) fn set_push_backend(&mut self, option: usize, cx: &mut Context<Self>) {
+        let backend = if option == 1 { "ntfy" } else { "autopush" };
+        if let Some(state) = self.push.as_mut() {
+            state.backend = backend.to_owned();
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let res = crate::push::set_backend(backend).await;
+            let latest = crate::push::read().await;
+            let _ = this.update(cx, |view, cx| {
+                view.push = latest;
+                if let Err(err) = res {
+                    view.note(
+                        fill(tr("Could not switch push provider: {why}"), &[("why", &err)]),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn ask_push_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .push
+            .as_ref()
+            .filter(|p| p.backend == "ntfy" && !p.server_url.is_empty())
+            .map(|p| p.server_url.clone())
+            .unwrap_or_else(|| crate::push::DEFAULT_NTFY_URL.to_owned());
+        self.push_server_field
+            .update(cx, |input, cx| input.set_text(current, cx));
+        self.show(Dialog::PushServer, cx);
+        window.focus(&self.push_server_field.focus_handle(cx), cx);
+    }
+
+    pub(super) fn set_push_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.push_server_field.read(cx).text().trim().to_owned();
+        if url.is_empty() {
+            return;
+        }
+        self.dismiss(window, cx);
+        cx.spawn(async move |this, cx| {
+            let res = crate::push::set_server_url(&url).await;
+            let latest = crate::push::read().await;
+            let _ = this.update(cx, |view, cx| {
+                view.push = latest;
+                if let Err(err) = res {
+                    view.note(
+                        fill(tr("Could not save server URL: {why}"), &[("why", &err)]),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn ask_push_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_secrets(cx);
+        self.show(Dialog::PushAuth, cx);
+        window.focus(&self.push_auth_field.focus_handle(cx), cx);
+    }
+
+    pub(super) fn set_push_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let token = self.push_auth_field.read(cx).text().trim().to_owned();
+        if token.is_empty() {
+            return;
+        }
+        self.dismiss(window, cx);
+        cx.spawn(async move |this, cx| {
+            let res = crate::push::set_auth_token(Some(&token)).await;
+            let latest = crate::push::read().await;
+            let _ = this.update(cx, |view, cx| {
+                view.push = latest;
+                if let Err(err) = res {
+                    view.note(
+                        fill(tr("Could not save access token: {why}"), &[("why", &err)]),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn clear_push_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss(window, cx);
+        cx.spawn(async move |this, cx| {
+            let res = crate::push::set_auth_token(None).await;
+            let latest = crate::push::read().await;
+            let _ = this.update(cx, |view, cx| {
+                view.push = latest;
+                if let Err(err) = res {
+                    view.note(
+                        fill(tr("Could not clear access token: {why}"), &[("why", &err)]),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn push_apps_screen(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
+        let Some(status) = self.push.as_ref() else {
+            return vec![self.notice_row(tr("No push service installed"))];
+        };
+        if status.registrations.is_empty() {
+            return vec![self.notice_row(tr("No apps have registered for push notifications yet"))];
+        }
+        let regs = status.registrations.clone();
+        vec![self.rows_island(regs.into_iter(), 0., |reg, ends| {
+            let title = reg.title().to_owned();
+            let subtitle = SharedString::from(reg.subtitle());
+            let token = reg.token.clone();
+            let row = self
+                .row(
+                    SharedString::from(format!("push-app-{}", reg.token)),
+                    None,
+                    title.clone(),
+                    Some(subtitle),
+                    ends,
+                )
+                .child(self.value(tr("Revoke")));
+            self.live(row, layer.live(), cx, move |this, _, cx| {
+                let token = token.clone();
+                let label = title.clone();
+                this.show(
+                    Dialog::Confirm {
+                        title: fill(tr("Revoke {app}?"), &[("app", &label)]).into(),
+                        consequence: tr(
+                            "This app will stop receiving background UnifiedPush notifications until it registers again.",
+                        )
+                        .into(),
+                        action: "Revoke",
+                        confirm: Rc::new(move |this, _, cx| {
+                            this.revoke_push_app(token.clone(), cx);
+                        }),
+                    },
+                    cx,
+                );
+            })
+        })]
+    }
+
+    fn revoke_push_app(&mut self, token: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res = crate::push::revoke(&token).await;
+            let _ = this.update(cx, |view, cx| {
+                if let Err(err) = res {
+                    view.note(
+                        fill(tr("Could not revoke app: {why}"), &[("why", &err)]),
+                        cx,
+                    );
+                }
+                view.refresh_push(cx);
+            });
+        })
+        .detach();
+    }
+
     /// Available on-screen keyboard word suggestion languages, toggled on or
     /// off independently.
     pub(super) fn suggestion_languages_screen(
@@ -573,10 +835,7 @@ impl Settings {
             next.remove(pos);
         } else {
             if next.len() >= language::MAX_PREDICTION_LANGUAGES {
-                return self.note(
-                    tr("Up to 8 suggestion languages can be active at once"),
-                    cx,
-                );
+                return self.note(tr("Up to 8 suggestion languages can be active at once"), cx);
             }
             next.push(code.to_owned());
         }
@@ -587,9 +846,7 @@ impl Settings {
                 let active = denial::at(document, "osk.activePredictionLanguage")
                     .as_str()
                     .map(str::to_ascii_lowercase);
-                if next.len() <= 1
-                    || active.is_some_and(|code| !next.contains(&code))
-                {
+                if next.len() <= 1 || active.is_some_and(|code| !next.contains(&code)) {
                     denial::put(document, "osk.activePredictionLanguage", json!(null));
                 }
             },
@@ -599,11 +856,7 @@ impl Settings {
 
     /// Searchable list of keyboard layouts; picking one makes it the active
     /// XKB layout for both the on-screen keyboard and physical keyboards.
-    pub(super) fn keyboard_layouts_screen(
-        &self,
-        layer: Layer,
-        cx: &mut Context<Self>,
-    ) -> Vec<Div> {
+    pub(super) fn keyboard_layouts_screen(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
         let typed = self.layout_field.read(cx).text().to_owned();
         let (current_layout, current_variant) =
             language::active_keyboard_layout(self.kept("keyboard.layouts"));
@@ -633,8 +886,7 @@ impl Settings {
         let mut parts = vec![div().child(field)];
         if !choices.is_empty() {
             parts.push(self.rows_island(choices.into_iter(), 0., |choice, ends| {
-                let picked =
-                    choice.layout == current_layout && choice.variant == current_variant;
+                let picked = choice.layout == current_layout && choice.variant == current_variant;
                 let id = if choice.variant.is_empty() {
                     format!("kbd-layout-{}", choice.layout)
                 } else {
@@ -670,7 +922,8 @@ impl Settings {
             let applied = async {
                 let mut snapshot = link.keyboard().await?;
                 language::apply_keyboard_layout_choice(&mut snapshot.settings, layout, variant);
-                link.set_keyboard(snapshot.revision, &snapshot.settings).await
+                link.set_keyboard(snapshot.revision, &snapshot.settings)
+                    .await
             }
             .await;
             let _ = this.update(cx, |view, cx| {

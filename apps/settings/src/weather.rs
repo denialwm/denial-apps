@@ -105,8 +105,14 @@ mod tests {
             location: "Rome".into(),
             provider_name: "Open-Meteo".into(),
         };
-        assert_eq!(format_status(Some(&ready), false), "Open-Meteo · 20 °C · Rome");
-        assert_eq!(format_status(Some(&ready), true), "Open-Meteo · 69 °F · Rome");
+        assert_eq!(
+            format_status(Some(&ready), false),
+            "Open-Meteo · 20 °C · Rome"
+        );
+        assert_eq!(
+            format_status(Some(&ready), true),
+            "Open-Meteo · 69 °F · Rome"
+        );
 
         let pending = Status {
             available: false,

@@ -145,27 +145,29 @@ impl Settings {
         let pad = self.nav_side();
         // Only the list beside a page selects a row; a phone's list never
         // does, and leaves the mark out.
-        let mark = self.wide.then(|| self.eased("selected", selected, move |at| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .when(first, |mark| mark.rounded_t(radius))
-                .when(last, |mark| mark.rounded_b(radius))
-                .bg(fill)
-                .opacity(at)
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(4.))
-                        .top(px(pad))
-                        .bottom(px(pad))
-                        .w(px(3.))
-                        .rounded_full()
-                        .bg(accent),
-                )
-        }));
+        let mark = self.wide.then(|| {
+            self.eased("selected", selected, move |at| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .when(first, |mark| mark.rounded_t(radius))
+                    .when(last, |mark| mark.rounded_b(radius))
+                    .bg(fill)
+                    .opacity(at)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(4.))
+                            .top(px(pad))
+                            .bottom(px(pad))
+                            .w(px(3.))
+                            .rounded_full()
+                            .bg(accent),
+                    )
+            })
+        });
         let row = self
             .nav_row(page.id, page.icon, page.title, detail, (first, last))
             .relative()

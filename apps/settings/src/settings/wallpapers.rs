@@ -122,11 +122,18 @@ impl Settings {
                 None => "Wallpaper status unavailable".into(),
                 Some([]) => "Saved wallpaper".into(),
                 Some(apps) => {
-                    let names = apps.iter().filter(|app| !app.is_empty()).cloned().collect::<Vec<_>>();
+                    let names = apps
+                        .iter()
+                        .filter(|app| !app.is_empty())
+                        .cloned()
+                        .collect::<Vec<_>>();
                     if names.is_empty() {
                         "Live / app-managed wallpaper active".into()
                     } else {
-                        fill("Live / app-managed wallpaper: {apps}", &[("apps", &names.join(", "))])
+                        fill(
+                            "Live / app-managed wallpaper: {apps}",
+                            &[("apps", &names.join(", "))],
+                        )
                     }
                 }
             };
@@ -262,7 +269,11 @@ impl Settings {
             _ => (270.0, 585.0),
         };
         let aspect = screen_w / screen_h;
-        let width = available.min(if available > PREVIEW_WIDTH { 260.0 * aspect } else { available });
+        let width = available.min(if available > PREVIEW_WIDTH {
+            260.0 * aspect
+        } else {
+            available
+        });
         let height = width / aspect;
         let radius = px((self.look.group_radius() - PAD).max(6.0));
         let picture = shown
@@ -292,25 +303,46 @@ impl Settings {
     }
 
     pub(super) fn lock_screen_preview(&self) -> Div {
-        let custom = self.kept("lockScreen.wallpaper")
-            .and_then(serde_json::Value::as_str).filter(|value| !value.is_empty());
-        let wallpaper = custom.or(self.wallpapers.current.as_deref()).unwrap_or(wallpaper::DENIAL);
+        let custom = self
+            .kept("lockScreen.wallpaper")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty());
+        let wallpaper = custom
+            .or(self.wallpapers.current.as_deref())
+            .unwrap_or(wallpaper::DENIAL);
         let picture = if wallpaper == wallpaper::DENIAL {
             wallpaper::denial_file()
         } else {
             wallpaper.strip_prefix("file:").map(PathBuf::from)
         };
-        let value = |key, default: f64| self.kept(key).and_then(serde_json::Value::as_f64).unwrap_or(default) as f32;
+        let value = |key, default: f64| {
+            self.kept(key)
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(default) as f32
+        };
         let dim = value("lockScreen.dimAmount", 0.24).clamp(0.0, 0.85);
         let blur = value("lockScreen.blurRadius", 8.0).clamp(0.0, 32.0);
         let scale = value("lockScreen.clockScale", 1.0).clamp(0.65, 1.4);
-        let status = self.kept("lockScreen.showSystemStatus").and_then(serde_json::Value::as_bool).unwrap_or(true);
-        let military = self.kept("localization.twentyFourHourClock").and_then(serde_json::Value::as_bool).unwrap_or(true);
-        let style = self.kept("lockScreen.clockStyle").and_then(serde_json::Value::as_str).unwrap_or("classic");
+        let status = self
+            .kept("lockScreen.showSystemStatus")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        let military = self
+            .kept("localization.twentyFourHourClock")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        let style = self
+            .kept("lockScreen.clockStyle")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("classic");
         let bright = solid(0xFFFFFF);
         let soft = denial_look_gpui::color(0xFFFFFF, 0.72);
         let semi = denial_look_gpui::color(0xFFFFFF, 0.55);
-        let (hours, minutes, period) = if military { ("10", "39", None) } else { ("10", "39", Some("AM")) };
+        let (hours, minutes, period) = if military {
+            ("10", "39", None)
+        } else {
+            ("10", "39", Some("AM"))
+        };
 
         let face = match style {
             "editorial" => {
@@ -402,11 +434,11 @@ impl Settings {
                                             .text_color(semi)
                                             .child("°C"),
                                     )
-                                    .child(
-                                        div()
-                                            .pl(px(4.))
-                                            .child(icon(Icon::Sun, px(small * 1.15), soft)),
-                                    ),
+                                    .child(div().pl(px(4.)).child(icon(
+                                        Icon::Sun,
+                                        px(small * 1.15),
+                                        soft,
+                                    ))),
                             ),
                     )
                     .when(status, |clock| {
@@ -598,17 +630,32 @@ impl Settings {
                 .rounded(px(self.look.group_radius()))
                 .overflow_hidden()
                 .bg(solid(self.look.palette.raised))
-                .children(picture.map(|file| img(file).absolute().inset_0().object_fit(ObjectFit::Cover)))
-                .child(div().absolute().inset_0().backdrop_blur(px(blur / 2.0)).bg(denial_look_gpui::color(0, dim)))
+                .children(
+                    picture.map(|file| img(file).absolute().inset_0().object_fit(ObjectFit::Cover)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .backdrop_blur(px(blur / 2.0))
+                        .bg(denial_look_gpui::color(0, dim)),
+                )
                 .child(face),
         )
     }
 
     fn lock_wallpaper_island(&self, width: f32, live: bool, cx: &mut Context<Self>) -> Div {
-        let custom = self.kept("lockScreen.wallpaper").and_then(serde_json::Value::as_str).is_some_and(|value| !value.is_empty());
+        let custom = self
+            .kept("lockScreen.wallpaper")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| !value.is_empty());
         let button = self.button(
             "use-desktop-wallpaper",
-            if custom { "Use desktop wallpaper" } else { "Using desktop wallpaper" },
+            if custom {
+                "Use desktop wallpaper"
+            } else {
+                "Using desktop wallpaper"
+            },
             Fill::Control,
             live && self.denial.document.is_some() && custom,
             cx,
@@ -624,7 +671,11 @@ impl Settings {
     fn placement_island(&self, width: f32, live: bool, cx: &mut Context<Self>) -> Div {
         let placement = self.wallpapers.placement;
         let wide = width >= 600.0;
-        let preview_width = if wide { (width * 0.43).min(420.0) } else { PREVIEW_WIDTH };
+        let preview_width = if wide {
+            (width * 0.43).min(420.0)
+        } else {
+            PREVIEW_WIDTH
+        };
         let preview = self.wallpaper_preview(preview_width);
         let along = |at: f32| format!("{:.0}%", (at + 1.0) * 50.0);
         let slide = |set: fn(&mut Placement, f32)| -> super::page::OnSlide {
@@ -700,7 +751,12 @@ impl Settings {
             );
         island(&self.look)
             .when(wide, |panel| {
-                panel.flex().flex_row().items_center().justify_center().p(px(PAD))
+                panel
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .p(px(PAD))
             })
             .child(preview)
             .child(controls)
@@ -865,7 +921,8 @@ impl Settings {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(format!("{:.0}%", share * 100.0))
                     }));
-                if live && (!picked || self.wallpapers.lock_screen) && online.downloading.is_none() {
+                if live && (!picked || self.wallpapers.lock_screen) && online.downloading.is_none()
+                {
                     let found = found.clone();
                     self.tappable(tile, cx, move |this, window, cx| {
                         this.pick_wallhaven(found.clone(), window, cx)
@@ -933,8 +990,8 @@ impl Settings {
     pub(super) fn read_wallpapers(&mut self, output: Option<String>, cx: &mut Context<Self>) {
         let moved = self.wallpapers.output != output;
         self.wallpapers.lock_screen = false;
-        self.wallpapers.current = wallpaper::current(output.as_deref())
-            .or_else(|| Some(wallpaper::DENIAL.to_owned()));
+        self.wallpapers.current =
+            wallpaper::current(output.as_deref()).or_else(|| Some(wallpaper::DENIAL.to_owned()));
         self.wallpapers.placement = wallpaper::placement(output.as_deref());
         self.wallpapers.output = output;
         self.ask_wallhaven(moved, cx);
@@ -994,12 +1051,15 @@ impl Settings {
         self.wallpapers.status_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 let status = link.wallpaper_status(output.as_deref()).await;
-                if this.update(cx, |view, cx| {
-                    if view.wallpapers.status != status {
-                        view.wallpapers.status = status;
-                        cx.notify();
-                    }
-                }).is_err() {
+                if this
+                    .update(cx, |view, cx| {
+                        if view.wallpapers.status != status {
+                            view.wallpapers.status = status;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_secs(3)).await;
@@ -1018,7 +1078,8 @@ impl Settings {
     }
 
     pub(super) fn read_lock_wallpaper(&mut self, cx: &mut Context<Self>) {
-        let custom = self.kept("lockScreen.wallpaper")
+        let custom = self
+            .kept("lockScreen.wallpaper")
             .and_then(serde_json::Value::as_str)
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
@@ -1034,11 +1095,25 @@ impl Settings {
     }
 
     fn set_lock_wallpaper(&mut self, choice: Option<&Choice>, cx: &mut Context<Self>) {
-        let resource = choice.map_or("", |choice| choice.resource.as_str()).to_owned();
-        self.change("Lock screen wallpaper", move |document| {
-            crate::denial::put(document, "lockScreen.wallpaper", serde_json::json!(resource));
-            crate::denial::put(document, "lockScreen.useSystemWallpaper", serde_json::json!(true));
-        }, cx);
+        let resource = choice
+            .map_or("", |choice| choice.resource.as_str())
+            .to_owned();
+        self.change(
+            "Lock screen wallpaper",
+            move |document| {
+                crate::denial::put(
+                    document,
+                    "lockScreen.wallpaper",
+                    serde_json::json!(resource),
+                );
+                crate::denial::put(
+                    document,
+                    "lockScreen.useSystemWallpaper",
+                    serde_json::json!(true),
+                );
+            },
+            cx,
+        );
         self.read_lock_wallpaper(cx);
     }
 
@@ -1213,7 +1288,12 @@ impl Settings {
                             && view.wallpapers.output == output
                         {
                             view.set_wallpaper(&choice, cx);
-                            if !view.wallpapers.choices.iter().any(|saved| saved.resource == choice.resource) {
+                            if !view
+                                .wallpapers
+                                .choices
+                                .iter()
+                                .any(|saved| saved.resource == choice.resource)
+                            {
                                 view.wallpapers.choices.push(choice);
                             }
                             view.read_preview(cx);

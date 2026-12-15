@@ -109,7 +109,8 @@ impl Settings {
             SliderUnit::Decimal => format!("{value:.2}"),
             SliderUnit::Multiplier => format!("{value:.2}×"),
             SliderUnit::Count => format!("{value:.0}"),
-        }.into()
+        }
+        .into()
     }
 
     /// The option a choice or segmented setting is on; None when its value
@@ -199,6 +200,7 @@ impl Settings {
                     .position(|&(_, delay)| u64::from(delay) == seconds)
             }
             "language.system" => Some(self.language_picked()),
+            "notifications.pushBackend" => Some(crate::push::backend_index(self.push.as_ref())),
             "style.accent" => {
                 if self.kept("appearance.accentSource") != Some(&json!("custom")) {
                     return Some(0);
@@ -216,7 +218,10 @@ impl Settings {
     /// What a choice, or a row that opens a screen, shows under its title.
     pub(super) fn shown(&self, item: &Item) -> SharedString {
         if item.key == "style.customAccent" {
-            let argb = self.kept("appearance.customAccentColor").and_then(Value::as_u64).unwrap_or(0xFF6B3F73);
+            let argb = self
+                .kept("appearance.customAccentColor")
+                .and_then(Value::as_u64)
+                .unwrap_or(0xFF6B3F73);
             return format!("#{:06X}", argb & 0xFFFFFF).into();
         }
         if let Some(value) = self.idle_power_value(item.key) {
@@ -233,7 +238,8 @@ impl Settings {
             };
         }
         if item.key == "style.font" {
-            return self.kept("appearance.fontFamily")
+            return self
+                .kept("appearance.fontFamily")
                 .and_then(Value::as_str)
                 .filter(|family| !family.is_empty())
                 .unwrap_or("System default")
@@ -394,6 +400,7 @@ impl Settings {
                     );
                 }
                 "language.system" => self.set_language(option, cx),
+                "notifications.pushBackend" => self.set_push_backend(option, cx),
                 "style.accent" => {
                     let accent = option.checked_sub(1).map(|ix| ACCENTS[ix].1);
                     self.change(
@@ -546,31 +553,43 @@ impl Settings {
         });
         fonts.sort_unstable();
         fonts.dedup();
-        let current = self.kept("appearance.fontFamily")
+        let current = self
+            .kept("appearance.fontFamily")
             .and_then(Value::as_str)
             .unwrap_or("");
         let picked = if current.is_empty() {
             0
         } else {
-            fonts.iter().position(|family| family == current).map_or(fonts.len() + 1, |index| index + 1)
+            fonts
+                .iter()
+                .position(|family| family == current)
+                .map_or(fonts.len() + 1, |index| index + 1)
         };
         let options = std::iter::once("System default".into())
             .chain(fonts.iter().map(|value| SharedString::from(value.clone())))
             .collect();
-        self.show(Dialog::Pick {
-            title: "Font family".into(),
-            options,
-            picked,
-            pick: Rc::new(move |this, index, _, cx| {
-                let font = index.checked_sub(1)
-                    .and_then(|index| fonts.get(index))
-                    .cloned()
-                    .unwrap_or_default();
-                this.change("Font family", move |document| {
-                    denial::put(document, "appearance.fontFamily", json!(font));
-                }, cx);
-            }),
-        }, cx);
+        self.show(
+            Dialog::Pick {
+                title: "Font family".into(),
+                options,
+                picked,
+                pick: Rc::new(move |this, index, _, cx| {
+                    let font = index
+                        .checked_sub(1)
+                        .and_then(|index| fonts.get(index))
+                        .cloned()
+                        .unwrap_or_default();
+                    this.change(
+                        "Font family",
+                        move |document| {
+                            denial::put(document, "appearance.fontFamily", json!(font));
+                        },
+                        cx,
+                    );
+                }),
+            },
+            cx,
+        );
     }
 
     /// Changes Denial's settings document with `edit`: here at once, then in
@@ -679,7 +698,11 @@ impl Settings {
     }
 
     /// Reads the apps' volumes again, from the heading over them.
-    pub(super) fn audio_actions(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    pub(super) fn audio_actions(
+        &self,
+        layer: Layer,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         vec![self.action(
             "refresh-audio",
             denial_look_gpui::Icon::Flip,
@@ -696,7 +719,10 @@ impl Settings {
 
     fn adjust_audio_stream(&mut self, id: u32, level: f32, done: bool, cx: &mut Context<Self>) {
         let level = level.clamp(0.0, 1.0);
-        let Some(stream) = self.denial.audio_streams.as_mut()
+        let Some(stream) = self
+            .denial
+            .audio_streams
+            .as_mut()
             .and_then(|streams| streams.iter_mut().find(|stream| stream.id == id))
         else {
             return;
@@ -710,18 +736,27 @@ impl Settings {
         self.denial.audio_stream_writes += 1;
         let link = self.denial.link.clone();
         cx.spawn(async move |this, cx| {
-            let result = link.set_audio_stream(id, (level * 100.0).round() as u8).await;
+            let result = link
+                .set_audio_stream(id, (level * 100.0).round() as u8)
+                .await;
             let _ = this.update(cx, |view, cx| {
                 view.denial.audio_stream_writes -= 1;
                 if let Err(Refusal(why)) = result {
-                    view.note(fill("Could not change {what}: {why}", &[
-                        ("what", &say("Application audio").to_lowercase()),
-                        ("why", &why),
-                    ]), cx);
+                    view.note(
+                        fill(
+                            "Could not change {what}: {why}",
+                            &[
+                                ("what", &say("Application audio").to_lowercase()),
+                                ("why", &why),
+                            ],
+                        ),
+                        cx,
+                    );
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub(super) fn follow_volume(&mut self, cx: &mut Context<Self>) {
@@ -740,7 +775,8 @@ impl Settings {
                 }) else {
                     return;
                 };
-                let (volume, streams) = futures_lite::future::zip(link.volume(), link.audio_streams()).await;
+                let (volume, streams) =
+                    futures_lite::future::zip(link.volume(), link.audio_streams()).await;
                 let taken = this.update(cx, |view, cx| {
                     if view.denial.audio_stream_revision == revision
                         && view.denial.audio_stream_writes == 0
@@ -1033,5 +1069,6 @@ impl PinRequest {
 fn parse_rgb(text: &str) -> Option<u32> {
     let text = text.trim().trim_start_matches('#');
     (text.len() == 6 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then(|| u32::from_str_radix(text, 16).ok()).flatten()
+        .then(|| u32::from_str_radix(text, 16).ok())
+        .flatten()
 }

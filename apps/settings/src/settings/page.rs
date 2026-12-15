@@ -8,9 +8,9 @@ use denial_look::mobile::TOUCH;
 use denial_look::nested_radius;
 use denial_look_gpui::{Icon, control_fill, control_radius, icon, island, say, solid};
 use gpui::{
-    Context, DispatchPhase, Div, ElementId, FontWeight, HitboxBehavior, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful, TouchDragEvent, TouchPhase, Transformation,
-    canvas, div, prelude::*, px, relative,
+    Context, DispatchPhase, Div, ElementId, FontWeight, HitboxBehavior, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful, TouchDragEvent,
+    TouchPhase, Transformation, canvas, div, prelude::*, px, relative,
 };
 
 use super::parts::{CARD_INSET, ROW_GAP, ROW_PAD, TILE};

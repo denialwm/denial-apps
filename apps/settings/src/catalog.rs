@@ -282,12 +282,26 @@ pub const LOCK_DELAYS: [(&str, u32); 6] = [
 ];
 
 const ANCHOR_LABELS: &[&str] = &[
-    "Top left", "Top centre", "Top right", "Centre left", "Centre", "Centre right",
-    "Bottom left", "Bottom centre", "Bottom right",
+    "Top left",
+    "Top centre",
+    "Top right",
+    "Centre left",
+    "Centre",
+    "Centre right",
+    "Bottom left",
+    "Bottom centre",
+    "Bottom right",
 ];
 const ANCHOR_VALUES: &[&str] = &[
-    "topLeft", "topCenter", "topRight", "centerLeft", "center", "centerRight",
-    "bottomLeft", "bottomCenter", "bottomRight",
+    "topLeft",
+    "topCenter",
+    "topRight",
+    "centerLeft",
+    "center",
+    "centerRight",
+    "bottomLeft",
+    "bottomCenter",
+    "bottomRight",
 ];
 const EDGE_ANCHORS: &[usize] = &[0, 1, 2, 3, 5, 6, 7, 8];
 
@@ -561,7 +575,7 @@ pub static GROUPS: &[Group] = &[
                 id: "notifications",
                 title: "Notifications",
                 icon: Icon::Bell,
-                summary: "Do not disturb, lock screen",
+                summary: "Do not disturb, lock screen, UnifiedPush",
                 content: Content::Settings(&[
                     lead(&[
                         item("notifications.dnd", "Do not disturb", Kind::Toggle(false))
@@ -584,6 +598,38 @@ pub static GROUPS: &[Group] = &[
                             item("notifications.wake", "Wake the screen", Kind::Toggle(false))
                                 .detail("When a notification arrives")
                                 .denial("notifications.wakeScreen"),
+                        ],
+                    ),
+                    section(
+                        "UnifiedPush",
+                        &[
+                            item(
+                                "notifications.pushEnabled",
+                                "Push notifications",
+                                Kind::Toggle(true),
+                            )
+                            .detail("Background notifications over one shared connection")
+                            .from(Source::Own),
+                            item(
+                                "notifications.pushBackend",
+                                "Push provider",
+                                Kind::Choice(&["Mozilla Autopush", "ntfy"], 0),
+                            )
+                            .from(Source::Own)
+                            .only("notifications.pushEnabled", &[1]),
+                            item("notifications.pushServer", "Server URL", Kind::Opens)
+                                .detail("Public ntfy.sh or a self-hosted ntfy server")
+                                .from(Source::Own)
+                                .only("notifications.pushBackend", &[1]),
+                            item("notifications.pushAuth", "Access token", Kind::Opens)
+                                .detail("Optional Bearer token or user:password")
+                                .from(Source::Own)
+                                .only("notifications.pushBackend", &[1]),
+                            item("notifications.pushApps", "Registered apps", Kind::Opens)
+                                .from(Source::Own)
+                                .only("notifications.pushEnabled", &[1]),
+                            item("notifications.pushStatus", "Status", Kind::Info(""))
+                                .from(Source::Own),
                         ],
                     ),
                     section(
@@ -1466,11 +1512,48 @@ pub static DISPLAY_SETTINGS: &[Section] = &[
 ];
 
 pub static INPUT_DECK_CONTROLS: &[Section] = &[lead(&[
-    measured("displays.deck-keyboard", "Keyboard height", "inputDeck.keyboardHeight", 0.48, 0.30, 0.65, SliderUnit::Percent),
-    measured("displays.deck-width", "Touchpad width", "inputDeck.touchpadWidth", 0.62, 0.35, 1.0, SliderUnit::Percent),
-    measured("displays.deck-height", "Touchpad height", "inputDeck.touchpadHeight", 1.0, 0.35, 1.0, SliderUnit::Percent),
-    measured("displays.deck-speed", "Pointer speed", "inputDeck.pointerSpeed", 1.5, 0.25, 4.0, SliderUnit::Multiplier),
-    item("displays.deck-scroll", "Natural scrolling", Kind::Toggle(true)).denial("inputDeck.naturalScroll"),
+    measured(
+        "displays.deck-keyboard",
+        "Keyboard height",
+        "inputDeck.keyboardHeight",
+        0.48,
+        0.30,
+        0.65,
+        SliderUnit::Percent,
+    ),
+    measured(
+        "displays.deck-width",
+        "Touchpad width",
+        "inputDeck.touchpadWidth",
+        0.62,
+        0.35,
+        1.0,
+        SliderUnit::Percent,
+    ),
+    measured(
+        "displays.deck-height",
+        "Touchpad height",
+        "inputDeck.touchpadHeight",
+        1.0,
+        0.35,
+        1.0,
+        SliderUnit::Percent,
+    ),
+    measured(
+        "displays.deck-speed",
+        "Pointer speed",
+        "inputDeck.pointerSpeed",
+        1.5,
+        0.25,
+        4.0,
+        SliderUnit::Multiplier,
+    ),
+    item(
+        "displays.deck-scroll",
+        "Natural scrolling",
+        Kind::Toggle(true),
+    )
+    .denial("inputDeck.naturalScroll"),
     item("displays.deck-cpu", "Show CPU chart", Kind::Toggle(false)).denial("inputDeck.showCpu"),
     item("displays.deck-gpu", "Show GPU charts", Kind::Toggle(false)).denial("inputDeck.showGpu"),
 ])];

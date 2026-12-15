@@ -167,15 +167,13 @@ impl Settings {
         };
         let mut parts = Vec::new();
         if !from_battery && let Some(battery) = &state.battery {
-            parts.push(
-                island(&self.look).child(self.row(
-                    "level",
-                    Some(Icon::Battery),
-                    percent(battery.level),
-                    Some(doing(battery, state.plugged).into()),
-                    (true, true),
-                )),
-            );
+            parts.push(island(&self.look).child(self.row(
+                "level",
+                Some(Icon::Battery),
+                percent(battery.level),
+                Some(doing(battery, state.plugged).into()),
+                (true, true),
+            )));
         }
         if !state.charge_limits.is_empty() {
             parts.push(self.charge_limit_card(state, layer, cx));
@@ -290,9 +288,9 @@ impl Settings {
 
         let card = self
             .labelled("Bypass charging")
-            .child(self.explanation(
-                "The charger runs the phone, and the battery keeps its charge.",
-            ))
+            .child(
+                self.explanation("The charger runs the phone, and the battery keeps its charge."),
+            )
             .child(now_row)
             .child(self.separator(ROW_PAD))
             .child(apps_row);
@@ -325,7 +323,13 @@ impl Settings {
             )
         });
         let add = self
-            .row("bypass-add", Some(Icon::Plus), tr("Add an app"), None, (false, true))
+            .row(
+                "bypass-add",
+                Some(Icon::Plus),
+                tr("Add an app"),
+                None,
+                (false, true),
+            )
             .child(self.chevron());
         let add = self.live(add, live, cx, |this, _, cx| this.pick_bypass_app(cx));
 
@@ -369,7 +373,13 @@ impl Settings {
             this.pick_number("Charge again below", BYPASS_FLOOR, &FLOORS, floor, cx)
         });
         let margin_row = self
-            .row("bypass-margin", None, tr("Charge up by"), None, (false, true))
+            .row(
+                "bypass-margin",
+                None,
+                tr("Charge up by"),
+                None,
+                (false, true),
+            )
             .child(self.value(format!("{margin}%")))
             .child(self.chevron());
         let margin_row = self.live(margin_row, live, cx, move |this, _, cx| {

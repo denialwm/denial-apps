@@ -306,7 +306,10 @@ pub fn keyboard_layout_matches(choice: &KeyboardLayoutChoice, query: &str) -> bo
 /// Reads the first configured XKB `(layout, variant)` from `keyboard.layouts`,
 /// defaulting to US QWERTY.
 pub fn active_keyboard_layout(layouts: Option<&Value>) -> (String, String) {
-    let Some(first) = layouts.and_then(Value::as_array).and_then(|list| list.first()) else {
+    let Some(first) = layouts
+        .and_then(Value::as_array)
+        .and_then(|list| list.first())
+    else {
         return ("us".to_owned(), String::new());
     };
     let layout = first
@@ -325,11 +328,7 @@ pub fn active_keyboard_layout(layouts: Option<&Value>) -> (String, String) {
 
 /// Sets `(layout, variant)` as the active layout (index 0) while preserving any
 /// secondary physical layouts configured on desktop.
-pub fn apply_keyboard_layout_choice(
-    current: &mut KeyboardSettings,
-    layout: &str,
-    variant: &str,
-) {
+pub fn apply_keyboard_layout_choice(current: &mut KeyboardSettings, layout: &str, variant: &str) {
     if let Some(pos) = current
         .layouts
         .iter()

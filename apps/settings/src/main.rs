@@ -25,6 +25,7 @@ mod name;
 mod plugins;
 mod presence;
 mod props;
+mod push;
 mod settings;
 mod values;
 mod wallhaven;
@@ -68,7 +69,11 @@ fn main() {
     }
     // Welcome is an app of its own beside Settings: its own name, window
     // and launcher entry.
-    let name = if welcome { welcome::NAME } else { instance::NAME };
+    let name = if welcome {
+        welcome::NAME
+    } else {
+        instance::NAME
+    };
     let (opener, opens) = async_channel::unbounded();
     // The bus name is held for as long as this connection lives.
     let bus = match future::block_on(claim(name, opener)) {
@@ -98,13 +103,11 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_background: WindowBackgroundAppearance::Transparent,
                     titlebar: Some(TitlebarOptions {
-                        title: Some(
-                            if welcome {
-                                denial_look_gpui::say("Welcome to Denial")
-                            } else {
-                                "Settings".into()
-                            },
-                        ),
+                        title: Some(if welcome {
+                            denial_look_gpui::say("Welcome to Denial")
+                        } else {
+                            "Settings".into()
+                        }),
                         ..Default::default()
                     }),
                     app_id: Some(name.into()),

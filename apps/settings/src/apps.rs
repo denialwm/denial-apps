@@ -122,7 +122,9 @@ fn entry(id: &str, path: &Path, dirs: &[PathBuf]) -> Option<App> {
         id: id.to_owned(),
         desktop_file: path.to_owned(),
         name: (*name).to_owned(),
-        startup_wm_class: fields.get("StartupWMClass").map(|class| (*class).to_owned()),
+        startup_wm_class: fields
+            .get("StartupWMClass")
+            .map(|class| (*class).to_owned()),
         icon: fields
             .get("Icon")
             .filter(|icon| !icon.is_empty())

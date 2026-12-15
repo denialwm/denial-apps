@@ -286,9 +286,7 @@ async fn follow_dmail(updates: &Sender<Option<(Link, State)>>) -> zbus::Result<(
     }
     // Changes of the modem and data only: dmail's location moves every
     // second while it runs.
-    let mut signals = changes(&bus, MODEM)
-        .await?
-        .or(changes(&bus, DATA).await?);
+    let mut signals = changes(&bus, MODEM).await?.or(changes(&bus, DATA).await?);
     let link = Link { bus };
     loop {
         send(Some((link.clone(), link.read().await?))).await?;

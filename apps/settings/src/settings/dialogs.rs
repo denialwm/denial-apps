@@ -91,7 +91,9 @@ impl Settings {
                         div()
                             .cull_offscreen()
                             .id("pick-options")
-                            .max_h(px((self.window_pixels.1 as f32 / self.scale * 0.6).min(420.0)))
+                            .max_h(px(
+                                (self.window_pixels.1 as f32 / self.scale * 0.6).min(420.0)
+                            ))
                             .overflow_y_scroll()
                             .children(rows),
                     )
@@ -129,7 +131,9 @@ impl Settings {
                         div()
                             .cull_offscreen()
                             .id("pick-apps")
-                            .max_h(px((self.window_pixels.1 as f32 / self.scale * 0.6).min(420.0)))
+                            .max_h(px(
+                                (self.window_pixels.1 as f32 / self.scale * 0.6).min(420.0)
+                            ))
                             .overflow_y_scroll()
                             .children(rows),
                     )
@@ -272,25 +276,49 @@ impl Settings {
                     .child(self.dialog_field(&self.password, true, cx))
                     .child(self.answers("Remove PIN", Fill::Accent, ready && !self.lock.busy, cx))
             }
-            Dialog::ProfilePhoto { image } => self.form(island)
+            Dialog::ProfilePhoto { image } => self
+                .form(island)
                 .child(self.dialog_title("Preview profile photo"))
                 .child(gpui::img(image.clone()).size(px(112.)).rounded_full())
                 .child(self.answers("Save", Fill::Accent, true, cx)),
-            Dialog::TextEdit { title, detail, valid, .. } => self.form(island)
+            Dialog::TextEdit {
+                title,
+                detail,
+                valid,
+                ..
+            } => self
+                .form(island)
                 .child(self.dialog_title(title.clone()))
                 .children((!detail.is_empty()).then(|| self.said(*detail, false)))
                 .child(self.dialog_field(&self.output_field, false, cx))
-                .child(self.answers("Save", Fill::Accent, valid(self.output_field.read(cx).text()), cx)),
-            Dialog::OutputPosition { name } => self.form(island)
+                .child(self.answers(
+                    "Save",
+                    Fill::Accent,
+                    valid(self.output_field.read(cx).text()),
+                    cx,
+                )),
+            Dialog::OutputPosition { name } => self
+                .form(island)
                 .child(self.dialog_title("Display position"))
                 .child(self.said("Enter X and Y, separated by a comma.", false))
                 .child(self.dialog_field(&self.output_field, false, cx))
-                .child(self.answers("Set", Fill::Accent, self.output_position(name, cx).is_some(), cx)),
-            Dialog::OutputScale { .. } => self.form(island)
+                .child(self.answers(
+                    "Set",
+                    Fill::Accent,
+                    self.output_position(name, cx).is_some(),
+                    cx,
+                )),
+            Dialog::OutputScale { .. } => self
+                .form(island)
                 .child(self.dialog_title("Custom scale"))
                 .child(self.said("Enter a percentage from 25 to 800.", false))
                 .child(self.dialog_field(&self.output_field, false, cx))
-                .child(self.answers("Set", Fill::Accent, self.custom_output_scale(cx).is_some(), cx)),
+                .child(self.answers(
+                    "Set",
+                    Fill::Accent,
+                    self.custom_output_scale(cx).is_some(),
+                    cx,
+                )),
             Dialog::Rename => {
                 let named = !self.name_field.read(cx).text().trim().is_empty();
                 self.form(island)
@@ -319,6 +347,45 @@ impl Settings {
                     .child(self.said("Enter a city name, such as Rome or Tokyo", false))
                     .child(self.dialog_field(&self.city_field, false, cx))
                     .child(self.answers("Set", Fill::Accent, typed, cx))
+            }
+            Dialog::PushServer => {
+                let typed = !self.push_server_field.read(cx).text().trim().is_empty();
+                self.form(island)
+                    .child(self.dialog_title("Server URL"))
+                    .child(self.said("For example, https://ntfy.sh", false))
+                    .child(self.dialog_field(&self.push_server_field, false, cx))
+                    .child(self.answers("Save", Fill::Accent, typed, cx))
+            }
+            Dialog::PushAuth => {
+                let has_existing = self.push.as_ref().is_some_and(|p| p.has_auth_token);
+                let typed = !self.push_auth_field.read(cx).text().trim().is_empty();
+                let form = self
+                    .form(island)
+                    .child(self.dialog_title("Access token"))
+                    .child(self.said("Bearer token or user:password for private ntfy servers", false))
+                    .child(self.dialog_field(&self.push_auth_field, true, cx));
+                if has_existing {
+                    form.child(self.buttons([
+                        self.button(
+                            "clear-token",
+                            "Clear",
+                            Fill::Danger,
+                            true,
+                            cx,
+                            |this, window, cx| this.clear_push_auth(window, cx),
+                        ),
+                        self.button(
+                            "answer",
+                            "Save",
+                            Fill::Accent,
+                            typed,
+                            cx,
+                            |this, window, cx| this.set_push_auth(window, cx),
+                        ),
+                    ]))
+                } else {
+                    form.child(self.answers("Save", Fill::Accent, typed, cx))
+                }
             }
             Dialog::Finger { finger } => {
                 let named = !self.finger_field.read(cx).text().trim().is_empty();
@@ -587,6 +654,8 @@ impl Settings {
             }
             Dialog::Clock { date, .. } => self.set_clock(date, window, cx),
             Dialog::WeatherCity => self.set_weather_city(window, cx),
+            Dialog::PushServer => self.set_push_server(window, cx),
+            Dialog::PushAuth => self.set_push_auth(window, cx),
             Dialog::Finger { finger } => {
                 let name = self.finger_field.read(cx).text().trim().to_owned();
                 if !name.is_empty() {
@@ -674,6 +743,7 @@ impl Settings {
             &self.current_pin,
             &self.new_pin,
             &self.pin_again,
+            &self.push_auth_field,
         ] {
             field.update(cx, |input, cx| {
                 input.clear(cx);
