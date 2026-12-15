@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Packages
+Name[zh_CN]=软件包
+Comment=Find, install, update and remove software
+Comment[zh_CN]=查找、安装、更新和移除软件
+Exec=/home/logix/.local/bin/packages
+Icon=org.denialwm.Packages
+Terminal=false
+Categories=System;PackageManager;
+Keywords=software;install;update;pacman;

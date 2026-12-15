@@ -19,4 +19,4 @@ async-channel = "2.5"
 async-io = "2.6"
 denial-look = { path = "../../libraries/denial-look" }
 libc = "0.2"
-serde = { version = "1", features = ["derive"] }
+denial-packages = { path = "../../libraries/denial-packages" }

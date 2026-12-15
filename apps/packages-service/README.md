@@ -25,7 +25,8 @@ crate). One program:
   closes; a stop asked for meanwhile waits for its end. logind's block on
   sleep and shutdown is held until then.
 - **Ask without Polkit.** Reading needs no permission. A change needs
-  `org.denialwm.packages.change` (`auth_admin`, every time).
+  `org.denialwm.packages.change` (`auth_admin`, every time): Denial's
+  Polkit agent asks for the password, through Polkit's own PAM stack.
 - **Take a key from a key server.** Keys come with the keyring packages.
 
 A conflict removes the package in the way, as `pacman -S` offers to: the
@@ -41,6 +42,7 @@ installed as it is (`--needed`). A removal is `pacman -Rs`.
 |---|---|
 | `Refresh()` | Downloads the repositories' databases into the copy; at most once a minute |
 | `Search(s query) → a(sssss)` | Name, version, installed version, repository, description; an exact name first |
+| `Lookup(as names) → a(sssss)` | These packages, as Search finds them: what Packages found by an app's name or keywords in the AppStream catalog |
 | `Installed() → a(sssss)` | The packages installed on their own |
 | `Details(s name) → ((sssss)sasasttxsb)` | Plus URL, licenses, dependencies, download, installed size, build date, packager, installed on its own |
 | `Plan(s kind, as names) → (a(sssst)tx)` | What `upgrade`, `install` or `remove` would do: each change (name, repository, old, new, download; `old` empty for an addition, `new` for a removal), the download, the installed size's change |
@@ -68,6 +70,13 @@ notification; the versions announced are in
 daily look, a running `deniald` whose program was replaced on disk makes
 "Restart Denial to finish the update", once for that Denial. Tapping a
 notification opens Packages when it is installed.
+
+## Types
+
+The method and signal types, the constants (`NAME`, `PATH`, `OURS`,
+`CHANGED`) and the client proxy `Packages1Proxy` are in
+[`libraries/denial-packages`](../../libraries/denial-packages), shared by
+the service, the notifier and Packages.
 
 ## Files
 

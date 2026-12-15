@@ -9,7 +9,6 @@
 mod bus;
 mod notifier;
 mod pacman;
-mod types;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

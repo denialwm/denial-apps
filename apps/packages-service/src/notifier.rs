@@ -18,11 +18,8 @@ use futures_lite::{FutureExt, StreamExt};
 use zbus::zvariant::Value;
 use zbus::{Connection, proxy};
 
-use crate::bus::{NAME, PATH};
-use crate::types::{Found, Plan};
+use denial_packages::{OURS, Packages1Proxy};
 
-/// Denial's repositories: their updates are announced.
-const OURS: [&str; 3] = ["denial", "denial-phone", "droidloom"];
 const FIRST_LOOK: Duration = Duration::from_secs(5 * 60);
 const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const APP: &str = "/usr/lib/denial-apps/packages";
@@ -36,19 +33,6 @@ pub static CHINESE: &[(&str, &str)] = &[
     ),
     ("{list} and {count} more", "{list} 及另外 {count} 个"),
 ];
-
-#[proxy(
-    interface = "org.denialwm.Packages1",
-    default_service = "org.denialwm.Packages1",
-    default_path = "/org/denialwm/Packages1"
-)]
-trait Packages1 {
-    fn refresh(&self) -> zbus::Result<()>;
-    fn plan(&self, kind: &str, names: &[&str]) -> zbus::Result<Plan>;
-    fn installed(&self) -> zbus::Result<Vec<Found>>;
-    #[zbus(signal)]
-    fn finished(&self, ok: bool, text: String, changed: Vec<String>) -> zbus::Result<()>;
-}
 
 #[proxy(
     interface = "org.freedesktop.Notifications",
@@ -80,7 +64,6 @@ enum Wake {
 }
 
 pub async fn run() -> zbus::Result<()> {
-    let _ = (NAME, PATH);
     let system = Connection::system().await?;
     let session = Connection::session().await?;
     let packages = Packages1Proxy::builder(&system)

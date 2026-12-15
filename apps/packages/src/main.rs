@@ -1,0 +1,109 @@
+//! Packages: Denial's package manager. It finds, installs, updates and
+//! removes the repositories' packages through the `denial-packages`
+//! service, and shows them as the AppStream catalog names them.
+
+mod catalog;
+mod icons;
+mod instance;
+mod packages;
+mod service;
+mod words;
+
+use futures_lite::future;
+use gpui::{
+    App, Bounds, Focusable, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, prelude::*, px, size,
+};
+use gpui_platform::application;
+use zbus::fdo::RequestNameFlags;
+
+use crate::instance::{InstanceProxy, Opener};
+use crate::packages::{Back, Packages};
+
+fn main() {
+    denial_look::words::register_chinese(words::CHINESE);
+    let (opener, opens) = async_channel::unbounded();
+    // The bus name is held for as long as this connection lives.
+    let bus = match future::block_on(claim(opener)) {
+        Ok(bus) => Some(bus),
+        Err(zbus::Error::NameTaken) => return forward(),
+        Err(error) => {
+            eprintln!("packages: session bus: {error}");
+            None
+        }
+    };
+    application()
+        .with_assets(denial_look_gpui::Assets)
+        .run(move |cx: &mut App| {
+            denial_look_gpui::zoom_app(denial_look::Surface::Window);
+            // Denial's Back gesture arrives as KEY_BACK, which GPUI names `back`.
+            cx.bind_keys([
+                KeyBinding::new("back", Back, None),
+                KeyBinding::new("escape", Back, None),
+            ]);
+
+            let bounds = Bounds::centered(None, size(px(540.), px(1100.)), cx);
+            let open_window = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Packages".into()),
+                        ..Default::default()
+                    }),
+                    app_id: Some(instance::NAME.into()),
+                    ..Default::default()
+                },
+                |window, cx| cx.new(|cx| Packages::new(window, cx)),
+            );
+            cx.spawn(async move |cx| {
+                let _bus = bus;
+                let window = open_window.await.unwrap();
+                window
+                    .update(cx, |view, window, cx| {
+                        window.focus(&view.focus_handle(cx), cx);
+                    })
+                    .unwrap();
+                while let Ok(token) = opens.recv().await {
+                    let shown = window.update(cx, |_, window, _| {
+                        if token.is_empty() {
+                            window.activate_window();
+                        } else {
+                            window.activate_window_with_token(token);
+                        }
+                    });
+                    if shown.is_err() {
+                        return;
+                    }
+                }
+            })
+            .detach();
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            cx.activate(true);
+        });
+}
+
+/// Serves `Opener` and takes Packages' bus name, or fails with NameTaken
+/// while another Packages runs.
+async fn claim(opener: async_channel::Sender<String>) -> zbus::Result<zbus::Connection> {
+    let bus = zbus::connection::Builder::session()?
+        .serve_at(instance::PATH, Opener(opener))?
+        .build()
+        .await?;
+    // Not queued behind the running Packages: refused at once.
+    bus.request_name_with_flags(instance::NAME, RequestNameFlags::DoNotQueue.into())
+        .await?;
+    Ok(bus)
+}
+
+/// Hands this start's activation token to the running Packages.
+fn forward() {
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
+    let opened = future::block_on(async {
+        let bus = zbus::Connection::session().await?;
+        InstanceProxy::new(&bus).await?.open(&token).await
+    });
+    if let Err(error) = opened {
+        eprintln!("packages: opening in the running Packages: {error}");
+    }
+}

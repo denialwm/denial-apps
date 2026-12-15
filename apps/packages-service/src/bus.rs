@@ -4,12 +4,11 @@
 //! Reading needs no permission: searching, details, the installed packages,
 //! refreshing the service's own copy of the databases and planning. Apply
 //! changes the system: Polkit's `org.denialwm.packages.change` decides, and
-//! Denial's agent asks for the fingerprint, the PIN or the password every
-//! time. Apply answers once Polkit allowed it and the change has begun, so
-//! a caller gives it as long as the dialog may stay open (five minutes),
-//! and stays connected until then: Polkit asks about the caller. Progress,
-//! Message and Finished tell the rest, and the change runs to its end
-//! whoever closes.
+//! Denial's agent asks for the password every time. Apply answers once
+//! Polkit allowed it and the change has begun, so a caller gives it as long
+//! as the dialog may stay open (five minutes), and stays connected until
+//! then: Polkit asks about the caller. Progress, Message and Finished tell
+//! the rest, and the change runs to its end whoever closes.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -25,10 +24,9 @@ use zbus::zvariant::{OwnedFd, Value};
 use zbus::{Connection, fdo, interface, proxy};
 
 use crate::pacman::{self, Reader, Report};
-use crate::types::{Details, Found, Kind, Plan};
+use denial_packages::{Details, Found, Kind, Plan};
 
-pub const NAME: &str = "org.denialwm.Packages1";
-pub const PATH: &str = "/org/denialwm/Packages1";
+pub use denial_packages::{NAME, PATH};
 const ACTION: &str = "org.denialwm.packages.change";
 
 type Job = Box<dyn FnOnce(&mut Reader) + Send>;
@@ -116,6 +114,12 @@ impl Service {
 
     async fn search(&self, query: String) -> fdo::Result<Vec<Found>> {
         self.read(move |reader| reader.search(&query)).await
+    }
+
+    /// These packages, as Search finds them: what Packages found by an
+    /// app's name or keywords.
+    async fn lookup(&self, names: Vec<String>) -> fdo::Result<Vec<Found>> {
+        self.read(move |reader| reader.lookup(&names)).await
     }
 
     /// The packages installed on their own, not for another one.

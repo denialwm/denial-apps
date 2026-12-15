@@ -22,7 +22,7 @@ use alpm::{
 };
 use pacmanconf::Config;
 
-use crate::types::{Change, Details, Found, Kind, Plan};
+use denial_packages::{CHANGED, Change, Details, Found, Kind, Plan};
 
 /// A refresh asked for sooner than this after the last one does nothing.
 const MIN_REFRESH: Duration = Duration::from_secs(60);
@@ -307,6 +307,25 @@ impl Reader {
         found.sort_by_cached_key(|found| (rank(&found.name, &query), found.name.clone()));
         found.truncate(MAX_FOUND);
         Ok(found)
+    }
+
+    /// These packages, as search finds them; a name no repository and
+    /// nothing installed has is left out.
+    pub fn lookup(&mut self, names: &[String]) -> Result<Vec<Found>, String> {
+        let handle = self.handle()?;
+        Ok(names
+            .iter()
+            .filter_map(|name| {
+                let sync = handle
+                    .syncdbs()
+                    .iter()
+                    .find_map(|db| db.pkg(name.as_str()).ok());
+                match sync {
+                    Some(sync) => Some(found_sync(handle, sync)),
+                    None => handle.localdb().pkg(name.as_str()).ok().map(|local| found_local(local)),
+                }
+            })
+            .collect())
     }
 
     /// The packages installed on their own, not for another one.
@@ -612,9 +631,6 @@ fn run(
     }
     Ok(plan.changes.into_iter().map(|change| change.name).collect())
 }
-
-/// What `apply` says when the repositories moved since the plan was made.
-pub const CHANGED: &str = "The repositories changed since this was planned";
 
 /// libalpm's callbacks, told on as `report`.
 fn follow(handle: &Alpm, report: Arc<dyn Report>, download: u64) {

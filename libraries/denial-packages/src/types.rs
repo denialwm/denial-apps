@@ -93,6 +93,15 @@ impl Kind {
             _ => None,
         }
     }
+
+    /// The name `Plan` and `Apply` take.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Upgrade => "upgrade",
+            Kind::Install => "install",
+            Kind::Remove => "remove",
+        }
+    }
 }
 
 #[cfg(test)]
