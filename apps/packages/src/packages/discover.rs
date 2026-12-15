@@ -22,7 +22,11 @@ use crate::store::CARD_FACES;
 /// A tile in Essentials.
 const ESSENTIAL_TILE: f32 = 48.0;
 /// A category card, its apps' tiles, and its first app large behind them.
-const CARD_HEIGHT: f32 = 132.0;
+const CARD_HEIGHT: f32 = 144.0;
+/// Inside a card, and between cards: colors side by side want more room
+/// than the gutter between smoke islands.
+const CARD_PAD: f32 = 18.0;
+const CARD_GAP: f32 = 12.0;
 const CARD_FACE: f32 = 34.0;
 const CARD_GHOST: f32 = 84.0;
 const PICK_TILE: f32 = 92.0;
@@ -317,10 +321,17 @@ impl Packages {
         let cards: Vec<Stateful<Div>> = (0..self.shelves.len())
             .map(|shelf| self.shelf_card(shelf, cx))
             .collect();
-        let mut grid = div().flex().flex_col().gap(px(INSET));
+        let mut grid = div()
+            .mt(px(CARD_GAP - INSET))
+            .flex()
+            .flex_col()
+            .gap(px(CARD_GAP));
         let mut cards = cards.into_iter();
         while let Some(first) = cards.next() {
-            let mut row = div().flex().gap(px(INSET)).child(first.flex_1().min_w_0());
+            let mut row = div()
+                .flex()
+                .gap(px(CARD_GAP))
+                .child(first.flex_1().min_w_0());
             if let Some(second) = cards.next() {
                 row = row.child(second.flex_1().min_w_0());
             }
@@ -334,7 +345,7 @@ impl Packages {
         let kind = &self.shelves[shelf];
         let deep = lerp_rgb(kind.color, 0x000000, 0.55);
         let ink = on(deep);
-        let mut faces = div().flex().items_center().gap(px(6.));
+        let mut faces = div().flex().items_center().gap(px(8.));
         for package in kind.apps.iter().take(CARD_FACES) {
             faces = faces.child(self.tile(package, CARD_FACE));
         }
@@ -353,7 +364,7 @@ impl Packages {
             .relative()
             .overflow_hidden()
             .h(px(CARD_HEIGHT))
-            .p(px(14.))
+            .p(px(CARD_PAD))
             .flex()
             .flex_col()
             .justify_between()
