@@ -247,6 +247,9 @@ impl Packages {
                 div()
                     .id(("shelf-row", shelf))
                     .overflow_x_scroll()
+                    // A vertical swipe over the row scrolls Discover, not
+                    // the row: GPUI turns it sideways otherwise.
+                    .restrict_scroll_to_axis()
                     .flex()
                     .gap(px(2.))
                     .px(px(8.))

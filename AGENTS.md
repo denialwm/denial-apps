@@ -19,6 +19,9 @@ that.
    `Vec` of rows is never allowed. A scrolling `div` is only for a screen
    whose content is bounded, such as a form or a page with a fixed set of
    islands.
+   A row that scrolls sideways inside a list, such as a shelf, takes
+   `.restrict_scroll_to_axis()`: without it GPUI turns a vertical swipe
+   over the row into sideways scrolling, and the list under it stalls.
 2. **Render builds, it never computes.** `render()` and the functions it
    calls never sort, filter, parse, read files, call D-Bus or format a whole
    list. Work out what a screen shows when its data changes, keep it in the
