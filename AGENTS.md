@@ -1,0 +1,54 @@
+# denial-apps: rules for agents
+
+Read `README.md` first: layout, workspaces, icons, licenses. Mobile screens
+follow Islands, `denial/docs/MOBILE_APP_MATERIALS.md`, with the pieces in
+`libraries/denial-look` and `libraries/denial-look-gpui`.
+
+## Performance
+
+Every app, every screen. A phone at 120 Hz has 8.3 ms per frame, and the
+CPU runs out first, not the GPU. Measured on the Edge 70 (2026-12-15):
+Packages scrolling about 110 rows in a plain scrolling `div` spent 6.4 ms
+of CPU per frame, 5.5 ms of it in GPUI laying out and painting rows nobody
+could see. Its GPU took 0.7 ms per frame, and the glass blur 0.18 ms of
+that.
+
+1. **Lists are virtual.** Anything that can grow past one screen goes
+   through GPUI's `list` (rows of any height) or `uniform_list` (one height),
+   by way of `denial_look_gpui::island_list`. `overflow_y_scroll` over a
+   `Vec` of rows is never allowed. A scrolling `div` is only for a screen
+   whose content is bounded, such as a form or a page with a fixed set of
+   islands.
+2. **Render builds, it never computes.** `render()` and the functions it
+   calls never sort, filter, parse, read files, call D-Bus or format a whole
+   list. Work out what a screen shows when its data changes, keep it in the
+   view, and let render only read it.
+3. **Notify only on a change.** Compare before assigning, and call
+   `cx.notify()` only when something shown changed. Request animation frames
+   only while something moves (`denial_look_gpui::motion::drive`).
+4. **State that changes often gets its own entity.** Progress, a clock or a
+   decoded image in the main view rebuilds the whole window on each change.
+   As its own entity it rebuilds only itself. A part that rarely changes, such
+   as a tab bar, can be its own entity drawn with `.cached(...)`.
+5. **Slow work runs off the main thread.** Decoding images, reading
+   catalogs and files, and D-Bus calls run in `cx.background_spawn` or as
+   async tasks, and their results come back with a notify. A frame never
+   waits for them.
+6. **Images are decoded once.** Decode an image at about twice the size it
+   is drawn, never full size for a thumbnail. Keep decoded results in memory,
+   or on disk under `~/.cache/<app>` when decoding is slow. GPUI does not
+   read every format; Packages turns AppStream's JPEG XL icons into PNGs.
+7. **Text stays stable.** Shaped text is cached by its string. Don't
+   reformat text every frame, such as a counting time, unless it is on
+   screen and changed.
+8. **Blur and shadows are not the problem.** Use them as Islands says. Look
+   for the cost in what is laid out before you remove a material.
+9. **Measure before and after.** `phonewave/tools/phone-scroll-bench HOST
+   PROCESS` swipes the screen and reports CPU and GPU time per frame. A
+   change that is meant to make an app faster comes with its numbers.
+
+## Building and trying on a phone
+
+Each app's README says how it is built for the phones. Phonewave's
+`image/recipes/denial-apps` packages the apps; Settings and the Polkit agent
+are built by Denial instead.
