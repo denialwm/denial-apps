@@ -93,7 +93,7 @@ impl Packages {
                 Fill::Accent,
                 !self.busy && self.proxy().is_some(),
                 cx,
-                move |this, _, cx| this.ask(Kind::Install, names.clone(), title.clone(), cx),
+                move |this, _, cx| this.ask(Kind::Install, names.clone(), title.clone(), None, cx),
             )
             .into_any_element()
         } else {

@@ -62,13 +62,17 @@ pub struct Sheet {
     /// Another change runs.
     busy: bool,
     changes: ListState,
-    /// Sliding up from under the window's edge, since it opened.
-    rising: Tween,
+    /// When it opened.
+    opened: Instant,
+    /// Sliding up from under the window's edge, once what it shows first
+    /// was laid out: before that it waits under the edge.
+    rising: Option<Tween>,
     /// Sliding back down, since it was closed; `Closed` follows.
     leaving: Option<Tween>,
     closed: bool,
-    /// The height its contents took when last laid out, 0 before that.
-    laid_out: Rc<Cell<f32>>,
+    /// The height its contents took when last laid out, 0 before that, and
+    /// whether they were laid out with the plan.
+    laid_out: Rc<Cell<(f32, bool)>>,
     /// The island's height going from one to the other, as what it shows
     /// arrives: a plan read after the sheet opened grows it.
     height: Option<(f32, f32, Tween)>,
@@ -78,17 +82,20 @@ pub struct Sheet {
 impl EventEmitter<Closed> for Sheet {}
 
 impl Sheet {
-    /// A sheet that works out what `kind` of `names` does.
+    /// A sheet that shows what `kind` of `names` does: `plan` when the
+    /// window already has it, or what the service works out.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         look: Rc<Look>,
         proxy: Packages1Proxy<'static>,
         kind: Kind,
         names: Vec<String>,
         title: String,
+        plan: Option<Plan>,
         busy: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let rising = look.tween(motion::SLIDE);
+        let changes = list_state(plan.as_ref().map_or(0, |plan| plan.changes.len()));
         let mut sheet = Sheet {
             look,
             proxy,
@@ -98,15 +105,19 @@ impl Sheet {
             state: State::Planning,
             lines: Vec::new(),
             busy,
-            changes: list_state(0),
-            rising,
+            changes,
+            opened: Instant::now(),
+            rising: None,
             leaving: None,
             closed: false,
-            laid_out: Rc::new(Cell::new(0.0)),
+            laid_out: Rc::new(Cell::new((0.0, false))),
             height: None,
             _task: Task::ready(()),
         };
-        sheet.plan(None, cx);
+        match plan {
+            Some(plan) => sheet.state = State::Ready(plan, None),
+            None => sheet.plan(None, cx),
+        }
         sheet
     }
 
@@ -254,9 +265,31 @@ impl Sheet {
 
     /// Slides the sheet away; `Closed` follows once it is gone.
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        // Still under the window's edge: nothing to slide down.
+        if self.rising.is_none() {
+            if !self.closed {
+                self.closed = true;
+                cx.emit(Closed);
+            }
+            return;
+        }
         if self.leaving.is_none() {
             self.leaving = Some(self.look.tween(motion::IN));
             cx.notify();
+        }
+    }
+
+    /// Starts the slide up once the plan was laid out, so the sheet rises
+    /// at the height it keeps; a plan that takes longer than `PLAN_WAIT`
+    /// arrives while it shows that it works it out.
+    fn rise(&mut self, now: Instant) {
+        if self.rising.is_some() || self.leaving.is_some() {
+            return;
+        }
+        let (laid_out, planned) = self.laid_out.get();
+        let waited = now.duration_since(self.opened) >= PLAN_WAIT;
+        if laid_out > 0.0 && (planned || waited) {
+            self.rising = Some(self.look.tween(motion::SLIDE));
         }
     }
 
@@ -264,9 +297,13 @@ impl Sheet {
     /// it follows what they take, growing or shrinking on the decelerate
     /// curve, so contents that arrive late never make it jump.
     fn height(&mut self, now: Instant) -> Option<f32> {
-        let laid_out = self.laid_out.get();
+        let (laid_out, _) = self.laid_out.get();
         if laid_out <= 0.0 {
             return None;
+        }
+        // Under the window's edge it takes its height at once.
+        if self.rising.is_none() {
+            self.height = None;
         }
         let shown = match &self.height {
             Some((from, to, tween)) => lerp(*from, *to, decelerate(tween.progress(now))),
@@ -296,14 +333,19 @@ impl Sheet {
                 (away * t, 1.0 - t)
             }
             None => {
-                let t = decelerate(self.rising.progress(now));
+                let t = self
+                    .rising
+                    .as_ref()
+                    .map_or(0.0, |rising| decelerate(rising.progress(now)));
                 (away * (1.0 - t), t)
             }
         }
     }
 
     fn moving(&self, now: Instant) -> bool {
-        self.rising.running(now)
+        self.rising
+            .as_ref()
+            .is_none_or(|rising| rising.running(now))
             || self.leaving.is_some_and(|leaving| leaving.running(now))
             || self
                 .height
@@ -520,6 +562,7 @@ impl Render for Sheet {
             );
         }
         let now = Instant::now();
+        self.rise(now);
         let shown = self.height(now);
         let (down, shade) = self.travel(shown.unwrap_or(0.0), height, now);
         if self.leaving.is_some_and(|leaving| !leaving.running(now)) && !self.closed {
@@ -528,10 +571,11 @@ impl Render for Sheet {
         }
         denial_look_gpui::motion::drive(window, self.moving(now));
         let laid_out = self.laid_out.clone();
+        let planned = !matches!(self.state, State::Planning);
         let island = modal_island(&look)
             .on_children_prepainted(move |bounds, _, _| {
                 if let Some(bounds) = bounds.first() {
-                    laid_out.set(f32::from(bounds.size.height));
+                    laid_out.set((f32::from(bounds.size.height), planned));
                 }
             })
             .when_some(shown, |island, shown| island.h(px(shown)).overflow_hidden())
@@ -552,6 +596,10 @@ impl Render for Sheet {
             .child(island)
     }
 }
+
+/// How long a sheet waits under the window's edge for its plan before it
+/// rises without it.
+const PLAN_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// pacman's lines the sheet shows, the last ones.
 const LINES_SHOWN: usize = 4;

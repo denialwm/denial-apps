@@ -749,13 +749,20 @@ impl Packages {
     }
 
     /// Opens the sheet with what `kind` of `names` would do.
-    fn ask(&mut self, kind: Kind, names: Vec<String>, title: String, cx: &mut Context<Self>) {
+    fn ask(
+        &mut self,
+        kind: Kind,
+        names: Vec<String>,
+        title: String,
+        plan: Option<Plan>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(proxy) = self.proxy() else {
             return;
         };
         let look = self.look.clone();
         let busy = self.busy;
-        let sheet = cx.new(|cx| Sheet::new(look, proxy, kind, names, title, busy, cx));
+        let sheet = cx.new(|cx| Sheet::new(look, proxy, kind, names, title, plan, busy, cx));
         self._subscriptions
             .push(cx.subscribe(&sheet, |this, _, _: &Closed, cx| {
                 this.sheet = None;
@@ -767,12 +774,15 @@ impl Packages {
 
     /// The sheet for every update.
     fn update_all(&mut self, cx: &mut Context<Self>) {
-        let count = match &self.updates {
-            Updates::Ready(plan) => plan.changes.len(),
-            _ => 0,
+        // The plan the window holds: the service checks it again before
+        // anything runs, and shows a new one when the repositories moved.
+        let plan = match &self.updates {
+            Updates::Ready(plan) => Some(plan.clone()),
+            _ => None,
         };
+        let count = plan.as_ref().map_or(0, |plan| plan.changes.len());
         let title = fill("Update {count} packages", &[("count", &count.to_string())]);
-        self.ask(Kind::Upgrade, Vec::new(), title, cx);
+        self.ask(Kind::Upgrade, Vec::new(), title, plan, cx);
     }
 
     /// Decodes the icons drawing wanted, a batch at a time, off the main

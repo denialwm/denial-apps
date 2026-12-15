@@ -86,7 +86,7 @@ impl Packages {
                             live,
                             cx,
                             move |this, _, cx| {
-                                this.ask(Kind::Install, names.clone(), title.clone(), cx)
+                                this.ask(Kind::Install, names.clone(), title.clone(), None, cx)
                             },
                         )
                         .flex_1(),
@@ -110,7 +110,7 @@ impl Packages {
                             live,
                             cx,
                             move |this, _, cx| {
-                                this.ask(Kind::Remove, names.clone(), title.clone(), cx)
+                                this.ask(Kind::Remove, names.clone(), title.clone(), None, cx)
                             },
                         )
                         .flex_1(),
