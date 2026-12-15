@@ -264,6 +264,9 @@ pub struct Packages {
     moving: Option<Move>,
     /// Discover's scroll, kept while another tab shows.
     discover_scroll: ScrollHandle,
+    /// The status bar's height over the window, where Packages lays itself
+    /// out under it.
+    status_top: f32,
 
     _service: Task<()>,
     _settings: Task<()>,
@@ -281,11 +284,25 @@ impl Focusable for Packages {
 }
 
 impl Packages {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let look = Look::load();
         let font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
         let search = cx.new(|cx| TextInput::new(tr("Search apps and packages"), &look, 1, cx));
-        let subscriptions = vec![cx.observe(&search, |this, _, cx| this.find(cx))];
+        let mut subscriptions = vec![cx.observe(&search, |this, _, cx| this.find(cx))];
+        // On a phone Packages reaches the top of the screen: what scrolls
+        // goes under the status bar, and the top group sits below it.
+        let status_top = if window.handle_system_insets() {
+            subscriptions.push(cx.observe_system_insets(window, |this, window, cx| {
+                let top = f32::from(window.system_insets().top);
+                if this.status_top != top {
+                    this.status_top = top;
+                    cx.notify();
+                }
+            }));
+            f32::from(window.system_insets().top)
+        } else {
+            0.0
+        };
         let mut packages = Self {
             look: Rc::new(look),
             font,
@@ -323,6 +340,7 @@ impl Packages {
             page_items: Vec::new(),
             shelf_rows: Vec::new(),
             discover_scroll: ScrollHandle::new(),
+            status_top,
             moving: None,
             screens: {
                 let packages = cx.entity();
@@ -1118,7 +1136,7 @@ impl Packages {
             div()
                 .id(id)
                 .absolute()
-                .top(px(INSET))
+                .top_0()
                 .bottom_0()
                 .left(px(x * width))
                 .w(px(width))
@@ -1178,6 +1196,13 @@ impl Packages {
 
     /// A screen's list, its items built by `item` as they come near the
     /// screen.
+    /// Over a screen's first island: the status bar, the top group and the
+    /// gutters around it. Screens reach the window's top, so what scrolls
+    /// passes under the top group and the status bar.
+    pub(super) fn screen_top(&self) -> f32 {
+        self.status_top + INSET + denial_look::mobile::content_top()
+    }
+
     fn screen_list(
         &self,
         state: &ListState,
@@ -1188,6 +1213,7 @@ impl Packages {
         island_list(
             state,
             &self.look,
+            self.screen_top(),
             bottom,
             cx,
             move |view, ix, window, cx| {

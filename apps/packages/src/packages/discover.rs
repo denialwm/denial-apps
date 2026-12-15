@@ -2,7 +2,6 @@
 //! the shelves as a grid of cards; with a search, what it found. A card
 //! opens its apps one a row.
 
-use denial_look::mobile::content_top;
 use denial_look::words::{fill, tr};
 use denial_look::{INSET, PRESSED_FILL, lerp_rgb, on, palette};
 use denial_look_gpui::{Icon, Item, Segment, color, control_fill, island, solid};
@@ -27,6 +26,8 @@ const CARD_HEIGHT: f32 = 144.0;
 /// or the grid reads wider than the screen.
 const CARD_PAD: f32 = 18.0;
 const CARD_GAP: f32 = 10.0;
+/// How far a card's color moves toward its own gray.
+const CARD_MUTE: f32 = 0.3;
 /// From everything Discover shows to the screen's edge: the colored cards
 /// and the pick want more than the 8 between smoke islands.
 const DISCOVER_EDGE: f32 = 12.0;
@@ -75,7 +76,7 @@ impl Packages {
             .restrict_scroll_to_axis()
             .track_scroll(&self.discover_scroll)
             .px(px(DISCOVER_EDGE))
-            .pt(px(content_top()))
+            .pt(px(self.screen_top()))
             .pb(px(bottom))
             .flex()
             .flex_col()
@@ -346,7 +347,8 @@ impl Packages {
     fn shelf_card(&self, shelf: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let look = self.look.clone();
         let kind = &self.shelves[shelf];
-        let deep = lerp_rgb(kind.color, 0x000000, 0.55);
+        let tone = muted(kind.color, CARD_MUTE);
+        let deep = lerp_rgb(tone, 0x000000, 0.55);
         let ink = on(deep);
         let mut faces = div().flex().items_center().gap(px(8.));
         for package in kind.apps.iter().take(CARD_FACES) {
@@ -374,7 +376,7 @@ impl Packages {
             .rounded(px(look.group_radius()))
             .bg(linear_gradient(
                 150.,
-                linear_color_stop(solid(kind.color), 0.),
+                linear_color_stop(solid(tone), 0.),
                 linear_color_stop(solid(deep), 1.),
             ))
             .shadow(denial_look_gpui::shadow(&look))
@@ -539,4 +541,13 @@ impl Packages {
             Item::row(segment, Some(ROW_PAD + LIST_TILE + ROW_GAP), item)
         })
     }
+}
+
+/// `rgb` moved `amount` of the way toward the gray of its own lightness.
+fn muted(rgb: u32, amount: f32) -> u32 {
+    let channel = |shift: u32| ((rgb >> shift) & 0xFF) as f32;
+    let (r, g, b) = (channel(16), channel(8), channel(0));
+    let gray = 0.299 * r + 0.587 * g + 0.114 * b;
+    let mix = |c: f32| (c + (gray - c) * amount).round().clamp(0., 255.) as u32;
+    (mix(r) << 16) | (mix(g) << 8) | mix(b)
 }

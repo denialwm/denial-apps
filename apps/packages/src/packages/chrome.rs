@@ -65,7 +65,7 @@ impl Packages {
         }
         div()
             .absolute()
-            .top(px(INSET))
+            .top(px(self.status_top + INSET))
             .left(px(INSET))
             .right(px(INSET))
             .h(px(GROUP_HEIGHT))

@@ -4,7 +4,6 @@
 //! screenful does. An item is an island on its own, or one row of an island
 //! that the list draws a row at a time, so a long island is virtual too.
 
-use denial_look::mobile::content_top;
 use denial_look::{INSET, Look, floating};
 use gpui::{
     AnyElement, Context, Div, Hsla, List, ListAlignment, ListState, Pixels, Window, div, list,
@@ -141,13 +140,14 @@ impl Smoke {
 
 /// The scrolling column of a screen: `item` builds item `ix` of the
 /// state's count when it comes near the screen, and never the others. The
-/// list fills a viewport from the top group's upper edge (`INSET` under the
-/// window's top) to the window's bottom edge: the first item starts under
-/// the top group, and `bottom` lp stay clear under the last
+/// list fills its viewport; `top` lp stay clear over the first item (from
+/// the top group's upper edge, `content_top`, or more where the viewport
+/// starts above it, under a status bar) and `bottom` lp under the last
 /// (`content_bottom`).
 pub fn island_list<V: 'static>(
     state: &ListState,
     look: &Look,
+    top: f32,
     bottom: f32,
     cx: &Context<V>,
     item: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) -> Item + 'static,
@@ -170,7 +170,7 @@ pub fn island_list<V: 'static>(
                 Item::None => return div().into_any_element(),
             };
             let top = if ix == 0 {
-                content_top()
+                top
             } else if gap {
                 INSET
             } else {
