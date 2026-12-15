@@ -24,7 +24,7 @@ const ROOTS: [&str; 2] = ["/usr/share/swcatalog", "/usr/share/app-info"];
 /// The icon size taken, in pixels, then the others in order.
 const ICON_SIZES: [&str; 3] = ["128x128", "64x64", "48x48"];
 /// Bumped when what the cache keeps changes.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 /// Markup inside a description's paragraphs.
 const INLINE: [&[u8]; 2] = [b"em", b"code"];
 
@@ -40,6 +40,9 @@ pub struct App {
     pub categories: Vec<String>,
     pub icon: Option<PathBuf>,
     pub homepage: String,
+    /// The app's own color for a dark backdrop, as `0xRRGGBB`: its
+    /// primary branding color for the dark scheme, else the one it has.
+    pub brand: Option<u32>,
 }
 
 #[derive(Default)]
@@ -110,12 +113,21 @@ impl Catalog {
         Catalog::from_apps(apps)
     }
 
-    fn from_apps(apps: Vec<App>) -> Catalog {
+    pub(crate) fn from_apps(apps: Vec<App>) -> Catalog {
         let mut by_package = HashMap::new();
         for (ix, app) in apps.iter().enumerate() {
             by_package.entry(app.package.clone()).or_insert(ix);
         }
         Catalog { apps, by_package }
+    }
+
+    /// Every app, once each by its package, in the catalog's order.
+    pub fn apps(&self) -> impl Iterator<Item = &App> {
+        self.apps
+            .iter()
+            .enumerate()
+            .filter(|(ix, app)| self.by_package.get(&app.package) == Some(ix))
+            .map(|(_, app)| app)
     }
 
     /// The app a package is, when it is one.
@@ -246,6 +258,9 @@ struct Reading {
     translated_paragraphs: Vec<String>,
     cached_icons: Vec<(String, String)>,
     origin: String,
+    /// Primary branding colors: for the dark scheme, and any other.
+    brand_dark: Option<u32>,
+    brand_other: Option<u32>,
 }
 
 /// Reads a collection: `desktop-application` and `console-application`
@@ -262,6 +277,8 @@ fn read<R: std::io::BufRead>(source: R, root: &Path, language: &str) -> Vec<App>
     let mut path: Vec<(Vec<u8>, Option<String>)> = Vec::new();
     let mut text = String::new();
     let mut icon_attrs: (String, String) = (String::new(), String::new());
+    // A branding color's type and scheme.
+    let mut color_attrs: (String, String) = (String::new(), String::new());
     loop {
         buf.clear();
         let event = match reader.read_event_into(&mut buf) {
@@ -286,6 +303,12 @@ fn read<R: std::io::BufRead>(source: R, root: &Path, language: &str) -> Vec<App>
                         });
                         path.clear();
                         continue;
+                    }
+                    b"color" => {
+                        color_attrs = (
+                            attribute(&start, b"type").unwrap_or_default(),
+                            attribute(&start, b"scheme_preference").unwrap_or_default(),
+                        );
                     }
                     b"icon" => {
                         let kind = attribute(&start, b"type").unwrap_or_default();
@@ -391,6 +414,14 @@ fn read<R: std::io::BufRead>(source: R, root: &Path, language: &str) -> Vec<App>
                     (b"url", None) if reading.app.homepage.is_empty() => {
                         reading.app.homepage = value
                     }
+                    (b"color", Some(b"branding")) if color_attrs.0 == "primary" => {
+                        let rgb = hex_color(&value);
+                        if color_attrs.1 == "dark" {
+                            reading.brand_dark = rgb;
+                        } else if reading.brand_other.is_none() {
+                            reading.brand_other = rgb;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -423,6 +454,7 @@ fn finish(reading: Reading, root: &Path, language: &str) -> Option<App> {
     if app.name.is_empty() {
         app.name = app.package.clone();
     }
+    app.brand = reading.brand_dark.or(reading.brand_other);
     app.icon = ICON_SIZES.iter().find_map(|size| {
         let (_, file) = reading.cached_icons.iter().find(|(s, _)| s == size)?;
         let path = root
@@ -433,6 +465,15 @@ fn finish(reading: Reading, root: &Path, language: &str) -> Option<App> {
         path.exists().then_some(path)
     });
     Some(app)
+}
+
+/// `#rrggbb` as `0xRRGGBB`.
+fn hex_color(text: &str) -> Option<u32> {
+    let hex = text.trim().strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
 }
 
 fn attribute(start: &quick_xml::events::BytesStart, name: &[u8]) -> Option<String> {
@@ -470,6 +511,10 @@ mod tests {
     <icon type="stock">firefox</icon>
     <icon type="cached" width="64" height="64">firefox_firefox.png</icon>
     <url type="homepage">https://www.mozilla.org</url>
+    <branding>
+      <color type="primary" scheme_preference="light">#ff9500</color>
+      <color type="primary" scheme_preference="dark">#20123a</color>
+    </branding>
   </component>
   <component type="font">
     <id>org.example.font</id>
@@ -497,6 +542,7 @@ mod tests {
         assert_eq!(app.keywords, vec!["internet"]);
         assert_eq!(app.categories, vec!["Network"]);
         assert_eq!(app.homepage, "https://www.mozilla.org");
+        assert_eq!(app.brand, Some(0x20123A));
         // The icon file is not on this machine.
         assert_eq!(app.icon, None);
     }

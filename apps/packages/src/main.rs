@@ -7,6 +7,7 @@ mod icons;
 mod instance;
 mod packages;
 mod service;
+mod store;
 mod words;
 
 use futures_lite::future;

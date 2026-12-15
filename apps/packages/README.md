@@ -9,22 +9,35 @@ user and never touches pacman.
 It is drawn to Denial's mobile materials, Islands
 (denial/docs/MOBILE_APP_MATERIALS.md).
 
-- **Home**: the search field in the top glass group; the updates island,
-  with how many packages would change, the download, the first five changes
-  and Update all; the installed apps, and the other installed packages
-  behind one tap.
+Three tabs, a store's:
+
+- **Discover**: the search field in the top glass group; the pick of the
+  week on the app's own color; the updates waiting, in one line with
+  Update all; and shelves of apps by what they are for (Create, Watch and
+  listen, Play, Talk, Work, Code, Tools), each with See all.
+- **Updates**: how many, the download and the change on disk, Update all;
+  Denial's own packages, the apps, and the system packages behind one
+  row.
+- **Installed**: the installed apps, then every other package installed on
+  its own.
+
+Over the tabs:
+
 - **Search**: apps first, as the AppStream catalog names them (their name,
   keywords and summary), then every package whose name or description
   holds the words.
-- **A package**: its icon, name and summary, Install, Update or Remove,
-  the catalog's description, and its facts: version, package, sizes,
-  license, website, what it needs, packager.
+- **A package**: its icon, name and summary over Install, Update or
+  Remove; its download or size on disk, license and repository; what the
+  catalog says about it; its version, what it needs, website and packager.
 - **The change**: a sheet at the bottom shows every package the change
   adds, updates or removes, the download and the size on disk, before
   anything runs. Apply asks for the password through Polkit, then shows
   the stage, the package and how far it is. The change runs in the service:
   closing Packages does not stop it. When the repositories moved since the
   plan, the service changes nothing and Packages shows the new plan.
+
+The pick of the week and the shelves' first apps are chosen in
+`src/store.rs`; a pick the repositories lack passes to the next.
 
 An install is always the whole upgrade with the package (`pacman -Syu
 NAME`), and an update is always every update: Arch does not support partial
@@ -38,13 +51,23 @@ without it every package still shows, by its package name, on a tile with
 its initial. What Packages keeps of the catalog is cached in
 `~/.cache/denial-packages/catalog.json` and read again when a catalog file
 changes. Chinese names and descriptions are taken when the catalog has
-them.
+them, and an app's branding color colors its pick of the week.
+
+## Performance
+
+Every screen is a virtual list (`denial_look_gpui::island_list`), and what
+it shows is worked out when the data changes, never while drawing; the
+sheet is its own entity, so a change's progress redraws only the sheet.
+Scrolling on the Edge 70, `phonewave/tools/phone-scroll-bench roadstr
+packages` (2026-12-15): the installed packages and a shelf's 125 apps at
+116 frames a second, 3.9 to 4.2 ms of CPU and 0.9 ms of GPU a frame.
 
 ## Running it
 
 `packages` opens one window; a second start raises it
 (`org.denialwm.Packages` on the session bus). Back and Escape close the
-sheet, then the package, then the search, then the window.
+sheet, then the page, then the search, then go back to Discover, then
+close the window.
 
 `DENIAL_PACKAGES_BUS=session` talks to `denial-packages --session` instead of
 the system service, for developing: it searches and plans as the user and
