@@ -1,16 +1,19 @@
 //! Denial's mobile materials as GPUI elements: islands, glass groups and
 //! chips with the fills, edges and shadows of docs/MOBILE_APP_MATERIALS.md,
-//! the text field and the icons the apps share. The values come from
-//! `denial-look`; this crate only builds elements from them.
+//! and the text field, icons and virtual island list the apps share. The
+//! values come from `denial-look`; this crate only builds elements from
+//! them.
 
 mod icons;
 pub mod input;
+mod list;
 pub mod motion;
 
 use denial_look::{CONTROL_FILL, INSET, Look, floating, mobile, nested_radius};
 use gpui::{BoxShadow, Div, Hsla, Pixels, Styled, div, point, prelude::*, px, relative, rgba};
 
 pub use icons::{Assets, Icon, icon};
+pub use list::{Item, OVERDRAW, Segment, grid_row, grid_rows, island_list, keep_count, list_state};
 
 /// Lays the app's windows out at Denial's app size
 /// ([`denial_look::app_zoom`]) for what they are. Call it before the app
