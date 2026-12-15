@@ -1,6 +1,6 @@
-//! Discover: the pick of the week, the updates waiting, and shelves of
-//! apps; with a search, what it found. A shelf's See all opens its apps
-//! one a row.
+//! Discover: the pick of the week, the updates waiting, Essentials, and
+//! the shelves as a grid of cards; with a search, what it found. A card
+//! opens its apps one a row.
 
 use denial_look::mobile::content_top;
 use denial_look::words::{fill, tr};
@@ -8,7 +8,8 @@ use denial_look::{INSET, PRESSED_FILL, lerp_rgb, on, palette};
 use denial_look_gpui::{Icon, Item, Segment, color, control_fill, island, solid};
 use denial_packages::{Found, Kind};
 use gpui::{
-    AnyElement, Context, Div, FontWeight, div, linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, Context, Div, FontWeight, Stateful, div, linear_color_stop, linear_gradient,
+    prelude::*, px,
 };
 
 use super::parts::{
@@ -16,11 +17,14 @@ use super::parts::{
     trailing, two_lines,
 };
 use super::{DiscoverItem, Packages, Page, Tab, Updates};
-use crate::store::SHELF_TILES;
+use crate::store::CARD_FACES;
 
-/// A tile on a shelf.
-const SHELF_TILE: f32 = 58.0;
-const SHELF_CELL: f32 = 72.0;
+/// A tile in Essentials.
+const ESSENTIAL_TILE: f32 = 48.0;
+/// A category card, its apps' tiles, and its first app large behind them.
+const CARD_HEIGHT: f32 = 132.0;
+const CARD_FACE: f32 = 34.0;
+const CARD_GHOST: f32 = 84.0;
 const PICK_TILE: f32 = 92.0;
 /// A tile in See all's rows.
 const LIST_TILE: f32 = 52.0;
@@ -48,7 +52,8 @@ impl Packages {
                 }
                 DiscoverItem::Pick => self.pick_island(cx).map(IntoElement::into_any_element),
                 DiscoverItem::Updates => Some(self.updates_strip(cx).into_any_element()),
-                DiscoverItem::Shelf(shelf) => Some(self.shelf_island(shelf, cx).into_any_element()),
+                DiscoverItem::Essentials => Some(self.essentials_island(cx).into_any_element()),
+                DiscoverItem::Shelves => Some(self.shelf_grid(cx).into_any_element()),
             })
             .collect();
         div()
@@ -222,112 +227,166 @@ impl Packages {
             ))
     }
 
-    /// A shelf: its title and See all, and its first apps side by side.
-    fn shelf_island(&self, shelf: usize, cx: &mut Context<Self>) -> Div {
+    /// Essentials: a few apps most people want, the ones this system lacks
+    /// first, one a row with Install.
+    fn essentials_island(&self, cx: &mut Context<Self>) -> Div {
         let look = self.look.clone();
-        let Some(kind) = self.shelves.get(shelf) else {
-            return div();
-        };
-        let tiles = kind
-            .apps
+        let installed: Vec<bool> = self
+            .essentials
             .iter()
-            .take(SHELF_TILES)
+            .map(|package| self.installed.iter().any(|found| &found.name == package))
+            .collect();
+        let rows = self
+            .essentials
+            .iter()
+            .zip(installed)
             .enumerate()
-            .map(|(ix, package)| self.app_cell(("shelf-app", shelf * 1000 + ix), package, cx))
-            .collect::<Vec<_>>();
+            .map(|(ix, (package, has))| {
+                let app = self.catalog.app(package);
+                let name = app.map_or_else(|| package.clone(), |app| app.name.clone());
+                let summary = app.map(|app| app.summary.clone()).unwrap_or_default();
+                let opened = package.clone();
+                let pressed = color(look.palette.foreground, PRESSED_FILL);
+                let action: AnyElement = if has {
+                    trailing(&look, tr("Installed")).into_any_element()
+                } else {
+                    let title = fill("Install {name}", &[("name", &name)]);
+                    let names = vec![package.clone()];
+                    button(
+                        &look,
+                        ("essential-install", ix),
+                        Face::Label(tr("Install")),
+                        Fill::Control,
+                        !self.busy && self.proxy().is_some(),
+                        cx,
+                        move |this, _, cx| {
+                            this.ask(Kind::Install, names.clone(), title.clone(), None, cx)
+                        },
+                    )
+                    .into_any_element()
+                };
+                div()
+                    .id(("essential", ix))
+                    .flex()
+                    .items_center()
+                    .gap(px(ROW_GAP))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(16.))
+                    .cursor_pointer()
+                    .active(move |s| s.bg(pressed))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open(opened.clone(), None, cx)),
+                    )
+                    .child(self.tile(package, ESSENTIAL_TILE))
+                    .child(two_lines(&look, name, summary))
+                    .child(action)
+            });
         island(&look)
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .pt(px(12.))
-            .pb(px(12.))
+            .pt(px(14.))
+            .pb(px(6.))
+            .px(px(6.))
             .child(
                 div()
+                    .px(px(10.))
+                    .pb(px(4.))
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .pl(px(16.))
-                    .pr(px(INSET))
+                    .flex_col()
                     .child(
                         div()
-                            .text_size(px(17.))
+                            .text_size(px(20.))
                             .font_weight(FontWeight::BOLD)
-                            .child(tr(kind.title)),
+                            .child(tr("Essentials")),
                     )
-                    .children((kind.apps.len() > SHELF_TILES).then(|| {
+                    .child(
                         div()
-                            .id(("see-all", shelf))
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded_full()
-                            .cursor_pointer()
                             .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(solid(look.accent_text))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.show(Page::Shelf(shelf), cx)
-                                }),
-                            )
-                            .child(tr("See all"))
-                    })),
-            )
-            .child(
-                div()
-                    // Sideways, the last frame is shown with the row moved,
-                    // inside Discover's own replay.
-                    .replay_scroll(|_, _, _| false)
-                    .id(("shelf-row", shelf))
-                    .overflow_x_scroll()
-                    // A vertical swipe over the row scrolls Discover, not
-                    // the row: GPUI turns it sideways otherwise.
-                    .restrict_scroll_to_axis()
-                    .flex()
-                    .gap(px(2.))
-                    .px(px(8.))
-                    .children(
-                        tiles
-                            .into_iter()
-                            .map(|tile| tile.w(px(SHELF_CELL)).flex_none()),
+                            .text_color(secondary(&look))
+                            .child(tr("What most people install first")),
                     ),
             )
+            .children(rows)
     }
 
-    /// An app as a tile with its name under it; a tap opens its page.
-    fn app_cell(
-        &self,
-        id: impl Into<gpui::ElementId>,
-        package: &str,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    /// The shelves as cards, two a row and the last alone across when they
+    /// are odd: each on its color, with its first apps and how many it has.
+    /// A tap lists them all.
+    fn shelf_grid(&self, cx: &mut Context<Self>) -> Div {
+        let cards: Vec<Stateful<Div>> = (0..self.shelves.len())
+            .map(|shelf| self.shelf_card(shelf, cx))
+            .collect();
+        let mut grid = div().flex().flex_col().gap(px(INSET));
+        let mut cards = cards.into_iter();
+        while let Some(first) = cards.next() {
+            let mut row = div().flex().gap(px(INSET)).child(first.flex_1().min_w_0());
+            if let Some(second) = cards.next() {
+                row = row.child(second.flex_1().min_w_0());
+            }
+            grid = grid.child(row);
+        }
+        grid
+    }
+
+    fn shelf_card(&self, shelf: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let look = self.look.clone();
-        let name = self
-            .catalog
-            .app(package)
-            .map(|app| app.name.clone())
-            .unwrap_or_else(|| package.to_owned());
-        let opened = package.to_owned();
-        let pressed = color(look.palette.foreground, PRESSED_FILL);
+        let kind = &self.shelves[shelf];
+        let deep = lerp_rgb(kind.color, 0x000000, 0.55);
+        let ink = on(deep);
+        let mut faces = div().flex().items_center().gap(px(6.));
+        for package in kind.apps.iter().take(CARD_FACES) {
+            faces = faces.child(self.tile(package, CARD_FACE));
+        }
+        // The first app large, half off the card's side.
+        let ghost = kind.apps.first().map(|package| {
+            div()
+                .absolute()
+                .top(px((CARD_HEIGHT - CARD_GHOST) / 2.))
+                .right(px(-CARD_GHOST * 0.3))
+                .opacity(0.28)
+                .child(self.tile(package, CARD_GHOST))
+        });
+        let count = kind.apps.len().to_string();
         div()
-            .id(id)
+            .id(("shelf-card", shelf))
+            .relative()
+            .overflow_hidden()
+            .h(px(CARD_HEIGHT))
+            .p(px(14.))
             .flex()
             .flex_col()
-            .items_center()
-            .gap(px(6.))
-            .py(px(4.))
-            .rounded(px(14.))
+            .justify_between()
+            .rounded(px(look.group_radius()))
+            .bg(linear_gradient(
+                150.,
+                linear_color_stop(solid(kind.color), 0.),
+                linear_color_stop(solid(deep), 1.),
+            ))
+            .shadow(denial_look_gpui::shadow(&look))
+            .text_color(solid(ink))
             .cursor_pointer()
-            .active(move |s| s.bg(pressed))
-            .on_click(cx.listener(move |this, _, _, cx| this.open(opened.clone(), None, cx)))
-            .child(self.tile(package, SHELF_TILE))
+            .active(|card| card.opacity(0.85))
+            .on_click(cx.listener(move |this, _, _, cx| this.show(Page::Shelf(shelf), cx)))
+            .children(ghost)
+            .child(faces)
             .child(
                 div()
-                    .w_full()
-                    .px(px(2.))
-                    .truncate()
-                    .text_center()
-                    .text_size(px(12.))
-                    .child(name),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(19.))
+                            .font_weight(FontWeight::BOLD)
+                            .line_height(gpui::relative(1.1))
+                            .child(tr(kind.title)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .opacity(0.8)
+                            .child(fill("{count} apps", &[("count", &count)])),
+                    ),
             )
     }
 

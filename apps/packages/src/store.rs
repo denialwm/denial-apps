@@ -6,13 +6,15 @@ use denial_packages::{Change, Found, OURS, Plan};
 
 use crate::catalog::{App, Catalog};
 
-/// Tiles a shelf shows on Discover; See all shows the rest.
-pub const SHELF_TILES: usize = 12;
+/// Apps on a category's card in Discover.
+pub const CARD_FACES: usize = 3;
 
-/// A shelf of Discover: its title, the catalog categories it takes, and
-/// the apps it leads with, by package, before the rest by name.
+/// A shelf of Discover: its title, its card's color, the catalog
+/// categories it takes, and the apps it leads with, by package, before the
+/// rest by name.
 pub struct ShelfKind {
     pub title: &'static str,
+    color: u32,
     categories: &'static [&'static str],
     leads: &'static [&'static str],
 }
@@ -29,11 +31,13 @@ impl ShelfKind {
 pub const SHELVES: [ShelfKind; 7] = [
     ShelfKind {
         title: "Create",
+        color: 0xD4537E,
         categories: &["Graphics", "2DGraphics", "3DGraphics", "Photography"],
         leads: &["krita", "gimp", "inkscape", "blender", "darktable", "pinta"],
     },
     ShelfKind {
         title: "Watch and listen",
+        color: 0xD85A30,
         categories: &["AudioVideo", "Audio", "Video", "Player"],
         leads: &[
             "vlc",
@@ -48,11 +52,13 @@ pub const SHELVES: [ShelfKind; 7] = [
     },
     ShelfKind {
         title: "Play",
+        color: 0x639922,
         categories: &["Game"],
         leads: &["supertuxkart", "luanti", "0ad", "xonotic", "endless-sky"],
     },
     ShelfKind {
         title: "Talk",
+        color: 0x378ADD,
         categories: &[
             "InstantMessaging",
             "Chat",
@@ -71,16 +77,19 @@ pub const SHELVES: [ShelfKind; 7] = [
     },
     ShelfKind {
         title: "Work",
+        color: 0x7F77DD,
         categories: &["Office"],
         leads: &["libreoffice-fresh", "foliate", "papers", "apostrophe"],
     },
     ShelfKind {
         title: "Code",
+        color: 0x1D9E75,
         categories: &["Development"],
         leads: &["code", "godot", "kate", "gnome-builder", "zed"],
     },
     ShelfKind {
         title: "Tools",
+        color: 0xBA7517,
         categories: &["Utility", "System", "Network"],
         leads: &[
             "keepassxc",
@@ -113,9 +122,45 @@ pub const PICKS: [&str; 16] = [
     "thunderbird",
 ];
 
+/// Apps most people want, in the order Discover's Essentials offers them:
+/// the first few this system lacks.
+pub const ESSENTIALS: [&str; 11] = [
+    "firefox",
+    "signal-desktop",
+    "vlc",
+    "keepassxc",
+    "thunderbird",
+    "krita",
+    "telegram-desktop",
+    "foliate",
+    "amberol",
+    "shortwave",
+    "supertuxkart",
+];
+
+/// Apps Essentials shows.
+pub const ESSENTIALS_SHOWN: usize = 4;
+
+/// Essentials: the apps of `ESSENTIALS` the catalog has with an icon, those
+/// not `installed` first.
+pub fn essentials(catalog: &Catalog, installed: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let mut apps: Vec<&str> = ESSENTIALS
+        .iter()
+        .copied()
+        .filter(|package| catalog.app(package).is_some_and(|app| app.icon.is_some()))
+        .collect();
+    apps.sort_by_key(|package| installed(package));
+    apps.into_iter()
+        .take(ESSENTIALS_SHOWN)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// A shelf as Discover shows it.
 pub struct Shelf {
     pub title: &'static str,
+    /// Its card's color, as `0xRRGGBB`.
+    pub color: u32,
     /// Its apps by package: the leads, then those with an icon by name,
     /// then the rest by name.
     pub apps: Vec<String>,
@@ -147,6 +192,7 @@ pub fn shelves(catalog: &Catalog) -> Vec<Shelf> {
             });
             Shelf {
                 title: kind.title,
+                color: kind.color,
                 apps: apps.into_iter().map(|app| app.package.clone()).collect(),
             }
         })
@@ -337,6 +383,21 @@ mod tests {
         assert_eq!(titles, ["Create", "Play", "Work"]);
         // GIMP is on Create only, the first shelf it fits.
         assert_eq!(shelves[2].apps, ["foliate", "zim", "abiword"]);
+    }
+
+    #[test]
+    fn essentials_offer_what_is_missing_first() {
+        let catalog = Catalog::from_apps(vec![
+            app("firefox", "Firefox", &["Network"], true),
+            app("vlc", "VLC", &["Video"], true),
+            app("krita", "Krita", &["Graphics"], false),
+            app("foliate", "Foliate", &["Office"], true),
+        ]);
+        let installed = |package: &str| package == "firefox";
+        assert_eq!(
+            essentials(&catalog, &installed),
+            ["vlc", "foliate", "firefox"]
+        );
     }
 
     #[test]

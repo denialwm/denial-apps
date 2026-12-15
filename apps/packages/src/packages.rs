@@ -146,7 +146,9 @@ enum DiscoverItem {
     Unavailable,
     Pick,
     Updates,
-    Shelf(usize),
+    Essentials,
+    /// The shelves as a grid of cards.
+    Shelves,
 }
 
 /// What the Updates tab lists.
@@ -238,6 +240,8 @@ pub struct Packages {
 
     // What the screens show, worked out when the data changes.
     shelves: Vec<Shelf>,
+    /// Discover's Essentials, by package.
+    essentials: Vec<String>,
     pick: Option<Pick>,
     discover: Vec<DiscoverItem>,
     groups: UpdateGroups,
@@ -305,6 +309,7 @@ impl Packages {
             wanted: RefCell::new(Vec::new()),
             decoding: false,
             shelves: Vec::new(),
+            essentials: Vec::new(),
             pick: None,
             discover: Vec::new(),
             groups: UpdateGroups::default(),
@@ -833,7 +838,19 @@ impl Packages {
             if matches!(&self.updates, Updates::Ready(plan) if !plan.changes.is_empty()) {
                 items.push(DiscoverItem::Updates);
             }
-            items.extend((0..self.shelves.len()).map(DiscoverItem::Shelf));
+            let installed: HashSet<&str> = self
+                .installed
+                .iter()
+                .map(|found| found.name.as_str())
+                .collect();
+            self.essentials =
+                store::essentials(&self.catalog, &|package| installed.contains(package));
+            if !self.essentials.is_empty() {
+                items.push(DiscoverItem::Essentials);
+            }
+            if !self.shelves.is_empty() {
+                items.push(DiscoverItem::Shelves);
+            }
         }
         self.discover = items;
     }
