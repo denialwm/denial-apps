@@ -23,11 +23,13 @@ use crate::store::CARD_FACES;
 const ESSENTIAL_TILE: f32 = 48.0;
 /// A category card, its apps' tiles, and its first app large behind them.
 const CARD_HEIGHT: f32 = 144.0;
-/// Inside a card, between cards, and from the cards to the screen's edge:
-/// the gap stays under the edge, or the grid reads wider than the screen.
+/// Inside a card, and between cards: the gap stays under Discover's edge,
+/// or the grid reads wider than the screen.
 const CARD_PAD: f32 = 18.0;
 const CARD_GAP: f32 = 10.0;
-const CARD_EDGE: f32 = 14.0;
+/// From everything Discover shows to the screen's edge: the colored cards
+/// and the pick want more than the 8 between smoke islands.
+const DISCOVER_EDGE: f32 = 12.0;
 const CARD_FACE: f32 = 34.0;
 const CARD_GHOST: f32 = 84.0;
 const PICK_TILE: f32 = 92.0;
@@ -72,7 +74,7 @@ impl Packages {
             // shelf and not Discover, as a vertical one moves only Discover.
             .restrict_scroll_to_axis()
             .track_scroll(&self.discover_scroll)
-            .px(px(INSET))
+            .px(px(DISCOVER_EDGE))
             .pt(px(content_top()))
             .pb(px(bottom))
             .flex()
@@ -324,7 +326,6 @@ impl Packages {
             .collect();
         let mut grid = div()
             .mt(px(CARD_GAP - INSET))
-            .mx(px(CARD_EDGE - INSET))
             .flex()
             .flex_col()
             .gap(px(CARD_GAP));
