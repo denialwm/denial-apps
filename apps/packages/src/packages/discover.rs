@@ -54,6 +54,10 @@ impl Packages {
             .id("discover")
             .size_full()
             .overflow_y_scroll()
+            // Every scroller under the finger takes a swipe: locked to the
+            // axis a swipe starts on, a sideways swipe on a shelf moves the
+            // shelf and not Discover, as a vertical one moves only Discover.
+            .restrict_scroll_to_axis()
             .track_scroll(&self.discover_scroll)
             .px(px(INSET))
             .pt(px(content_top()))

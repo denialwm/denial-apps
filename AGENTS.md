@@ -26,9 +26,12 @@ that.
    Packages' Discover, seven shelves of twelve tiles, missed a quarter of
    its frames during a slow drag as a `list` and none as a replaying
    `div`.
-   A row that scrolls sideways inside a list, such as a shelf, takes
-   `.restrict_scroll_to_axis()`: without it GPUI turns a vertical swipe
-   over the row into sideways scrolling, and the list under it stalls.
+   A row that scrolls sideways inside a vertical scroll, such as a shelf,
+   takes `.restrict_scroll_to_axis()`, and so does the scroll around it.
+   GPUI gives a swipe to every scroller under the finger: without it on the
+   row, a vertical swipe over the row scrolls the row sideways and the
+   screen stalls; without it on the screen, a sideways swipe on the row
+   moves the screen up and down too.
 2. **Render builds, it never computes.** `render()` and the functions it
    calls never sort, filter, parse, read files, call D-Bus or format a whole
    list. Work out what a screen shows when its data changes, keep it in the
