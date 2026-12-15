@@ -6,9 +6,9 @@ use denial_look::words::fill;
 use std::time::Instant;
 
 use denial_look::mobile::TOUCH;
-use denial_look::{Tween, decelerate, floating, motion};
+use denial_look::{Tween, decelerate, motion};
 use denial_look_gpui::input::TextInput;
-use denial_look_gpui::{Icon, color, control_radius, island, say, solid};
+use denial_look_gpui::{Icon, color, control_radius, modal_island, say, solid};
 use gpui::{
     Context, Div, Entity, Focusable, FontWeight, ObjectFit, SharedString, Stateful, Window, div,
     img, prelude::*, px,
@@ -45,19 +45,13 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let appear = decelerate(shown.segment(0, motion::DIM).progress(now));
-        // Over the blur, as glass groups are: the page shows through
-        // smoke islands, and would read through a dialog.
-        let island = island(&self.look)
-            .backdrop_blur(px(floating::BACKDROP_BLUR))
+        let island = modal_island(&self.look)
             .id("dialog")
             .relative()
             .top(px(motion::BOTTOM_TRAVEL * (1.0 - appear)))
             .opacity(appear)
             .flex()
             .flex_col()
-            // The page under it neither scrolls nor answers through it: a
-            // drag on its list moves only the list.
-            .occlude()
             .on_click(|_, _, cx| cx.stop_propagation());
         match dialog {
             Dialog::Pick {

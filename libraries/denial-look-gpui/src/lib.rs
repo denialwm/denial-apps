@@ -103,6 +103,27 @@ pub fn island(look: &Look) -> Div {
     island_run(look).shadow(shadow(look))
 }
 
+/// A dialog or a sheet: an island on its own over the backdrop blur, as
+/// glass groups are, since the screen reads through smoke islands. It takes
+/// every touch over it, so a drag on its list never scrolls the screen
+/// under it. Put it on a [`modal_layer`].
+pub fn modal_island(look: &Look) -> Div {
+    island(look)
+        .backdrop_blur(px(floating::BACKDROP_BLUR))
+        .occlude()
+}
+
+/// What a dialog or a sheet rides on: the whole window, dimmed by `dim`
+/// (`motion::DIM_ALPHA` when shown), taking every touch, so nothing under
+/// it scrolls or answers while it is up.
+pub fn modal_layer(dim: f32) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(color(0x000000, dim))
+}
+
 /// A run's island over the backdrop blur, for what stays in place while
 /// content scrolls under it: a text field, its Send, a bar.
 pub fn glass_island(look: &Look) -> Div {

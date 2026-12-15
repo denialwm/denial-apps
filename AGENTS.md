@@ -63,6 +63,16 @@ that.
    PROCESS` swipes the screen and reports CPU and GPU time per frame. A
    change that is meant to make an app faster comes with its numbers.
 
+## Dialogs and sheets
+
+Anything that comes up over a screen, a dialog, a sheet or a picker, is a
+`denial_look_gpui::modal_island` on a `modal_layer`, never a plain `island`
+over the screen. A plain island is smoke glass: the screen reads through
+it, and GPUI gives a drag to every scroller under the finger, so scrolling
+its list also scrolls the screen under it. `modal_island` is over the blur
+and takes every touch over it; `modal_layer` dims the window and takes the
+touches around it.
+
 ## Building and trying on a phone
 
 Each app's README says how it is built for the phones. Phonewave's

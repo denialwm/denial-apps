@@ -9,7 +9,9 @@ use std::rc::Rc;
 use denial_look::mobile::GESTURE_INSET;
 use denial_look::words::{fill, tr};
 use denial_look::{INSET, Look, motion};
-use denial_look_gpui::{Icon, color, control_fill, icon, island, keep_count, list_state, solid};
+use denial_look_gpui::{
+    Icon, control_fill, icon, keep_count, list_state, modal_island, modal_layer, solid,
+};
 use denial_packages::{CHANGED, Kind, Packages1Proxy, Plan};
 use gpui::{
     Context, Div, EventEmitter, FontWeight, ListState, Stateful, Task, Window, div, list,
@@ -242,7 +244,7 @@ impl Render for Sheet {
         let look = self.look.clone();
         let height = f32::from(window.viewport_size().height);
         let closable = self.closable();
-        let mut body = island(&look)
+        let mut body = modal_island(&look)
             .id("sheet")
             .on_click(|_, _, cx| cx.stop_propagation())
             .flex()
@@ -444,15 +446,12 @@ impl Render for Sheet {
                     .children(buttons),
             );
         }
-        div()
-            .absolute()
-            .inset_0()
+        modal_layer(motion::DIM_ALPHA)
             .flex()
             .flex_col()
             .justify_end()
             .px(px(INSET))
             .pb(px(GESTURE_INSET + INSET))
-            .bg(color(0x000000, motion::DIM_ALPHA))
             .child(div().id("dim").absolute().inset_0().when(closable, |dim| {
                 dim.on_click(cx.listener(|sheet, _, _, cx| sheet.close(cx)))
             }))
