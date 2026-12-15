@@ -1,0 +1,10 @@
+[Unit]
+Description=Denial packages: pacman's repositories for Packages
+
+[Service]
+Type=dbus
+BusName=org.denialwm.Packages1
+ExecStart=/usr/lib/denial-apps/denial-packages
+StateDirectory=denial-packages
+# A change in progress finishes before the service stops.
+TimeoutStopSec=infinity

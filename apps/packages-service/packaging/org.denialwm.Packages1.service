@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.denialwm.Packages1
+Exec=/usr/lib/denial-apps/denial-packages
+User=root
+SystemdService=denial-packages.service

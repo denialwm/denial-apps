@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Installing, upgrading and removing packages through denial-packages.
+     Asked every time: the fingerprint, the PIN or the password. -->
+<policyconfig>
+  <vendor>Denial</vendor>
+  <vendor_url>https://github.com/denialwm/denial-apps</vendor_url>
+  <action id="org.denialwm.packages.change">
+    <description>Install, upgrade and remove packages</description>
+    <message>Authentication is required to change the installed packages</message>
+    <icon_name>system-software-install</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

@@ -1,0 +1,12 @@
+[Unit]
+Description=Denial packages: notifications for Denial's updates
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/lib/denial-apps/denial-packages --notifier
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=graphical-session.target
