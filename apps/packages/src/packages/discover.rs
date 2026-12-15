@@ -271,6 +271,9 @@ impl Packages {
             )
             .child(
                 div()
+                    // Sideways, the last frame is shown with the row moved,
+                    // inside Discover's own replay.
+                    .replay_scroll(|_, _, _| false)
                     .id(("shelf-row", shelf))
                     .overflow_x_scroll()
                     // A vertical swipe over the row scrolls Discover, not

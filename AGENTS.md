@@ -31,7 +31,10 @@ that.
    GPUI gives a swipe to every scroller under the finger: without it on the
    row, a vertical swipe over the row scrolls the row sideways and the
    screen stalls; without it on the screen, a sideways swipe on the row
-   moves the screen up and down too.
+   moves the screen up and down too. The row takes `.replay_scroll(...)`
+   as well: inside a replaying screen it then moves sideways in the last
+   frame on its own. Without it, each sideways step drew the whole of
+   Discover again, and a slow drag missed half its frames; with it, none.
 2. **Render builds, it never computes.** `render()` and the functions it
    calls never sort, filter, parse, read files, call D-Bus or format a whole
    list. Work out what a screen shows when its data changes, keep it in the
