@@ -45,7 +45,12 @@ that.
 4. **State that changes often gets its own entity.** Progress, a clock or a
    decoded image in the main view rebuilds the whole window on each change.
    As its own entity it rebuilds only itself. A part that rarely changes, such
-   as a tab bar, can be its own entity drawn with `.cached(...)`.
+   as a tab bar, can be its own entity drawn with `.cached(...)`. GPUI draws
+   the window's root view on every frame, so the screens under anything that
+   animates over them (a sheet, a dialog, a top bar that fades) are a view of
+   their own drawn `.cached(...)`, notified when the app's data changes.
+   Packages drew Discover again under each frame of its sheet: 7 ms of CPU a
+   frame on the Edge 70 and 60 fps; as a cached view, 120.
 5. **Slow work runs off the main thread.** Decoding images, reading
    catalogs and files, and D-Bus calls run in `cx.background_spawn` or as
    async tasks, and their results come back with a notify. A frame never

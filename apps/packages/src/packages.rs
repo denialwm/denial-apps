@@ -31,8 +31,8 @@ use denial_look_gpui::{Icon, Item, backing, island_list, keep_count, list_state,
 use denial_packages::{Details, Found, Kind, Packages1Proxy, Plan};
 use futures_lite::StreamExt;
 use gpui::{
-    App, AsyncApp, Context, Entity, FocusHandle, Focusable, Font, ListState, ScrollHandle, Task,
-    WeakEntity, Window, actions, div, prelude::*, px,
+    AnyView, App, AsyncApp, Context, Entity, FocusHandle, Focusable, Font, ListState, ScrollHandle,
+    StyleRefinement, Task, WeakEntity, Window, actions, div, prelude::*, px,
 };
 
 use crate::catalog::Catalog;
@@ -255,6 +255,7 @@ pub struct Packages {
     /// The apps of the shelf See all shows.
     shelf_rows: Vec<AppRow>,
     lists: Lists,
+    screens: Entity<Screens>,
     /// The screen arriving, while it moves.
     moving: Option<Move>,
     /// Discover's scroll, kept while another tab shows.
@@ -318,6 +319,16 @@ impl Packages {
             shelf_rows: Vec::new(),
             discover_scroll: ScrollHandle::new(),
             moving: None,
+            screens: {
+                let packages = cx.entity();
+                cx.new(|cx| {
+                    // Whatever changes Packages may change what they show.
+                    cx.observe(&packages, |_, _, cx| cx.notify()).detach();
+                    Screens {
+                        packages: packages.downgrade(),
+                    }
+                })
+            },
             lists: Lists {
                 search: list_state(0),
                 updates: list_state(0),
@@ -1025,6 +1036,51 @@ impl Render for Packages {
             self.moving = None;
         }
         let width = f32::from(window.viewport_size().width);
+        self.decode_wanted(cx);
+        let tab_bar = self.tab_bar(width, now, cx);
+        denial_look_gpui::motion::drive(window, self.moving.is_some());
+        div()
+            .size_full()
+            .relative()
+            .key_context("Packages")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::back))
+            .bg(backing(&look))
+            .font(self.font.clone())
+            .text_color(solid(look.palette.foreground))
+            .child(
+                AnyView::from(self.screens.clone()).cached(StyleRefinement::default().size_full()),
+            )
+            .child(self.top_group(now, cx))
+            .children(tab_bar)
+            .children(self.sheet.clone())
+    }
+}
+
+/// The screens under the top group and the tab bar, as a view of their
+/// own. Drawn `.cached`, GPUI keeps their last frame while only what floats
+/// over them changes, such as the sheet sliding or its list scrolling
+/// (denial-apps AGENTS.md, rule 4): drawing Discover again under every
+/// frame of the sheet cost the Edge 70 7 ms a frame. They draw again when
+/// Packages changes, and on each frame of a move.
+struct Screens {
+    packages: WeakEntity<Packages>,
+}
+
+impl Render for Screens {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.packages
+            .update(cx, |packages, cx| packages.screens(window, cx))
+            .unwrap_or_else(|_| div())
+    }
+}
+
+impl Packages {
+    /// What shows under the top group: the shown screen, or the two of a
+    /// move where they are.
+    fn screens(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let now = Instant::now();
+        let width = f32::from(window.viewport_size().width);
         let shown = self.shown();
         let screen = |view: &mut Self,
                       shown: &Shown,
@@ -1060,21 +1116,7 @@ impl Render for Packages {
             None => screens.push(screen(self, &shown, 0.0, 1.0, "shown", cx)),
         }
         self.decode_wanted(cx);
-        let tab_bar = self.tab_bar(width, now, cx);
-        denial_look_gpui::motion::drive(window, self.moving.is_some());
-        div()
-            .size_full()
-            .relative()
-            .key_context("Packages")
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::back))
-            .bg(backing(&look))
-            .font(self.font.clone())
-            .text_color(solid(look.palette.foreground))
-            .children(screens)
-            .child(self.top_group(now, cx))
-            .children(tab_bar)
-            .children(self.sheet.clone())
+        div().size_full().children(screens)
     }
 }
 
