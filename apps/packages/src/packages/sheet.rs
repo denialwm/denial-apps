@@ -4,11 +4,13 @@
 //! change redraws the sheet and nothing under it (denial-apps AGENTS.md,
 //! "State that changes often gets its own entity").
 
+use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use denial_look::mobile::GESTURE_INSET;
 use denial_look::words::{fill, tr};
-use denial_look::{INSET, Look, motion};
+use denial_look::{INSET, Look, Tween, decelerate, ease_in, lerp, motion};
 use denial_look_gpui::{
     Icon, control_fill, icon, keep_count, list_state, modal_island, modal_layer, solid,
 };
@@ -60,6 +62,16 @@ pub struct Sheet {
     /// Another change runs.
     busy: bool,
     changes: ListState,
+    /// Sliding up from under the window's edge, since it opened.
+    rising: Tween,
+    /// Sliding back down, since it was closed; `Closed` follows.
+    leaving: Option<Tween>,
+    closed: bool,
+    /// The height its contents took when last laid out, 0 before that.
+    laid_out: Rc<Cell<f32>>,
+    /// The island's height going from one to the other, as what it shows
+    /// arrives: a plan read after the sheet opened grows it.
+    height: Option<(f32, f32, Tween)>,
     _task: Task<()>,
 }
 
@@ -76,6 +88,7 @@ impl Sheet {
         busy: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let rising = look.tween(motion::SLIDE);
         let mut sheet = Sheet {
             look,
             proxy,
@@ -86,6 +99,11 @@ impl Sheet {
             lines: Vec::new(),
             busy,
             changes: list_state(0),
+            rising,
+            leaving: None,
+            closed: false,
+            laid_out: Rc::new(Cell::new(0.0)),
+            height: None,
             _task: Task::ready(()),
         };
         sheet.plan(None, cx);
@@ -234,8 +252,63 @@ impl Sheet {
         )
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
-        cx.emit(Closed);
+    /// Slides the sheet away; `Closed` follows once it is gone.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.leaving.is_none() {
+            self.leaving = Some(self.look.tween(motion::IN));
+            cx.notify();
+        }
+    }
+
+    /// The island's height now, None until its contents were laid out:
+    /// it follows what they take, growing or shrinking on the decelerate
+    /// curve, so contents that arrive late never make it jump.
+    fn height(&mut self, now: Instant) -> Option<f32> {
+        let laid_out = self.laid_out.get();
+        if laid_out <= 0.0 {
+            return None;
+        }
+        let shown = match &self.height {
+            Some((from, to, tween)) => lerp(*from, *to, decelerate(tween.progress(now))),
+            None => laid_out,
+        };
+        let target = self.height.as_ref().map(|(_, to, _)| *to);
+        if target.is_none_or(|to| (to - laid_out).abs() > 0.5) {
+            let tween = self.look.tween(motion::IN);
+            self.height = Some((shown, laid_out, tween));
+        }
+        Some(shown)
+    }
+
+    /// How far the sheet is pushed down from its place, and how dark the
+    /// window is under it, 0 to 1.
+    fn travel(&self, height: f32, window_height: f32, now: Instant) -> (f32, f32) {
+        // Below the window's edge: its height, the gesture zone and the
+        // gutter, or the whole window before it was laid out.
+        let away = if height > 0.0 {
+            height + GESTURE_INSET + INSET
+        } else {
+            window_height
+        };
+        match &self.leaving {
+            Some(leaving) => {
+                let t = ease_in(leaving.progress(now));
+                (away * t, 1.0 - t)
+            }
+            None => {
+                let t = decelerate(self.rising.progress(now));
+                (away * (1.0 - t), t)
+            }
+        }
+    }
+
+    fn moving(&self, now: Instant) -> bool {
+        self.rising.running(now)
+            || self.leaving.is_some_and(|leaving| leaving.running(now))
+            || self
+                .height
+                .as_ref()
+                .is_some_and(|(_, _, tween)| tween.running(now))
     }
 }
 
@@ -244,9 +317,9 @@ impl Render for Sheet {
         let look = self.look.clone();
         let height = f32::from(window.viewport_size().height);
         let closable = self.closable();
-        let mut body = modal_island(&look)
-            .id("sheet")
-            .on_click(|_, _, cx| cx.stop_propagation())
+        // What the island shows, at the height it takes.
+        let mut body = div()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -446,7 +519,28 @@ impl Render for Sheet {
                     .children(buttons),
             );
         }
-        modal_layer(motion::DIM_ALPHA)
+        let now = Instant::now();
+        let shown = self.height(now);
+        let (down, shade) = self.travel(shown.unwrap_or(0.0), height, now);
+        if self.leaving.is_some_and(|leaving| !leaving.running(now)) && !self.closed {
+            self.closed = true;
+            cx.defer_in(window, |_, _, cx| cx.emit(Closed));
+        }
+        denial_look_gpui::motion::drive(window, self.moving(now));
+        let laid_out = self.laid_out.clone();
+        let island = modal_island(&look)
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    laid_out.set(f32::from(bounds.size.height));
+                }
+            })
+            .when_some(shown, |island, shown| island.h(px(shown)).overflow_hidden())
+            .relative()
+            .top(px(down))
+            .id("sheet")
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(body);
+        modal_layer(motion::DIM_ALPHA * shade)
             .flex()
             .flex_col()
             .justify_end()
@@ -455,7 +549,7 @@ impl Render for Sheet {
             .child(div().id("dim").absolute().inset_0().when(closable, |dim| {
                 dim.on_click(cx.listener(|sheet, _, _, cx| sheet.close(cx)))
             }))
-            .child(body)
+            .child(island)
     }
 }
 

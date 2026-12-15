@@ -1,17 +1,21 @@
 //! What stays in place while the screens scroll under it: the top group
-//! and the tab bar.
+//! and the tab bar. Between screens the top group stays and cross-fades
+//! what it holds; the tab bar's accent pill slides from tab to tab, and the
+//! bar slides down past the window's edge for a page over the tabs.
 
-use denial_look::INSET;
+use std::time::Instant;
+
 use denial_look::floating;
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TAB_BAR, TOUCH};
 use denial_look::words::tr;
+use denial_look::{INSET, lerp_rgb, motion};
 use denial_look_gpui::{
     Icon, color, control_fill, control_radius, glass_group, icon, island_fill, solid,
 };
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative};
 
 use super::parts::{Face, Fill, ICON, button, secondary};
-use super::{Back, Packages, Page, Tab, Updates};
+use super::{Back, How, Packages, Page, Shown, Tab, Updates};
 
 const PILL_WIDTH: f32 = 56.0;
 const PILL_HEIGHT: f32 = 28.0;
@@ -24,7 +28,52 @@ const TABS: [(Tab, Icon, &str); 3] = [
 ];
 
 impl Packages {
-    pub(super) fn top_group(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn top_group(&self, now: Instant, cx: &mut Context<Self>) -> Div {
+        let look = self.look.clone();
+        let layer = |id: &'static str, contents: Div, opacity: f32| {
+            div()
+                .id(id)
+                .absolute()
+                .inset_0()
+                .opacity(opacity)
+                .child(contents)
+        };
+        let mut group = glass_group(&look).size_full().relative();
+        if let Some(moving) = &self.moving {
+            let out = moving.clock.segment(0, motion::GROUP_OUT).progress(now);
+            let come = moving
+                .clock
+                .segment(motion::GROUP_IN_DELAY, motion::GROUP_IN)
+                .progress(now);
+            group = group
+                .child(layer(
+                    "group-leaving",
+                    self.group_contents(&moving.leaving, cx),
+                    1.0 - out,
+                ))
+                .child(layer(
+                    "group-shown",
+                    self.group_contents(&self.shown(), cx),
+                    come,
+                ));
+        } else {
+            group = group.child(layer(
+                "group-shown",
+                self.group_contents(&self.shown(), cx),
+                1.0,
+            ));
+        }
+        div()
+            .absolute()
+            .top(px(INSET))
+            .left(px(INSET))
+            .right(px(INSET))
+            .h(px(GROUP_HEIGHT))
+            .child(group)
+    }
+
+    /// What the top group holds for `shown`.
+    fn group_contents(&self, shown: &Shown, cx: &mut Context<Self>) -> Div {
         let look = self.look.clone();
         let row = div()
             .size_full()
@@ -41,8 +90,8 @@ impl Packages {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text)
         };
-        let contents = match self.pages.last() {
-            Some(page) => {
+        match shown {
+            Shown::Page(page) => {
                 let text = match page {
                     Page::Shelf(shelf) => self
                         .shelves
@@ -63,7 +112,7 @@ impl Packages {
                 ))
                 .child(title(text))
             }
-            None => match self.tab {
+            Shown::Tab(tab) => match tab {
                 Tab::Discover => row
                     .child(
                         div()
@@ -106,33 +155,58 @@ impl Packages {
                     )),
                 Tab::Installed => row.pl(px(14.)).child(title(tr("Installed").to_owned())),
             },
-        };
-        div()
-            .absolute()
-            .top(px(INSET))
-            .left(px(INSET))
-            .right(px(INSET))
-            .h(px(GROUP_HEIGHT))
-            .child(glass_group(&look).size_full().child(contents))
+        }
     }
 
     /// The anchored tab bar: the window's full width from the bottom edge
     /// up, the gesture zone under its tabs, the shown tab's icon on the
     /// accent pill, and how many updates wait on Updates.
-    pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn tab_bar(&self, width: f32, now: Instant, cx: &mut Context<Self>) -> Option<Div> {
         let look = self.look.clone();
         let palette = &look.palette;
+        let on_tabs = matches!(self.shown(), Shown::Tab(_));
+        // How far down past the window's edge the bar is, 0 to 1, and
+        // where the pill is, in tabs from the left.
+        let (down, pill) = match &self.moving {
+            Some(moving) => {
+                let t = moving.done(now);
+                let tab_left = matches!(moving.leaving, Shown::Tab(_));
+                match moving.how {
+                    How::Tabs { from, to } => (0.0, from as f32 + (to as f32 - from as f32) * t),
+                    _ if on_tabs && !tab_left => (1.0 - t, self.tab.index() as f32),
+                    _ if !on_tabs && tab_left => (t, self.tab.index() as f32),
+                    _ => (if on_tabs { 0.0 } else { 1.0 }, self.tab.index() as f32),
+                }
+            }
+            None => (if on_tabs { 0.0 } else { 1.0 }, self.tab.index() as f32),
+        };
+        if down >= 1.0 {
+            return None;
+        }
         let waiting = match &self.updates {
             Updates::Ready(plan) => plan.changes.len(),
             _ => 0,
         };
-        let mut tabs = div().h(px(TAB_BAR)).flex();
-        for (tab, glyph, label) in TABS {
+        let cell = width / TABS.len() as f32;
+        let mut tabs = div().relative().h(px(TAB_BAR)).flex().child(
+            div()
+                .absolute()
+                .top(px(PILL_TOP))
+                .left(px(pill * cell + (cell - PILL_WIDTH) / 2.0))
+                .w(px(PILL_WIDTH))
+                .h(px(PILL_HEIGHT))
+                .rounded_full()
+                .bg(solid(look.accent)),
+        );
+        for (index, (tab, glyph, label)) in TABS.into_iter().enumerate() {
             let selected = self.tab == tab;
-            let (glyph_ink, label_ink) = if selected {
-                (look.on_accent, palette.foreground)
+            // The icon takes the pill's ink as the pill comes over it.
+            let under = (1.0 - (pill - index as f32).abs()).clamp(0.0, 1.0);
+            let glyph_ink = lerp_rgb(palette.secondary, look.on_accent, under);
+            let label_ink = if selected {
+                palette.foreground
             } else {
-                (palette.secondary, palette.secondary)
+                palette.secondary
             };
             let badge = (tab == Tab::Updates && waiting > 0).then(|| {
                 div()
@@ -152,7 +226,7 @@ impl Packages {
                         waiting.to_string()
                     })
             });
-            let mut pill = div()
+            let pill = div()
                 .relative()
                 .w(px(PILL_WIDTH))
                 .h(px(PILL_HEIGHT))
@@ -162,9 +236,6 @@ impl Packages {
                 .rounded_full()
                 .child(icon(glyph, px(20.), solid(glyph_ink)))
                 .children(badge);
-            if selected {
-                pill = pill.bg(solid(look.accent));
-            }
             tabs = tabs.child(
                 div()
                     .id(label)
@@ -191,17 +262,19 @@ impl Packages {
                     .child(div().max_w_full().truncate().child(tr(label))),
             );
         }
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .occlude()
-            .backdrop_blur(px(floating::BACKDROP_BLUR))
-            .bg(island_fill(&look))
-            .border_t(px(floating::EDGE_WIDTH))
-            .border_color(color(palette.foreground, palette.edge_alpha))
-            .pb(px(GESTURE_INSET))
-            .child(tabs)
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(-(TAB_BAR + GESTURE_INSET) * down))
+                .occlude()
+                .backdrop_blur(px(floating::BACKDROP_BLUR))
+                .bg(island_fill(&look))
+                .border_t(px(floating::EDGE_WIDTH))
+                .border_color(color(palette.foreground, palette.edge_alpha))
+                .pb(px(GESTURE_INSET))
+                .child(tabs),
+        )
     }
 }

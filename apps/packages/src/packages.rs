@@ -21,15 +21,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use denial_look::mobile::{TAB_BAR, content_bottom};
 use denial_look::words::{fill, tr};
-use denial_look::{Look, SettingsWatch};
+use denial_look::{INSET, Look, SettingsWatch, Tween, decelerate, motion};
 use denial_look_gpui::input::TextInput;
-use denial_look_gpui::{
-    Icon, Item, backing, grid_rows, island_list, keep_count, list_state, solid,
-};
+use denial_look_gpui::{Icon, Item, backing, island_list, keep_count, list_state, solid};
 use denial_packages::{Details, Found, Kind, Packages1Proxy, Plan};
 use futures_lite::StreamExt;
 use gpui::{
@@ -49,8 +47,6 @@ actions!(packages, [Back]);
 const CATALOG_HITS: usize = 40;
 /// Typing settles this long before a search.
 const SETTLE: Duration = Duration::from_millis(180);
-/// Columns of a shelf's grid.
-const COLUMNS: usize = 4;
 const NOT_RUNNING: &str = "The package service is not installed";
 
 enum Link {
@@ -81,6 +77,66 @@ enum Page {
     System,
     /// A package's page, by its name.
     Package(String),
+}
+
+impl Tab {
+    /// Its place in the tab bar, from the left.
+    fn index(self) -> usize {
+        match self {
+            Tab::Discover => 0,
+            Tab::Updates => 1,
+            Tab::Installed => 2,
+        }
+    }
+}
+
+/// What the window shows under the top group.
+#[derive(Clone, PartialEq, Eq)]
+enum Shown {
+    Tab(Tab),
+    Page(Page),
+}
+
+/// A screen arriving (MOBILE_APP_MATERIALS.md, Motion): opened, it slides
+/// in from the right over the one it leaves, which moves a little left and
+/// fades; Back is the same backwards; tabs slide side by side in their
+/// order, nothing fading.
+struct Move {
+    clock: Tween,
+    leaving: Shown,
+    how: How,
+}
+
+#[derive(Clone, Copy)]
+enum How {
+    Open,
+    Back,
+    Tabs { from: usize, to: usize },
+}
+
+/// How far left the screen under one opening moves, in widths.
+const PARALLAX: f32 = 0.3;
+
+impl Move {
+    /// How far it has come, on the decelerate curve.
+    fn done(&self, now: Instant) -> f32 {
+        decelerate(self.clock.progress(now))
+    }
+
+    /// Where the leaving and the arriving screen are, in widths from their
+    /// place, and how much of them shows; and whether the arriving one is
+    /// over the other.
+    fn places(&self, now: Instant) -> ((f32, f32), (f32, f32), bool) {
+        let t = self.done(now);
+        match self.how {
+            How::Open => ((-PARALLAX * t, 1.0 - t), (1.0 - t, 1.0), true),
+            How::Back => ((t, 1.0), (-PARALLAX * (1.0 - t), t), false),
+            How::Tabs { from, to } => {
+                let side = if to > from { 1.0 } else { -1.0 };
+                ((-side * t, 1.0), (side * (1.0 - t), 1.0), true)
+            }
+        }
+    }
 }
 
 /// What Discover lists, without a search.
@@ -117,6 +173,21 @@ enum PageDetails {
     Read(Box<Details>),
     /// No repository has it, or the service failed.
     Missing,
+}
+
+/// An app as See all lists it, worked out when the data changes.
+struct AppRow {
+    package: String,
+    name: String,
+    summary: String,
+    badges: Vec<Badge>,
+}
+
+/// A short fact about an app on its row.
+struct Badge {
+    text: &'static str,
+    /// The accent, for what asks for a tap: an update.
+    accent: bool,
 }
 
 /// The week's pick, once the repositories said it is there.
@@ -181,7 +252,11 @@ pub struct Packages {
     installed_apps: Vec<Found>,
     installed_others: Vec<Found>,
     page_items: Vec<PageItem>,
+    /// The apps of the shelf See all shows.
+    shelf_rows: Vec<AppRow>,
     lists: Lists,
+    /// The screen arriving, while it moves.
+    moving: Option<Move>,
     /// Discover's scroll, kept while another tab shows.
     discover_scroll: ScrollHandle,
 
@@ -240,7 +315,9 @@ impl Packages {
             installed_apps: Vec::new(),
             installed_others: Vec::new(),
             page_items: Vec::new(),
+            shelf_rows: Vec::new(),
             discover_scroll: ScrollHandle::new(),
+            moving: None,
             lists: Lists {
                 search: list_state(0),
                 updates: list_state(0),
@@ -420,6 +497,9 @@ impl Packages {
         self.restock_updates();
         self.restock_discover();
         self.restock_page();
+        if let Some(shelf) = self.shown_shelf() {
+            self.restock_shelf(shelf);
+        }
         cx.notify();
     }
 
@@ -505,8 +585,10 @@ impl Packages {
         }));
         self.reading = PageDetails::Waiting;
         self.about_open = false;
+        let leaving = self.shown();
         self.pages.retain(|page| !matches!(page, Page::Package(_)));
         self.pages.push(Page::Package(package));
+        self.start(How::Open, leaving);
         self.lists.page.reset(0);
         self.restock_page();
         self.reread_details(cx);
@@ -516,20 +598,50 @@ impl Packages {
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         match page {
             Page::Shelf(shelf) => {
-                let count = self.shelves.get(shelf).map_or(0, |shelf| shelf.apps.len());
-                self.lists.shelf.reset(grid_rows(count, COLUMNS));
+                self.restock_shelf(shelf);
+                self.lists.shelf.reset(self.shelf_rows.len());
             }
             Page::System => self.lists.system.reset(self.groups.system.len()),
             Page::Package(_) => {}
         }
+        let leaving = self.shown();
         self.pages.push(page);
+        self.start(How::Open, leaving);
         cx.notify();
     }
 
     fn switch(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.tab != tab {
+            let leaving = self.shown();
+            let from = self.tab.index();
             self.tab = tab;
+            self.start(
+                How::Tabs {
+                    from,
+                    to: tab.index(),
+                },
+                leaving,
+            );
             cx.notify();
+        }
+    }
+
+    /// What the window shows now.
+    fn shown(&self) -> Shown {
+        match self.pages.last() {
+            Some(page) => Shown::Page(page.clone()),
+            None => Shown::Tab(self.tab),
+        }
+    }
+
+    /// Moves from `leaving` to what shows now.
+    fn start(&mut self, how: How, leaving: Shown) {
+        if leaving != self.shown() {
+            self.moving = Some(Move {
+                clock: self.look.tween(motion::SLIDE),
+                leaving,
+                how,
+            });
         }
     }
 
@@ -593,6 +705,9 @@ impl Packages {
                 let _ = this.update(cx, |view, cx| {
                     view.pick = Some(Pick { details, meta });
                     view.restock_discover();
+                    if let Some(shelf) = view.shown_shelf() {
+                        view.restock_shelf(shelf);
+                    }
                     cx.notify();
                 });
                 return;
@@ -603,18 +718,19 @@ impl Packages {
     /// Denial's Back gesture and Escape: the sheet closes, then the page,
     /// then the search, then Discover shows, then the window closes.
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(sheet) = &self.sheet {
+        if let Some(sheet) = self.sheet.clone() {
             if sheet.read(cx).closable() {
-                self.sheet = None;
+                sheet.update(cx, |sheet, cx| sheet.close(cx));
             }
-        } else if let Some(page) = self.pages.pop() {
-            if matches!(page, Page::Package(_)) {
-                self.opened = None;
-            }
+        } else if !self.pages.is_empty() {
+            // The page that leaves keeps what it shows while it slides away.
+            let leaving = self.shown();
+            self.pages.pop();
+            self.start(How::Back, leaving);
         } else if !self.query.is_empty() {
             self.search.update(cx, |input, cx| input.clear(cx));
         } else if self.tab != Tab::Discover {
-            self.tab = Tab::Discover;
+            self.switch(Tab::Discover, cx);
         } else {
             window.remove_window();
         }
@@ -794,6 +910,70 @@ impl Packages {
         (self.installed_apps.len() + self.installed_others.len()).max(1)
     }
 
+    /// The shelf a See all over the tabs shows.
+    fn shown_shelf(&self) -> Option<usize> {
+        self.pages.iter().find_map(|page| match page {
+            Page::Shelf(shelf) => Some(*shelf),
+            _ => None,
+        })
+    }
+
+    /// The rows of a shelf's See all: each app's name, summary, and what
+    /// is worth knowing before opening it.
+    fn restock_shelf(&mut self, shelf: usize) {
+        let Some(kind) = self.shelves.get(shelf) else {
+            self.shelf_rows.clear();
+            return;
+        };
+        let installed: HashSet<&str> = self
+            .installed
+            .iter()
+            .map(|found| found.name.as_str())
+            .collect();
+        let pick = self
+            .pick
+            .as_ref()
+            .map(|pick| pick.details.found.name.as_str());
+        self.shelf_rows = kind
+            .apps
+            .iter()
+            .filter_map(|package| {
+                let app = self.catalog.app(package)?;
+                let mut badges = Vec::new();
+                if self.upgradable.contains(package) {
+                    badges.push(Badge {
+                        text: tr("Update"),
+                        accent: true,
+                    });
+                } else if installed.contains(package.as_str()) {
+                    badges.push(Badge {
+                        text: tr("Installed"),
+                        accent: false,
+                    });
+                }
+                if pick == Some(package.as_str()) {
+                    badges.push(Badge {
+                        text: tr("Pick of the week"),
+                        accent: false,
+                    });
+                }
+                if let Some(kind) = store::kind_of(app) {
+                    badges.push(Badge {
+                        text: tr(kind),
+                        accent: false,
+                    });
+                }
+                Some(AppRow {
+                    package: package.clone(),
+                    name: app.name.clone(),
+                    summary: app.summary.clone(),
+                    badges,
+                })
+            })
+            .collect();
+        keep_count(&self.lists.shelf, self.shelf_rows.len());
+    }
+
     fn restock_page(&mut self) {
         let Some(found) = &self.opened else {
             self.page_items.clear();
@@ -834,26 +1014,54 @@ fn merge(apps: &[String], looked: Vec<Found>, found: Vec<Found>) -> Vec<Found> {
 }
 
 impl Render for Packages {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = self.look.clone();
-        let on_tabs = self.pages.is_empty();
-        let bottom = if on_tabs {
-            content_bottom(0.0, TAB_BAR, 0.0)
-        } else {
-            content_bottom(0.0, 0.0, 0.0)
+        let now = Instant::now();
+        if self
+            .moving
+            .as_ref()
+            .is_some_and(|moving| !moving.clock.running(now))
+        {
+            self.moving = None;
+        }
+        let width = f32::from(window.viewport_size().width);
+        let shown = self.shown();
+        let screen = |view: &mut Self,
+                      shown: &Shown,
+                      x: f32,
+                      opacity: f32,
+                      id: &'static str,
+                      cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .absolute()
+                .top(px(INSET))
+                .bottom_0()
+                .left(px(x * width))
+                .w(px(width))
+                .opacity(opacity)
+                .child(view.screen(shown, cx))
         };
-        let content = match self.pages.last() {
-            None => match self.tab {
-                Tab::Discover if !self.query.is_empty() => self.search_list(bottom, cx),
-                Tab::Discover => self.discover_list(bottom, cx),
-                Tab::Updates => self.updates_list(bottom, cx),
-                Tab::Installed => self.installed_list(bottom, cx),
-            },
-            Some(Page::Shelf(shelf)) => self.shelf_list(*shelf, bottom, cx),
-            Some(Page::System) => self.system_list(bottom, cx),
-            Some(Page::Package(_)) => self.page_list(bottom, cx),
-        };
+        let mut screens = Vec::new();
+        match self
+            .moving
+            .as_ref()
+            .map(|moving| (moving.places(now), moving.leaving.clone()))
+        {
+            Some(((left, arrive, over), leaving)) => {
+                let gone = screen(self, &leaving, left.0, left.1, "leaving", cx);
+                let come = screen(self, &shown, arrive.0, arrive.1, "shown", cx);
+                if over {
+                    screens.extend([gone, come]);
+                } else {
+                    screens.extend([come, gone]);
+                }
+            }
+            None => screens.push(screen(self, &shown, 0.0, 1.0, "shown", cx)),
+        }
         self.decode_wanted(cx);
+        let tab_bar = self.tab_bar(width, now, cx);
+        denial_look_gpui::motion::drive(window, self.moving.is_some());
         div()
             .size_full()
             .relative()
@@ -863,22 +1071,37 @@ impl Render for Packages {
             .bg(backing(&look))
             .font(self.font.clone())
             .text_color(solid(look.palette.foreground))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(denial_look::INSET))
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .child(content),
-            )
-            .child(self.top_group(cx))
-            .children(on_tabs.then(|| self.tab_bar(cx)))
+            .children(screens)
+            .child(self.top_group(now, cx))
+            .children(tab_bar)
             .children(self.sheet.clone())
     }
 }
 
 impl Packages {
+    /// A screen's content, its end clear of the tab bar on the tabs.
+    fn screen(&mut self, shown: &Shown, cx: &mut Context<Self>) -> gpui::AnyElement {
+        match shown {
+            Shown::Tab(tab) => {
+                let bottom = content_bottom(0.0, TAB_BAR, 0.0);
+                match tab {
+                    Tab::Discover if !self.query.is_empty() => self.search_list(bottom, cx),
+                    Tab::Discover => self.discover_list(bottom, cx),
+                    Tab::Updates => self.updates_list(bottom, cx),
+                    Tab::Installed => self.installed_list(bottom, cx),
+                }
+            }
+            Shown::Page(page) => {
+                let bottom = content_bottom(0.0, 0.0, 0.0);
+                match page {
+                    Page::Shelf(shelf) => self.shelf_list(*shelf, bottom, cx),
+                    Page::System => self.system_list(bottom, cx),
+                    Page::Package(_) => self.page_list(bottom, cx),
+                }
+            }
+        }
+    }
+
     /// A state with the screen to itself, as a list's one item.
     fn notice_item(&self, glyph: Icon, title: &'static str, body: String) -> Item {
         Item::apart(notice(&self.look, glyph, tr(title), body))

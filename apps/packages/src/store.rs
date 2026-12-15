@@ -173,6 +173,59 @@ pub fn this_week() -> u64 {
         .unwrap_or(0)
 }
 
+/// What an app is, in a word or two: its most telling category. Narrow
+/// categories come before the broad ones that hold them.
+const KINDS: [(&str, &str); 40] = [
+    ("WebBrowser", "Web browser"),
+    ("Email", "Email"),
+    ("InstantMessaging", "Messaging"),
+    ("Chat", "Chat"),
+    ("VideoConference", "Video calls"),
+    ("Telephony", "Calls"),
+    ("TerminalEmulator", "Terminal"),
+    ("TextEditor", "Text editor"),
+    ("IDE", "Code editor"),
+    ("Photography", "Photos"),
+    ("RasterGraphics", "Painting"),
+    ("VectorGraphics", "Drawing"),
+    ("3DGraphics", "3D"),
+    ("Viewer", "Viewer"),
+    ("Music", "Music"),
+    ("Recorder", "Recorder"),
+    ("AudioVideoEditing", "Media editor"),
+    ("Player", "Player"),
+    ("Video", "Video"),
+    ("Audio", "Audio"),
+    ("WordProcessor", "Writing"),
+    ("Spreadsheet", "Spreadsheets"),
+    ("Presentation", "Slides"),
+    ("Finance", "Money"),
+    ("Calendar", "Calendar"),
+    ("ContactManagement", "Contacts"),
+    ("Security", "Security"),
+    ("FileTransfer", "Downloads"),
+    ("P2P", "Sharing"),
+    ("FileManager", "Files"),
+    ("Archiving", "Archives"),
+    ("Monitor", "System monitor"),
+    ("ActionGame", "Action game"),
+    ("AdventureGame", "Adventure game"),
+    ("ArcadeGame", "Arcade game"),
+    ("BoardGame", "Board game"),
+    ("LogicGame", "Puzzle game"),
+    ("StrategyGame", "Strategy game"),
+    ("Simulation", "Simulation"),
+    ("Education", "Learning"),
+];
+
+/// What an app is, in a word or two, when the catalog says.
+pub fn kind_of(app: &App) -> Option<&'static str> {
+    KINDS
+        .iter()
+        .find(|(category, _)| app.categories.iter().any(|c| c == category))
+        .map(|(_, kind)| *kind)
+}
+
 /// What people call a package: its app's name, else the package's.
 pub fn name_of(catalog: &Catalog, package: &str) -> String {
     catalog
@@ -284,6 +337,14 @@ mod tests {
         assert_eq!(titles, ["Create", "Play", "Work"]);
         // GIMP is on Create only, the first shelf it fits.
         assert_eq!(shelves[2].apps, ["foliate", "zim", "abiword"]);
+    }
+
+    #[test]
+    fn kinds_take_the_narrowest() {
+        let player = app("vlc", "VLC", &["AudioVideo", "Video", "Player"], true);
+        assert_eq!(kind_of(&player), Some("Player"));
+        let office = app("zim", "Zim", &["Office"], true);
+        assert_eq!(kind_of(&office), None);
     }
 
     #[test]

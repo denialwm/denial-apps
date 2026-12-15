@@ -1,26 +1,29 @@
 //! Discover: the pick of the week, the updates waiting, and shelves of
-//! apps; with a search, what it found. A shelf's See all opens its apps as
-//! a grid.
+//! apps; with a search, what it found. A shelf's See all opens its apps
+//! one a row.
 
 use denial_look::mobile::content_top;
 use denial_look::words::{fill, tr};
 use denial_look::{INSET, PRESSED_FILL, lerp_rgb, on, palette};
-use denial_look_gpui::{Icon, Item, Segment, color, grid_row, island, solid};
+use denial_look_gpui::{Icon, Item, Segment, color, control_fill, island, solid};
 use denial_packages::{Found, Kind};
 use gpui::{
     AnyElement, Context, Div, FontWeight, div, linear_color_stop, linear_gradient, prelude::*, px,
 };
 
 use super::parts::{
-    Face, Fill, ROW_TEXT, ROW_TILE, button, notice, pressable, trailing, two_lines,
+    Face, Fill, ROW_GAP, ROW_PAD, ROW_TEXT, ROW_TILE, button, notice, pressable, secondary,
+    trailing, two_lines,
 };
-use super::{COLUMNS, DiscoverItem, Packages, Page, Tab, Updates};
+use super::{DiscoverItem, Packages, Page, Tab, Updates};
 use crate::store::SHELF_TILES;
 
 /// A tile on a shelf.
 const SHELF_TILE: f32 = 58.0;
 const SHELF_CELL: f32 = 72.0;
 const PICK_TILE: f32 = 92.0;
+/// A tile in See all's rows.
+const LIST_TILE: f32 = 52.0;
 
 impl Packages {
     /// Discover: a fixed set of islands in a scroll view that culls what
@@ -395,40 +398,72 @@ impl Packages {
         )
     }
 
-    /// Every app of a shelf, a grid row at a time.
+    /// Every app of a shelf, one a row: its tile, name, what it does, and
+    /// what is worth knowing before opening it.
     pub(super) fn shelf_list(
         &self,
-        shelf: usize,
+        _shelf: usize,
         bottom: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.screen_list(&self.lists.shelf, bottom, cx, move |this, row, _, cx| {
-            let Some(kind) = this.shelves.get(shelf) else {
+        self.screen_list(&self.lists.shelf, bottom, cx, move |this, ix, _, cx| {
+            let Some(row) = this.shelf_rows.get(ix) else {
                 return Item::None;
             };
-            let start = row * COLUMNS;
-            let end = (start + COLUMNS).min(kind.apps.len());
-            if start >= end {
-                return Item::None;
-            }
-            let rows = super::grid_rows(kind.apps.len(), COLUMNS);
-            let cells: Vec<AnyElement> = kind.apps[start..end]
-                .iter()
-                .enumerate()
-                .map(|(ix, package)| {
-                    this.app_cell(("grid-app", start + ix), package, cx)
-                        .into_any_element()
-                })
-                .collect();
-            let segment = Segment::at(row, rows);
-            Item::row(
-                segment,
-                None,
-                grid_row(COLUMNS, 2., cells)
+            let look = this.look.clone();
+            let segment = Segment::at(ix, this.shelf_rows.len());
+            let opened = row.package.clone();
+            let badges = row.badges.iter().map(|badge| {
+                let (ground, ink) = if badge.accent {
+                    (color(look.accent, 0.22), solid(look.accent_text))
+                } else {
+                    (control_fill(&look), solid(look.palette.foreground))
+                };
+                div()
                     .px(px(8.))
-                    .when(segment.first, |row| row.pt(px(10.)))
-                    .when(segment.last, |row| row.pb(px(10.))),
-            )
+                    .py(px(2.))
+                    .rounded_full()
+                    .bg(ground)
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ink)
+                    .child(badge.text)
+            });
+            let item = pressable(&look, ("shelf-row", ix), segment.last)
+                .items_start()
+                .py(px(12.))
+                .on_click(cx.listener(move |this, _, _, cx| this.open(opened.clone(), None, cx)))
+                .child(this.tile(&row.package, LIST_TILE))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(row.name.clone()),
+                        )
+                        .children((!row.summary.is_empty()).then(|| {
+                            div()
+                                .text_size(px(13.))
+                                .text_color(secondary(&look))
+                                .line_clamp(2)
+                                .child(row.summary.clone())
+                        }))
+                        .children((!row.badges.is_empty()).then(|| {
+                            div()
+                                .pt(px(4.))
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .children(badges)
+                        })),
+                );
+            Item::row(segment, Some(ROW_PAD + LIST_TILE + ROW_GAP), item)
         })
     }
 }
