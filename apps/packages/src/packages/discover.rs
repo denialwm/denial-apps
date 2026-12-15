@@ -23,10 +23,11 @@ use crate::store::CARD_FACES;
 const ESSENTIAL_TILE: f32 = 48.0;
 /// A category card, its apps' tiles, and its first app large behind them.
 const CARD_HEIGHT: f32 = 144.0;
-/// Inside a card, and between cards: colors side by side want more room
-/// than the gutter between smoke islands.
+/// Inside a card, between cards, and from the cards to the screen's edge:
+/// the gap stays under the edge, or the grid reads wider than the screen.
 const CARD_PAD: f32 = 18.0;
-const CARD_GAP: f32 = 12.0;
+const CARD_GAP: f32 = 10.0;
+const CARD_EDGE: f32 = 14.0;
 const CARD_FACE: f32 = 34.0;
 const CARD_GHOST: f32 = 84.0;
 const PICK_TILE: f32 = 92.0;
@@ -323,6 +324,7 @@ impl Packages {
             .collect();
         let mut grid = div()
             .mt(px(CARD_GAP - INSET))
+            .mx(px(CARD_EDGE - INSET))
             .flex()
             .flex_col()
             .gap(px(CARD_GAP));
