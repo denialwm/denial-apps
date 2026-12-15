@@ -2,6 +2,7 @@
 //! apps; with a search, what it found. A shelf's See all opens its apps as
 //! a grid.
 
+use denial_look::mobile::content_top;
 use denial_look::words::{fill, tr};
 use denial_look::{INSET, PRESSED_FILL, lerp_rgb, on, palette};
 use denial_look_gpui::{Icon, Item, Segment, color, grid_row, island, solid};
@@ -10,7 +11,9 @@ use gpui::{
     AnyElement, Context, Div, FontWeight, div, linear_color_stop, linear_gradient, prelude::*, px,
 };
 
-use super::parts::{Face, Fill, ROW_TEXT, ROW_TILE, button, pressable, trailing, two_lines};
+use super::parts::{
+    Face, Fill, ROW_TEXT, ROW_TILE, button, notice, pressable, trailing, two_lines,
+};
 use super::{COLUMNS, DiscoverItem, Packages, Page, Tab, Updates};
 use crate::store::SHELF_TILES;
 
@@ -20,27 +23,46 @@ const SHELF_CELL: f32 = 72.0;
 const PICK_TILE: f32 = 92.0;
 
 impl Packages {
+    /// Discover: a fixed set of islands in a scroll view that culls what
+    /// is far off screen and, while only the scroll moves, shows the last
+    /// frame moved instead of drawing again (GPUI's scroll replay, as
+    /// Settings scrolls). Its shelves are too many tiles to lay out and
+    /// paint each frame of a swipe.
     pub(super) fn discover_list(&self, bottom: f32, cx: &mut Context<Self>) -> AnyElement {
-        self.screen_list(&self.lists.discover, bottom, cx, |this, ix, _, cx| {
-            let Some(&item) = this.discover.get(ix) else {
-                return Item::None;
-            };
-            match item {
+        let items: Vec<AnyElement> = self
+            .discover
+            .iter()
+            .filter_map(|&item| match item {
                 DiscoverItem::Unavailable => {
-                    let text = match &this.link {
+                    let text = match &self.link {
                         super::Link::Unavailable(text) => text.clone(),
                         _ => String::new(),
                     };
-                    this.notice_item(Icon::Alert, "Packages cannot start", text)
+                    Some(
+                        notice(&self.look, Icon::Alert, tr("Packages cannot start"), text)
+                            .into_any_element(),
+                    )
                 }
-                DiscoverItem::Pick => match this.pick_island(cx) {
-                    Some(pick) => Item::apart(pick),
-                    None => Item::None,
-                },
-                DiscoverItem::Updates => Item::apart(this.updates_strip(cx)),
-                DiscoverItem::Shelf(shelf) => Item::apart(this.shelf_island(shelf, cx)),
-            }
-        })
+                DiscoverItem::Pick => self.pick_island(cx).map(IntoElement::into_any_element),
+                DiscoverItem::Updates => Some(self.updates_strip(cx).into_any_element()),
+                DiscoverItem::Shelf(shelf) => Some(self.shelf_island(shelf, cx).into_any_element()),
+            })
+            .collect();
+        div()
+            .cull_offscreen()
+            .replay_scroll(|_, _, _| false)
+            .id("discover")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.discover_scroll)
+            .px(px(INSET))
+            .pt(px(content_top()))
+            .pb(px(bottom))
+            .flex()
+            .flex_col()
+            .gap(px(INSET))
+            .children(items)
+            .into_any_element()
     }
 
     /// The pick of the week on its own color, the app's brand when it has

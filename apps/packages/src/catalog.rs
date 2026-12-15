@@ -24,7 +24,7 @@ const ROOTS: [&str; 2] = ["/usr/share/swcatalog", "/usr/share/app-info"];
 /// The icon size taken, in pixels, then the others in order.
 const ICON_SIZES: [&str; 3] = ["128x128", "64x64", "48x48"];
 /// Bumped when what the cache keeps changes.
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 /// Markup inside a description's paragraphs.
 const INLINE: [&[u8]; 2] = [b"em", b"code"];
 
@@ -369,7 +369,9 @@ fn read<R: std::io::BufRead>(source: R, root: &Path, language: &str) -> Vec<App>
                     continue;
                 };
                 let parent = path.last().map(|(name, _)| name.as_slice());
-                let value = text.trim().to_owned();
+                // XML wraps long text across indented lines: one space between
+                // words, as it reads.
+                let value = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 text.clear();
                 let lang = lang.as_deref();
                 match (name.as_slice(), parent) {
@@ -501,7 +503,8 @@ mod tests {
     <name xml:lang="zh_CN">火狐</name>
     <summary>Fast &amp; private web browser</summary>
     <description>
-      <p>Browse the <em>whole</em> web.</p>
+      <p>Browse the <em>whole</em>
+         web.</p>
       <p xml:lang="de">Im Netz surfen.</p>
       <ul><li>Tabs</li><li>Add-ons</li></ul>
     </description>

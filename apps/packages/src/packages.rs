@@ -33,8 +33,8 @@ use denial_look_gpui::{
 use denial_packages::{Details, Found, Kind, Packages1Proxy, Plan};
 use futures_lite::StreamExt;
 use gpui::{
-    App, AsyncApp, Context, Entity, FocusHandle, Focusable, Font, ListState, Task, WeakEntity,
-    Window, actions, div, prelude::*, px,
+    App, AsyncApp, Context, Entity, FocusHandle, Focusable, Font, ListState, ScrollHandle, Task,
+    WeakEntity, Window, actions, div, prelude::*, px,
 };
 
 use crate::catalog::Catalog;
@@ -128,7 +128,6 @@ struct Pick {
 
 /// The lists of every screen; each keeps its scroll while another shows.
 struct Lists {
-    discover: ListState,
     search: ListState,
     updates: ListState,
     installed: ListState,
@@ -183,6 +182,8 @@ pub struct Packages {
     installed_others: Vec<Found>,
     page_items: Vec<PageItem>,
     lists: Lists,
+    /// Discover's scroll, kept while another tab shows.
+    discover_scroll: ScrollHandle,
 
     _service: Task<()>,
     _settings: Task<()>,
@@ -239,8 +240,8 @@ impl Packages {
             installed_apps: Vec::new(),
             installed_others: Vec::new(),
             page_items: Vec::new(),
+            discover_scroll: ScrollHandle::new(),
             lists: Lists {
-                discover: list_state(0),
                 search: list_state(0),
                 updates: list_state(0),
                 installed: list_state(0),
@@ -697,7 +698,6 @@ impl Packages {
             }
             items.extend((0..self.shelves.len()).map(DiscoverItem::Shelf));
         }
-        keep_count(&self.lists.discover, items.len());
         self.discover = items;
     }
 

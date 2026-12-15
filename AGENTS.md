@@ -18,7 +18,14 @@ that.
    by way of `denial_look_gpui::island_list`. `overflow_y_scroll` over a
    `Vec` of rows is never allowed. A scrolling `div` is only for a screen
    whose content is bounded, such as a form or a page with a fixed set of
-   islands.
+   islands, and it takes `.cull_offscreen()` and `.replay_scroll(...)`, as
+   Settings does: while only the scroll moves, our GPUI shows the last
+   frame moved instead of laying out and painting again. `list` has no
+   replay and lays out what is near the screen on every frame, so a
+   bounded screen with many elements scrolls better as a replaying `div`:
+   Packages' Discover, seven shelves of twelve tiles, missed a quarter of
+   its frames during a slow drag as a `list` and none as a replaying
+   `div`.
    A row that scrolls sideways inside a list, such as a shelf, takes
    `.restrict_scroll_to_axis()`: without it GPUI turns a vertical swipe
    over the row into sideways scrolling, and the list under it stalls.

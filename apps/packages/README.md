@@ -55,12 +55,15 @@ them, and an app's branding color colors its pick of the week.
 
 ## Performance
 
-Every screen is a virtual list (`denial_look_gpui::island_list`), and what
-it shows is worked out when the data changes, never while drawing; the
-sheet is its own entity, so a change's progress redraws only the sheet.
-Scrolling on the Edge 70, `phonewave/tools/phone-scroll-bench roadstr
-packages` (2026-12-15): the installed packages and a shelf's 125 apps at
-116 frames a second, 3.9 to 4.2 ms of CPU and 0.9 ms of GPU a frame.
+Discover, a fixed set of islands, scrolls in a view that culls what is
+far off screen and replays the last frame moved while only the scroll
+moves; every other screen is a virtual list
+(`denial_look_gpui::island_list`). What a screen shows is worked out when
+the data changes, never while drawing, and the sheet is its own entity, so
+a change's progress redraws only the sheet. On the Edge 70 (2026-12-15),
+slow drags on Discover drew every frame at 120 Hz (none of about 1,000
+missed); the installed list and a shelf's grid scroll at 3.9 to 4.2 ms of
+CPU a frame, missing about one frame in ten during a slow drag.
 
 ## Running it
 
