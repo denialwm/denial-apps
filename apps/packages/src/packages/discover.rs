@@ -2,6 +2,7 @@
 //! the shelves as a grid of cards; with a search, what it found. A card
 //! opens its apps one a row.
 
+use denial_look::mobile::CONTENT_EDGE;
 use denial_look::words::{fill, tr};
 use denial_look::{INSET, PRESSED_FILL, lerp_rgb, on, palette};
 use denial_look_gpui::{Icon, Item, Segment, color, control_fill, island, solid};
@@ -28,9 +29,6 @@ const CARD_PAD: f32 = 18.0;
 const CARD_GAP: f32 = 10.0;
 /// How far a card's color moves toward its own gray.
 const CARD_MUTE: f32 = 0.3;
-/// From everything Discover shows to the screen's edge: the colored cards
-/// and the pick want more than the 8 between smoke islands.
-const DISCOVER_EDGE: f32 = 12.0;
 const CARD_FACE: f32 = 34.0;
 const CARD_GHOST: f32 = 84.0;
 const PICK_TILE: f32 = 92.0;
@@ -75,7 +73,7 @@ impl Packages {
             // shelf and not Discover, as a vertical one moves only Discover.
             .restrict_scroll_to_axis()
             .track_scroll(&self.discover_scroll)
-            .px(px(DISCOVER_EDGE))
+            .px(px(CONTENT_EDGE))
             .pt(px(self.screen_top()))
             .pb(px(bottom))
             .flex()
@@ -300,20 +298,9 @@ impl Packages {
                 div()
                     .px(px(10.))
                     .pb(px(4.))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(px(20.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(tr("Essentials")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(secondary(&look))
-                            .child(tr("What most people install first")),
-                    ),
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(tr("Essentials")),
             )
             .children(rows)
     }

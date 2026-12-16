@@ -46,7 +46,9 @@ use std::time::{Duration, Instant};
 
 use futures_lite::FutureExt;
 
-use denial_look::mobile::{GROUP_HEIGHT, ScrollAway, bottom_inset, content_bottom};
+use denial_look::mobile::{
+    CONTENT_EDGE, GROUP_HEIGHT, ScrollAway, bottom_inset, content_bottom,
+};
 use denial_look::{INSET, Look, SettingsWatch, Tween, decelerate, ease_out_cubic, motion, stagger};
 use denial_look_gpui::input::{Submitted, TextInput};
 use denial_look_gpui::{
@@ -1817,7 +1819,7 @@ impl Settings {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .px(px(INSET))
+            .px(px(CONTENT_EDGE))
             .pt(px(denial_look::mobile::content_top()))
             .pb(px(self.list_bottom(now)))
             .flex()
@@ -1875,21 +1877,22 @@ impl Settings {
                 .opacity(fade.progress(now))
                 .child(chip(&self.look).child(note.clone()))
         });
-        let apply = self.apply_button(cx);
-        let dialog = self
-            .dialog
-            .as_ref()
-            .map(|(dialog, shown)| self.dialog_island(dialog, *shown, now, cx));
-        div()
+        let zone = div()
             .absolute()
             .left_0()
             .right_0()
             .bottom_0()
-            .px(px(INSET))
-            .pb(px(inset))
-            .children(notice)
-            .children(apply)
-            .children(dialog)
+            .children(notice);
+        match &self.dialog {
+            // On the window's edge, the whole width.
+            Some((dialog, shown)) => {
+                zone.child(self.dialog_sheet(dialog, *shown, now, inset, cx))
+            }
+            None => zone
+                .px(px(INSET))
+                .pb(px(inset))
+                .children(self.apply_button(cx)),
+        }
     }
 
     /// The button in the window's bottom corner while the shown page holds

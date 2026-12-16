@@ -1,14 +1,14 @@
-//! Dialogs on the gesture zone, rising in over the dimmed screen and riding
-//! on the keyboard while it is up: picking one option, confirming what
+//! Dialogs as sheets on the window's bottom edge, rising in over the dimmed
+//! screen, what they show riding on the keyboard while it is up: picking one option, confirming what
 //! cannot be undone, and the passwords and names Wi-Fi asks for.
 
 use denial_look::words::fill;
 use std::time::Instant;
 
 use denial_look::mobile::TOUCH;
-use denial_look::{Tween, decelerate, motion};
+use denial_look::{INSET, Tween, decelerate, motion};
 use denial_look_gpui::input::TextInput;
-use denial_look_gpui::{Icon, color, control_radius, modal_island, say, solid};
+use denial_look_gpui::{Icon, color, control_radius, modal_sheet, say, solid};
 use gpui::{
     Context, Div, Entity, Focusable, FontWeight, ObjectFit, SharedString, Stateful, Window, div,
     img, prelude::*, px,
@@ -37,22 +37,33 @@ fn shortest(security: Security) -> usize {
 }
 
 impl Settings {
-    pub(super) fn dialog_island(
+    /// The dialog as a sheet on the window's bottom edge, rising in. It
+    /// runs on under the gesture zone and the keyboard, and what it shows
+    /// stays `inset` above the edge: on the gesture zone, or on the keys.
+    pub(super) fn dialog_sheet(
         &self,
         dialog: &Dialog,
         shown: Tween,
         now: Instant,
+        inset: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let appear = decelerate(shown.segment(0, motion::DIM).progress(now));
-        let island = modal_island(&self.look)
-            .id("dialog")
+        modal_sheet(&self.look)
+            .id("dialog-sheet")
             .relative()
             .top(px(motion::BOTTOM_TRAVEL * (1.0 - appear)))
             .opacity(appear)
-            .flex()
-            .flex_col()
-            .on_click(|_, _, cx| cx.stop_propagation());
+            // What it shows stays where it was on a card a gutter in.
+            .px(px(INSET))
+            .pb(px(inset))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(self.dialog_island(dialog, cx))
+    }
+
+    /// What a dialog shows.
+    fn dialog_island(&self, dialog: &Dialog, cx: &mut Context<Self>) -> Stateful<Div> {
+        let island = div().id("dialog").flex().flex_col();
         match dialog {
             Dialog::Pick {
                 title,

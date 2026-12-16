@@ -278,6 +278,10 @@ pub mod mobile {
     /// Space between the on-screen keyboard and what rides on it: the
     /// gutter, as between any two islands.
     pub const KEYBOARD_GAP: f32 = super::INSET;
+    /// From a screen's content to the window's left and right edges: more
+    /// than the gutter between islands, so colored cards and islands don't
+    /// crowd the edge. The top group and the tab bar keep their own places.
+    pub const CONTENT_EDGE: f32 = 12.0;
     /// Smallest tappable control.
     pub const TOUCH: f32 = 48.0;
     /// Height of the top and of the bottom glass group.
