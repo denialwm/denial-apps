@@ -18,9 +18,9 @@ use denial_look::mobile::GESTURE_INSET;
 use denial_look::{Appearance, INSET, Look, SettingsWatch, Tween, decelerate, floating, motion, palette};
 use denial_look_gpui::{Icon, chip, color, icon, island, solid};
 use gpui::{
-    App, AsyncApp, AsyncWindowContext, ClickEvent, Context, FocusHandle, Focusable, Font, FontWeight, ObjectFit,
-    RenderImage, SharedString, Stateful, Subscription, Task, Transformation, WeakEntity, Window, actions, div, img,
-    prelude::*, px, radians, relative,
+    App, AsyncApp, AsyncWindowContext, ClickEvent, Context, FocusHandle, Focusable, Font, FontWeight, ListState,
+    ObjectFit, RenderImage, SharedString, Stateful, Subscription, Task, Transformation, WeakEntity, Window, actions,
+    div, img, prelude::*, px, radians, relative,
 };
 
 use braun::client::Info;
@@ -28,7 +28,7 @@ use braun::client::Info;
 use crate::engine::{Command, Commands, Event, Facing};
 use crate::library::{self, Loaded, Request};
 
-use gallery::Viewer;
+use gallery::{GridRow, Viewer};
 
 actions!(camera, [Back]);
 
@@ -148,7 +148,15 @@ pub struct Camera {
     full: Option<(PathBuf, Arc<RenderImage>)>,
     asked_full: Option<PathBuf>,
     viewer: Viewer,
+    /// The grid's rows, a day's caption or a row of its photos, worked out
+    /// when the photos change.
+    grid_rows: Vec<GridRow>,
+    grid_list: ListState,
+    /// The status bar's height over the window, where Camera lays itself
+    /// out under it.
+    status_top: f32,
 
+    _insets: Option<Subscription>,
     _events: Task<()>,
     _loaded: Task<()>,
     _settings: Task<()>,
@@ -182,6 +190,9 @@ impl Camera {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // On a phone the camera reaches the top of the screen: photos show
+        // under the status bar, and the bars sit below it.
+        let (status_top, insets) = denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
         let look = camera_look();
         let mut camera = Self {
             font: gpui::font(look.font_family(&cx.text_system().all_font_names())),
@@ -221,6 +232,10 @@ impl Camera {
             full: None,
             asked_full: None,
             viewer: Viewer::default(),
+            grid_rows: Vec::new(),
+            grid_list: denial_look_gpui::list_state(0),
+            status_top,
+            _insets: insets,
             _events: cx.spawn_in(window, async move |this, cx| Self::follow(this, events, cx).await),
             _loaded: cx.spawn_in(window, async move |this, cx| Self::follow_library(this, loaded, cx).await),
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
@@ -234,6 +249,7 @@ impl Camera {
         if let Some(newest) = camera.photos.first().cloned() {
             camera.ask_thumbnail(newest);
         }
+        camera.regroup();
         camera
     }
 
@@ -321,6 +337,7 @@ impl Camera {
                 self.developing = self.developing.saturating_sub(1);
                 if !self.photos.contains(&path) {
                     self.photos.insert(0, path.clone());
+                    self.regroup();
                     // The viewer keeps showing the photo it showed.
                     if self.screen != Screen::Camera {
                         self.viewer.index += 1;
@@ -549,7 +566,7 @@ impl Camera {
     /// pill above and the controls below.
     fn preview_bounds(&self, width: f32, height: f32) -> (f32, f32, f32, f32) {
         let aspect = self.aspect;
-        let above = 2.0 * INSET + BAR;
+        let above = self.status_top + 2.0 * INSET + BAR;
         let below = GESTURE_INSET + (SHUTTER + 2.0 * CHIP_ROOM);
         let room = (height - above - below).max(0.0);
         let mut preview_width = width - 2.0 * INSET;
@@ -912,7 +929,7 @@ impl Camera {
         let height = f32::from(size.height);
         let bounds = self.preview_bounds(f32::from(size.width), height);
         let below = bounds.1 + bounds.3;
-        let bar_top = ((bounds.1 - BAR) / 2.0).max(INSET);
+        let bar_top = ((bounds.1 - self.status_top - BAR) / 2.0 + self.status_top).max(self.status_top + INSET);
         div()
             .size_full()
             .relative()
@@ -950,7 +967,7 @@ impl Render for Camera {
         let screen = match self.screen {
             Screen::Camera => self.camera_screen(window, now, cx).into_any_element(),
             Screen::Viewer => self.viewer_screen(window, now, cx).into_any_element(),
-            Screen::Grid => self.grid_screen(window, cx).into_any_element(),
+            Screen::Grid => self.grid_screen(cx).into_any_element(),
         };
         div()
             .size_full()

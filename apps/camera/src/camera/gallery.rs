@@ -11,12 +11,13 @@ use denial_look::words::{fill, tr};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT};
+use denial_look::mobile::{CONTENT_EDGE, GESTURE_INSET, GROUP_HEIGHT, bottom_inset};
 use denial_look::{INSET, MIN_RADIUS, Look, Tween, decelerate, floating, lerp, motion, on, palette};
-use denial_look_gpui::{Icon, color, icon, island, shadow, solid};
+use denial_look_gpui::{Icon, color, icon, island, keep_count, modal_layer, modal_sheet, shadow, solid};
 use gpui::{
-    ClickEvent, Context, DispatchPhase, Div, FontWeight, HitboxBehavior, IntoElement, ObjectFit, Pixels, Point,
-    ScrollEvent, Stateful, Task, TouchDragEvent, TouchPhase, Window, canvas, div, img, prelude::*, px,
+    AnyElement, ClickEvent, Context, DispatchPhase, Div, FontWeight, HitboxBehavior, IntoElement, ObjectFit, Pixels,
+    Point, ScrollEvent, SharedString, Stateful, Task, TouchDragEvent, TouchPhase, Window, canvas, div, img, list,
+    prelude::*, px,
 };
 
 use super::{Camera, Screen};
@@ -50,6 +51,15 @@ const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
     "December",
 ];
+
+/// A row of the grid, as the grid list draws it.
+#[derive(Clone)]
+pub(super) enum GridRow {
+    /// The day the photos under it were taken.
+    Day(SharedString),
+    /// Up to `TILES_A_ROW` photos, as indices into the photos.
+    Tiles(std::ops::Range<usize>),
+}
 
 /// How the shown photo is zoomed: its scale over fitting the window, and
 /// how far its centre is from the window's, lp.
@@ -191,9 +201,8 @@ impl Camera {
     }
 
     pub(super) fn open_grid(&mut self, cx: &mut Context<Self>) {
-        for path in self.photos.clone() {
-            self.ask_thumbnail(path);
-        }
+        // Today and Yesterday may have moved on since the photos changed.
+        self.regroup();
         self.go(Screen::Grid, cx);
     }
 
@@ -455,6 +464,7 @@ impl Camera {
             return;
         }
         self.photos.remove(self.viewer.index);
+        self.regroup();
         if let Some(image) = self.thumbnails.remove(&path) {
             let _ = window.drop_image(image);
         }
@@ -483,7 +493,7 @@ impl Camera {
         let look = &self.look;
         smoke(look)
             .absolute()
-            .top(px(INSET))
+            .top(px(self.status_top + INSET))
             .left(px(INSET))
             .right(px(INSET))
             .h(px(GROUP_HEIGHT))
@@ -698,8 +708,9 @@ impl Camera {
         panel
     }
 
-    /// Delete's confirmation: an island above the gesture zone, the rest
-    /// dimmed.
+    /// Delete's confirmation: a sheet on the window's bottom edge, the
+    /// whole width, running on under the gesture zone while what it shows
+    /// stays above it, the rest dimmed and taking the touches around it.
     fn confirmation(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = &self.look;
         let button = |id: &'static str, label: &'static str| {
@@ -718,24 +729,21 @@ impl Camera {
         };
         let control = look.palette.control;
         let destructive = palette::DESTRUCTIVE;
-        div()
+        modal_layer(DIM)
             .id("dim")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(color(0x000000, DIM))
+            .flex()
+            .flex_col()
+            .justify_end()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.viewer.confirm = false;
                 cx.notify();
             }))
             .child(
-                smoke(look)
+                modal_sheet(look)
                     .id("confirm")
-                    .absolute()
-                    .left(px(INSET))
-                    .right(px(INSET))
-                    .bottom(px(GESTURE_INSET))
-                    .p(px(20.))
+                    .px(px(INSET + 20.))
+                    .pt(px(20.))
+                    .pb(px(bottom_inset(0.0) + 20.))
                     .flex()
                     .flex_col()
                     .gap(px(6.))
@@ -780,77 +788,98 @@ impl Camera {
             )
     }
 
-    pub(super) fn grid_screen(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = &self.look;
-        let width = f32::from(window.viewport_size().width) - 2.0 * INSET;
+    /// Works out the grid's rows from the photos: by the day they were
+    /// taken, newest first, a caption over each day's rows.
+    pub(super) fn regroup(&mut self) {
+        let labels: Vec<String> = self
+            .photos
+            .iter()
+            .map(|path| library::taken(path).map_or_else(|| tr("Earlier").to_string(), day))
+            .collect();
+        let mut rows = Vec::new();
+        let mut index = 0;
+        while index < labels.len() {
+            let label = &labels[index];
+            let end = (index + 1..labels.len()).find(|&next| labels[next] != *label).unwrap_or(labels.len());
+            rows.push(GridRow::Day(label.clone().into()));
+            for start in (index..end).step_by(TILES_A_ROW) {
+                rows.push(GridRow::Tiles(start..(start + TILES_A_ROW).min(end)));
+            }
+            index = end;
+        }
+        self.grid_rows = rows;
+        keep_count(&self.grid_list, self.grid_rows.len());
+    }
+
+    /// Row `ix` of the grid, its thumbnails asked for as it comes near the
+    /// screen.
+    fn grid_row(&mut self, ix: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.grid_rows.get(ix).cloned() else {
+            return div().into_any_element();
+        };
+        let last = ix + 1 == self.grid_rows.len();
+        let item = div()
+            .px(px(CONTENT_EDGE))
+            .when(ix == 0, |item| item.pt(px(self.status_top + INSET + GROUP_HEIGHT)))
+            .when(last, |item| item.pb(px(GESTURE_INSET + INSET)));
+        let tiles = match row {
+            GridRow::Day(label) => {
+                return item
+                    .pt(px(16.))
+                    .pb(px(8. + TILE_GAP))
+                    .child(div().px(px(4.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(label))
+                    .into_any_element();
+            }
+            GridRow::Tiles(tiles) => tiles,
+        };
+        for index in tiles.clone() {
+            self.ask_thumbnail(self.photos[index].clone());
+        }
+        let width = f32::from(window.viewport_size().width) - 2.0 * CONTENT_EDGE;
         let tile = (width - TILE_GAP * (TILES_A_ROW - 1) as f32) / TILES_A_ROW as f32;
         let radius = px(MIN_RADIUS);
-        // Photos by the day they were taken, newest first.
-        let mut days: Vec<(String, Vec<usize>)> = Vec::new();
-        for (index, path) in self.photos.iter().enumerate() {
-            let label = library::taken(path).map_or_else(|| tr("Earlier").to_string(), day);
-            match days.last_mut() {
-                Some((last, indices)) if *last == label => indices.push(index),
-                _ => days.push((label, vec![index])),
-            }
-        }
-        let sections = days.into_iter().map(|(label, indices)| {
-            let rows = indices.chunks(TILES_A_ROW).map(|row| {
-                div().flex().gap(px(TILE_GAP)).children(row.iter().map(|&index| {
-                    let path = &self.photos[index];
-                    div()
-                        .id(("tile", index))
-                        .flex_none()
-                        .size(px(tile))
-                        .rounded(radius)
-                        .bg(solid(look.palette.raised))
-                        .cursor_pointer()
-                        .active(|tile| tile.opacity(0.7))
-                        .children(
-                            self.thumbnails
-                                .get(path)
-                                .map(|thumbnail| img(thumbnail.clone()).size_full().rounded(radius).object_fit(ObjectFit::Cover)),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_viewer(index, true, window, cx)))
-                }))
-            });
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(TILE_GAP))
-                .child(
-                    div()
-                        .pt(px(16.))
-                        .pb(px(8.))
-                        .px(px(4.))
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(label),
-                )
-                .children(rows)
-        });
+        let raised = solid(self.look.palette.raised);
+        let next_is_tiles = matches!(self.grid_rows.get(ix + 1), Some(GridRow::Tiles(_)));
+        item.when(next_is_tiles, |item| item.pb(px(TILE_GAP)))
+            .child(div().flex().gap(px(TILE_GAP)).children(tiles.map(|index| {
+                div()
+                    .id(("tile", index))
+                    .flex_none()
+                    .size(px(tile))
+                    .rounded(radius)
+                    .bg(raised)
+                    .cursor_pointer()
+                    .active(|tile| tile.opacity(0.7))
+                    .children(
+                        self.thumbnails
+                            .get(&self.photos[index])
+                            .map(|thumbnail| img(thumbnail.clone()).size_full().rounded(radius).object_fit(ObjectFit::Cover)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_viewer(index, true, window, cx)))
+            })))
+            .into_any_element()
+    }
+
+    pub(super) fn grid_screen(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = &self.look;
         let count = match self.photos.len() {
             1 => tr("1 photo").to_string(),
             count => fill("{count} photos", &[("count", &count.to_string())]),
         };
-        let content = div()
-            .id("grid")
-            .absolute()
-            .inset_0()
-            .overflow_y_scroll()
-            .px(px(INSET))
-            .pt(px(INSET + GROUP_HEIGHT))
-            .pb(px(GESTURE_INSET + INSET))
-            .children(sections)
-            .when(self.photos.is_empty(), |content| {
-                content.child(
-                    island(look)
-                        .mt(px(16.))
-                        .p(px(16.))
-                        .text_size(px(15.))
-                        .child(tr("No photos yet. The ones you take appear here.")),
-                )
-            });
+        let content = if self.photos.is_empty() {
+            div()
+                .absolute()
+                .inset_0()
+                .px(px(CONTENT_EDGE))
+                .pt(px(self.status_top + INSET + GROUP_HEIGHT + 16.))
+                .child(island(look).p(px(16.)).text_size(px(15.)).child(tr("No photos yet. The ones you take appear here.")))
+                .into_any_element()
+        } else {
+            list(self.grid_list.clone(), cx.processor(|this, ix: usize, window, cx| this.grid_row(ix, window, cx)))
+                .absolute()
+                .inset_0()
+                .into_any_element()
+        };
         div()
             .size_full()
             .relative()
