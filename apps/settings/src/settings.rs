@@ -47,12 +47,12 @@ use std::time::{Duration, Instant};
 use futures_lite::FutureExt;
 
 use denial_look::mobile::{
-    CONTENT_EDGE, GROUP_HEIGHT, ScrollAway, bottom_inset, content_bottom,
+    CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, ScrollAway, bottom_inset, content_bottom,
 };
 use denial_look::{INSET, Look, SettingsWatch, Tween, decelerate, ease_out_cubic, motion, stagger};
 use denial_look_gpui::input::{Submitted, TextInput};
 use denial_look_gpui::{
-    Icon, backing, chip, color, control_radius, glass_group, icon, say, shadow, solid,
+    Icon, backing, chip, color, control_radius, glass_group, icon, modal_layer, say, shadow, solid,
 };
 use gpui::{
     AnyElement, App, AsyncApp, Context, Div, ElementId, Entity, FocusHandle, Focusable, Font,
@@ -1824,7 +1824,7 @@ impl Settings {
             .pb(px(self.list_bottom(now)))
             .flex()
             .flex_col()
-            .gap(px(INSET))
+            .gap(px(ISLAND_GAP))
             .children(
                 parts
                     .into_iter()
@@ -1856,6 +1856,14 @@ impl Settings {
             );
         if layer.live() {
             layer_div = layer_div
+                // Under a dialog the screen only dims; this takes the touches
+                // over it, so a tap that closes the dialog never also moves
+                // the slider or presses the row under the finger.
+                .when(self.dialog.is_some(), |layer_div| {
+                    layer_div.child(modal_layer(0.0).id("dialog-dim").on_click(
+                        cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
+                    ))
+                })
                 .child(self.bottom_zone(bottom_inset(self.keyboard.height(now)), now, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)));
         }
