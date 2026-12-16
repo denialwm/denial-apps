@@ -113,6 +113,24 @@ pub fn modal_island(look: &Look) -> Div {
         .occlude()
 }
 
+/// A sheet that slides in from the window's bottom edge: a modal island
+/// anchored to that edge, the whole width, its top corners rounded and its
+/// edge only along the top. It runs under the gesture zone, so what it
+/// shows keeps `mobile::GESTURE_INSET` clear at its bottom. Put it on a
+/// [`modal_layer`] with its content at the bottom.
+pub fn modal_sheet(look: &Look) -> Div {
+    let sheet = div()
+        .bg(island_fill(look))
+        .rounded_t(px(look.group_radius()))
+        .shadow(shadow(look))
+        .backdrop_blur(px(floating::BACKDROP_BLUR))
+        .occlude();
+    match island_edge(look) {
+        Some(edge) => sheet.border_t(px(floating::EDGE_WIDTH)).border_color(edge),
+        None => sheet,
+    }
+}
+
 /// What a dialog or a sheet rides on: the whole window, dimmed by `dim`
 /// (`motion::DIM_ALPHA` when shown), taking every touch, so nothing under
 /// it scrolls or answers while it is up.

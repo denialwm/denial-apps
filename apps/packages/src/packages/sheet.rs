@@ -12,7 +12,7 @@ use denial_look::mobile::GESTURE_INSET;
 use denial_look::words::{fill, tr};
 use denial_look::{INSET, Look, Tween, decelerate, ease_in, lerp, motion};
 use denial_look_gpui::{
-    Icon, control_fill, icon, keep_count, list_state, modal_island, modal_layer, solid,
+    Icon, control_fill, icon, keep_count, list_state, modal_layer, modal_sheet, solid,
 };
 use denial_packages::{CHANGED, Kind, Packages1Proxy, Plan};
 use gpui::{
@@ -320,10 +320,10 @@ impl Sheet {
     /// How far the sheet is pushed down from its place, and how dark the
     /// window is under it, 0 to 1.
     fn travel(&self, height: f32, window_height: f32, now: Instant) -> (f32, f32) {
-        // Below the window's edge: its height, the gesture zone and the
-        // gutter, or the whole window before it was laid out.
+        // Below the window's edge: its height and its shadow, or the whole
+        // window before it was laid out.
         let away = if height > 0.0 {
-            height + GESTURE_INSET + INSET
+            height + INSET
         } else {
             window_height
         };
@@ -367,7 +367,8 @@ impl Render for Sheet {
             .gap(px(8.))
             .px(px(18.))
             .pt(px(18.))
-            .pb(px(14.))
+            // The sheet runs under the gesture zone.
+            .pb(px(14. + GESTURE_INSET))
             .child(
                 div()
                     .text_size(px(20.))
@@ -572,7 +573,7 @@ impl Render for Sheet {
         denial_look_gpui::motion::drive(window, self.moving(now));
         let laid_out = self.laid_out.clone();
         let planned = !matches!(self.state, State::Planning);
-        let island = modal_island(&look)
+        let island = modal_sheet(&look)
             .on_children_prepainted(move |bounds, _, _| {
                 if let Some(bounds) = bounds.first() {
                     laid_out.set((f32::from(bounds.size.height), planned));
@@ -588,8 +589,6 @@ impl Render for Sheet {
             .flex()
             .flex_col()
             .justify_end()
-            .px(px(INSET))
-            .pb(px(GESTURE_INSET + INSET))
             .child(div().id("dim").absolute().inset_0().when(closable, |dim| {
                 dim.on_click(cx.listener(|sheet, _, _, cx| sheet.close(cx)))
             }))
