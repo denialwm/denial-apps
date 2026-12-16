@@ -11,12 +11,12 @@
 //! On the desktop it is an app window, as Settings is: Denial frames,
 //! rounds and frosts it, and opens it pinned above every window, centered
 //! and without the keyboard (its `own_dialogs`). On a phone
-//! (`DENIAL_SHELL_PROFILE=mobile`) it is a layer-shell overlay across the
-//! screen: the shell centers it above the keyboard, dims the rest and draws
-//! the phone's window glass under all of it. Denial leaves a layer surface
-//! at the shell's scale, so there the dialog takes the apps scale itself.
-//! There the card is an island of the mobile materials, as Settings'
-//! dialogs are.
+//! (`DENIAL_SHELL_PROFILE=mobile`) it is a layer-shell overlay the
+//! screen's whole width: the shell sets it on the screen's bottom edge, or
+//! on the keyboard while it is up, dims the rest and draws the phone's
+//! window glass under all of it. Denial leaves a layer surface at the
+//! shell's scale, so there the dialog takes the apps scale itself. There
+//! the card is a sheet of the mobile materials, as Settings' dialogs are.
 
 mod access;
 mod chooser;
@@ -25,7 +25,7 @@ mod prompt;
 
 use std::time::Duration;
 
-use denial_look::{Appearance, Look, floating};
+use denial_look::{Appearance, Look, floating, mobile};
 use denial_look_gpui::{color, solid};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{
@@ -40,8 +40,6 @@ actions!(polkit_dialog, [Cancel, Confirm]);
 
 /// The desktop window's width, and its height until the card is laid out.
 const DESKTOP_SIZE: (f32, f32) = (520.0, 320.0);
-/// The gap a phone leaves at each side of the card, in the screen's units.
-const PHONE_MARGIN: f32 = 24.0;
 /// A window whose first message does not come within this long opens
 /// anyway.
 const REVEAL_DEADLINE: Duration = Duration::from_millis(900);
@@ -246,8 +244,7 @@ impl Frame {
     fn window_options(&self, namespace: &str, title: &str) -> WindowOptions {
         // Both take the card's height once it is laid out.
         let (bounds, kind) = if self.phone {
-            // Across the screen less the gutters.
-            let margin = px(PHONE_MARGIN);
+            // A sheet across the whole screen.
             (
                 size(px(0.), px(360.)),
                 WindowKind::LayerShell(LayerShellOptions {
@@ -256,7 +253,7 @@ impl Frame {
                     anchor: Anchor::LEFT | Anchor::RIGHT,
                     exclusive_zone: None,
                     exclusive_edge: None,
-                    margin: Some((px(0.), margin, px(0.), margin)),
+                    margin: None,
                     // On top, but never a keyboard grab: an exclusive layer
                     // takes every key, wherever the user is typing.
                     keyboard_interactivity: KeyboardInteractivity::OnDemand,
@@ -290,7 +287,7 @@ impl Frame {
     }
 
     /// The shell's panel radius, which the phone's glass under the card
-    /// takes too.
+    /// takes too, on its top corners.
     fn card_radius(&self) -> f32 {
         let roundness = self.look.window_radius / 20.0;
         (28.0 * roundness).clamp(8.0, 44.0)
@@ -329,9 +326,10 @@ impl Frame {
     const HOVERED: f32 = 0.06;
 
     /// The card, holding `content`: the whole window, which takes its
-    /// height. A phone's card is an island with the panel radius, as the
-    /// shell's glass under it; Denial frames, rounds and frosts the desktop
-    /// window itself. `shake` moves the content sideways within the card.
+    /// height. A phone's card is a sheet on the screen's bottom edge, its
+    /// top corners rounded with the panel radius as the shell's glass under
+    /// it, and what it shows clear of the gesture zone; Denial frames,
+    /// rounds and frosts the desktop window itself. `shake` moves the content sideways within the card.
     fn canvas(&self, shake: f32, content: Div, window: &mut Window) -> Div {
         let look = &self.look;
         let material = self.material;
@@ -362,10 +360,13 @@ impl Frame {
             .child(content.relative().left(px(shake)))
             .child(fit);
         if self.phone {
-            card = card.rounded(px(self.card_radius()));
+            card = card
+                .rounded_t(px(self.card_radius()))
+                .px(px(22.0 + denial_look::INSET))
+                .pb(px(20.0 + mobile::GESTURE_INSET));
             if material.alpha < 1.0 || look.appearance == Appearance::Light {
                 card = card
-                    .border(px(floating::EDGE_WIDTH))
+                    .border_t(px(floating::EDGE_WIDTH))
                     .border_color(color(look.palette.foreground, look.palette.edge_alpha));
             }
         }

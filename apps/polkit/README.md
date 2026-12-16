@@ -29,12 +29,12 @@ never shows empty, and takes the card's height.
   (`own_dialogs` in its compositor) and opens their windows pinned above
   every window, centered and without the keyboard. They move as every
   window does.
-- **Phone** (`DENIAL_SHELL_PROFILE=mobile`). A layer-shell overlay across
-  the screen less an 8 lp gutter each side. The shell centers it between
-  the status bar and the keyboard, dims the rest and draws the phone's
-  window glass under all of it, rounded with its panel radius, which the
-  card takes too. The card is an island of `MOBILE_APP_MATERIALS.md`, as
-  Settings' dialogs are; its buttons share the row.
+- **Phone** (`DENIAL_SHELL_PROFILE=mobile`). A layer-shell overlay the
+  screen's whole width, a sheet as Settings' dialogs are. The shell sets it
+  on the screen's bottom edge, or on the keyboard while it is up, dims the
+  rest and draws the phone's window glass under all of it, its top corners
+  rounded with its panel radius, which the card takes too. What the card
+  shows stays clear of the gesture zone; its buttons share the row.
 
 The look comes from Denial's settings and the wallpaper accent through
 `denial-look`, read once when the dialog opens. Escape and the Back gesture
