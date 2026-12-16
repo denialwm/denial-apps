@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
-use denial_look::mobile::{GROUP_HEIGHT, content_bottom, content_top};
+use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, content_bottom, content_top};
 use denial_look::words::fill;
 use denial_look::{INSET, Look, SettingsWatch, Tween, decelerate, ease_out_cubic, motion, stagger};
 use denial_look_gpui::{backing, control_fill, glass_group, island, say, solid};
@@ -108,6 +108,9 @@ pub struct Sensors {
     _steiner: Task<()>,
     _graph: Task<()>,
     _device: Task<()>,
+    /// The status bar's height over the window, where Sensors lays itself
+    /// out under it.
+    status_top: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -133,7 +136,7 @@ impl Sensors {
                 }
             }
         });
-        let subscriptions =
+        let mut subscriptions =
             vec![
                 cx.observe_window_visibility(window, |this, visibility, _, cx| {
                     this.visible = visibility.is_visible();
@@ -141,6 +144,9 @@ impl Sensors {
                     cx.notify();
                 }),
             ];
+        let (status_top, insets) =
+            denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
+        subscriptions.extend(insets);
         Self {
             turn: Glide::new(0.0, &look),
             tablet: false,
@@ -165,6 +171,7 @@ impl Sensors {
                     cx.notify();
                 });
             }),
+            status_top,
             _subscriptions: subscriptions,
         }
     }
@@ -661,7 +668,7 @@ impl Sensors {
         });
         div()
             .absolute()
-            .top(px(INSET))
+            .top(px(self.status_top + INSET))
             .left(px(INSET))
             .right(px(INSET))
             .h(px(GROUP_HEIGHT))
@@ -692,13 +699,15 @@ impl Render for Sensors {
             .id("content")
             .size_full()
             .overflow_y_scroll()
-            .px(px(INSET))
-            .pt(px(content_top()))
+            .px(px(CONTENT_EDGE))
+            // The page reaches the window's top, so it scrolls under the
+            // top group and the status bar.
+            .pt(px(self.status_top + INSET + content_top()))
             .pb(px(content_bottom(0.0, 0.0, 0.0)))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(INSET))
+            .gap(px(ISLAND_GAP))
             .children(
                 self.islands(now)
                     .into_iter()
@@ -714,17 +723,7 @@ impl Render for Sensors {
             .bg(backing(&self.look))
             .font(self.font.clone())
             .text_color(solid(self.look.palette.foreground))
-            // Above the top group the gutter stays on the backing, which
-            // Denial paints the status strip with.
-            .child(
-                div()
-                    .absolute()
-                    .top(px(INSET))
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .child(content),
-            )
+            .child(content)
             .child(self.top_group())
     }
 }
