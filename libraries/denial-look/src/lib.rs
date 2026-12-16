@@ -51,6 +51,15 @@ pub mod palette {
         /// frost less than this, so secondary text on an island keeps 4.5:1
         /// even over white frost (black frost in the light appearance).
         pub island_floor: f32,
+        /// Islands lit as panes: the foreground at this alpha over a ground
+        /// at least `ground_floor` deep, so islands read lighter than the
+        /// gutters, as they do in the light appearance, where the glass is
+        /// white. Zero keeps islands as deeper glass than the ground.
+        pub pane_lift: f32,
+        /// The window backing never tints the frost less than this while
+        /// islands are lit panes: deep enough that a lit island still keeps
+        /// secondary text at 4.5:1 over white frost.
+        pub ground_floor: f32,
         /// Black at this alpha under floating groups and islands.
         pub shadow_alpha: f32,
         /// Foreground at this alpha on the edge of groups and chips.
@@ -72,6 +81,8 @@ pub mod palette {
         group_floor: 0.30,
         chip_floor: 0.50,
         island_floor: 0.72,
+        pane_lift: 0.06,
+        ground_floor: 0.77,
         shadow_alpha: 0.18,
         edge_alpha: 0.12,
         island_edge_alpha: 0.0,
@@ -90,6 +101,8 @@ pub mod palette {
         group_floor: 0.50,
         chip_floor: 0.70,
         island_floor: 0.86,
+        pane_lift: 0.0,
+        ground_floor: 0.0,
         shadow_alpha: 0.08,
         edge_alpha: 0.10,
         island_edge_alpha: 0.10,
@@ -555,13 +568,16 @@ impl Look {
         self.interface_radius.max(MIN_RADIUS)
     }
 
-    /// The window backing: the glass tint at window opacity, or opaque canvas
-    /// at 1.0. Color and alpha.
+    /// The window backing: the glass tint at window opacity, never below
+    /// the ground floor, or opaque canvas at 1.0. Color and alpha.
     pub fn backing(&self) -> (u32, f32) {
         if self.window_alpha >= 1.0 {
             (self.palette.canvas, 1.0)
         } else {
-            (self.palette.glass, self.window_alpha)
+            (
+                self.palette.glass,
+                self.window_alpha.max(self.palette.ground_floor),
+            )
         }
     }
 
@@ -571,12 +587,16 @@ impl Look {
         self.panel_alpha.max(self.palette.group_floor)
     }
 
-    /// An island's fill, color and alpha: the glass tint at app-panel
+    /// An island's fill, color and alpha: a lit pane where the palette lifts
+    /// islands (the dark appearance), otherwise the glass tint at app-panel
     /// opacity, deep enough that window and island together reach the island
     /// floor; opaque raised in an opaque window.
     pub fn island_fill(&self) -> (u32, f32) {
         if self.window_alpha >= 1.0 {
             return (self.palette.raised, 1.0);
+        }
+        if self.palette.pane_lift > 0.0 {
+            return (self.palette.foreground, self.palette.pane_lift);
         }
         let floor = 1.0 - (1.0 - self.palette.island_floor) / (1.0 - self.window_alpha);
         (
@@ -865,17 +885,18 @@ mod tests {
             }))
         };
         let shared = look(serde_json::json!({ "opacity": 0.19 }));
-        assert_eq!(shared.backing(), (palette::DARK.glass, 0.19));
+        assert_eq!(shared.backing(), (palette::DARK.glass, palette::DARK.ground_floor));
         assert_eq!(shared.panel_alpha, 0.19);
         let own = look(serde_json::json!({ "opacity": 0.19, "windowOpacity": 0.6 }));
-        assert_eq!(own.backing(), (palette::DARK.glass, 0.6));
-        assert_eq!(look(serde_json::json!({})).backing().1, GLASS_OPACITY);
+        assert_eq!(own.backing(), (palette::DARK.glass, palette::DARK.ground_floor));
+        let deep = look(serde_json::json!({ "windowOpacity": 0.9 }));
+        assert_eq!(deep.backing(), (palette::DARK.glass, 0.9));
 
         // Omitting transparencyMode defaults to glass, matching the shell.
         let omitted = Look::from_settings(&serde_json::json!({
             "appearance": { "glass": { "windowOpacity": 0.5, "appPanelOpacity": 0.4 } }
         }));
-        assert_eq!(omitted.backing(), (palette::DARK.glass, 0.5));
+        assert_eq!(omitted.window_alpha, 0.5);
         assert_eq!(omitted.panel_alpha, 0.4);
 
         let off = Look::from_settings(&serde_json::json!({
@@ -921,7 +942,8 @@ mod tests {
         assert_eq!(dark.appearance, Appearance::Dark);
         assert_eq!(light.group_alpha(), 0.50);
         assert_eq!(dark.chip_alpha(), 0.50);
-        assert_eq!(dark.backing(), (0x000000, 0.4));
+        assert_eq!(dark.backing(), (0x000000, palette::DARK.ground_floor));
+        assert_eq!(light.backing(), (0xFFFFFF, 0.4));
         for look in [light, dark] {
             assert!(contrast(look.accent_text, look.palette.canvas) >= ACCENT_TEXT_CONTRAST);
         }
