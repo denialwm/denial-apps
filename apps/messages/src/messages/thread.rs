@@ -4,7 +4,7 @@
 use denial_look::words::tr;
 use std::time::Instant;
 
-use denial_look::mobile::{AVATAR_SMALL, COMPOSER_HEIGHT, TOUCH, content_top};
+use denial_look::mobile::{AVATAR_SMALL, COMPOSER_HEIGHT, TOUCH};
 use denial_look::{INSET, MIN_RADIUS, ease_out_cubic, motion};
 use denial_look_gpui::{Icon, chip, glass_island, icon, island_run, lifted, solid};
 use gpui::{
@@ -86,7 +86,7 @@ impl Messages {
                 place(
                     div()
                         .px(px(SIDE))
-                        .when(ix == 0, |item| item.pt(px(content_top())))
+                        .when(ix == 0, |item| item.pt(px(this.screen_top())))
                         .when(ix + 1 == count, |item| item.pb(px(this.thread_bottom(now))))
                         .child(item),
                     Motion::STILL,

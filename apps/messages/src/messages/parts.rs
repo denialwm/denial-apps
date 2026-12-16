@@ -280,13 +280,7 @@ impl Messages {
 
     /// The dialog that asks before something that cannot be undone, in the
     /// bottom zone.
-    pub(super) fn dialog(
-        &self,
-        confirm: &Confirm,
-        lift: denial_look::Tween,
-        now: Instant,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    pub(super) fn dialog(&self, confirm: &Confirm, cx: &mut Context<Self>) -> Div {
         let (title, consequence, action, glyph) = match confirm {
             Confirm::DeleteMessage(id) => {
                 let peer = self.message_peer(*id).unwrap_or_default();
@@ -315,19 +309,14 @@ impl Messages {
             ),
         };
         let shown = confirm.clone();
-        let appear = denial_look::decelerate(lift.segment(0, motion::DIM).progress(now));
-        island(&self.look)
-            .id("dialog")
-            .relative()
-            .top(px(motion::BOTTOM_TRAVEL * (1.0 - appear)))
-            .opacity(appear)
+        // Where it was on its own island, a gutter in from the sheet's sides.
+        div()
             .flex()
             .flex_col()
             .gap(px(7.))
             .px(px(20.))
             .pt(px(21.))
             .pb(px(16.))
-            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .text_size(px(20.))

@@ -5,12 +5,14 @@
 use denial_look::words::tr;
 use std::time::Instant;
 
-use denial_look::mobile::{AVATAR, content_top};
+use denial_look::mobile::{AVATAR, CONTENT_EDGE, ISLAND_GAP};
 use denial_look::{INSET, MIN_RADIUS};
 use denial_look_gpui::{
     Icon, chip, color, control_fill, control_radius, icon, island, island_run, lifted, solid,
 };
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, list, prelude::*, px,
+};
 
 use super::parts::{Face, Fill, ICON, place};
 use super::{Held, Layer, Messages, Screen};
@@ -110,24 +112,31 @@ impl Messages {
             Some(tr("Made-up chats to try the app. Nothing in them is sent").into()),
             sample_toggle,
         ));
-        let parts: [Div; 6] = [
-            self.chip_row(tr("Sending")),
-            sending,
-            self.chip_row(tr("Blocked numbers")),
-            blocked,
-            self.chip_row(tr("Try it")),
-            samples,
+        // A caption keeps the gutter to the island it names; the gap is
+        // between sections.
+        let section = |caption: Div, island: Div| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(INSET))
+                .child(caption)
+                .child(island)
+        };
+        let parts: [Div; 3] = [
+            section(self.chip_row(tr("Sending")), sending),
+            section(self.chip_row(tr("Blocked numbers")), blocked),
+            section(self.chip_row(tr("Try it")), samples),
         ];
         div()
             .id("settings")
             .size_full()
             .overflow_y_scroll()
-            .px(px(INSET))
-            .pt(px(content_top()))
+            .px(px(CONTENT_EDGE))
+            .pt(px(self.screen_top()))
             .pb(px(self.list_bottom(Instant::now())))
             .flex()
             .flex_col()
-            .gap(px(INSET))
+            .gap(px(ISLAND_GAP))
             .children(
                 parts
                     .into_iter()
@@ -153,79 +162,102 @@ impl Messages {
                 None,
             );
             return div()
-                .px(px(INSET))
-                .pt(px(content_top()))
+                .px(px(CONTENT_EDGE))
+                .pt(px(self.screen_top()))
                 .child(place(island, self.item_motion(layer, 0, false, now)))
                 .into_any_element();
         }
-        let items: Vec<_> = self
-            .blocked_messages
-            .iter()
-            .enumerate()
-            .map(|(ix, (id, sender, text, time))| {
-                let held = Held::Message(*id);
-                let lift = self.lift(&held, now);
-                let mut bubble = island_run(&self.look)
-                    .id(("blocked", *id as usize))
-                    .max_w_full()
-                    .rounded(px(self.look.bubble_radius()))
-                    .rounded_bl(px(MIN_RADIUS))
-                    .px(px(14.))
-                    .py(px(9.))
-                    .line_height(gpui::relative(1.4))
-                    .child(text.clone());
-                if let Some(t) = lift {
-                    bubble = bubble.shadow(lifted(t));
-                }
-                if layer.live() {
-                    bubble = bubble.on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.dismiss(cx);
-                    }));
-                    bubble = self.holdable(bubble, held, cx);
-                }
-                let under = match lift {
-                    Some(_) => self.action_group(now, self.copy_delete(*id, cx).into()),
-                    None => chip(&self.look).child(format!(
-                        "{} · {}",
-                        self.people.name(sender),
-                        data::full_time(*time, data::now())
-                    )),
+        let bottom = self.list_bottom(now);
+        let first = self.blocked_list.logical_scroll_top().item_ix;
+        list(
+            self.blocked_list.clone(),
+            cx.processor(move |this, ix: usize, _, cx| {
+                let now = Instant::now();
+                let count = this.blocked_messages.len();
+                let Some(item) = this.blocked_item(ix, layer, now, cx) else {
+                    return div().into_any_element();
                 };
-                let item = div()
-                    .pt(px(9.))
-                    .flex()
-                    .items_end()
-                    .gap(px(INSET))
-                    .child(self.avatar(sender, AVATAR))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .items_start()
-                            .gap(px(4.))
-                            .child(bubble)
-                            .child(under),
-                    );
-                place(item, self.item_motion(layer, ix, lift.is_some(), now))
-            })
-            .collect();
-        div()
-            .id("blocked-folder")
-            .size_full()
-            .overflow_y_scroll()
-            .px(px(INSET))
-            .pt(px(content_top() - INSET))
-            .pb(px(self.list_bottom(Instant::now())))
-            .children(items)
-            .into_any_element()
+                let held = this.blocked_messages[ix].0;
+                let lifted = this.lift(&Held::Message(held), now).is_some();
+                place(
+                    div()
+                        .px(px(CONTENT_EDGE))
+                        .when(ix == 0, |item| item.pt(px(this.screen_top() - INSET)))
+                        .when(ix + 1 == count, |item| item.pb(px(bottom)))
+                        .child(item),
+                    this.item_motion(layer, ix.saturating_sub(first), lifted, now),
+                )
+                .into_any_element()
+            }),
+        )
+        .size_full()
+        .into_any_element()
+    }
+
+    /// Message `ix` of the blocked folder: its sender's avatar, the bubble,
+    /// and under it its sender and time on a chip, or its actions while it
+    /// is held.
+    fn blocked_item(
+        &self,
+        ix: usize,
+        layer: Layer,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (id, sender, text, time) = self.blocked_messages.get(ix)?;
+        let held = Held::Message(*id);
+        let lift = self.lift(&held, now);
+        let mut bubble = island_run(&self.look)
+            .id(("blocked", *id as usize))
+            .max_w_full()
+            .rounded(px(self.look.bubble_radius()))
+            .rounded_bl(px(MIN_RADIUS))
+            .px(px(14.))
+            .py(px(9.))
+            .line_height(gpui::relative(1.4))
+            .child(text.clone());
+        if let Some(t) = lift {
+            bubble = bubble.shadow(lifted(t));
+        }
+        if layer.live() {
+            bubble = bubble.on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.dismiss(cx);
+            }));
+            bubble = self.holdable(bubble, held, cx);
+        }
+        let under = match lift {
+            Some(_) => self.action_group(now, self.copy_delete(*id, cx).into()),
+            None => chip(&self.look).child(format!(
+                "{} · {}",
+                self.people.name(sender),
+                data::full_time(*time, data::now())
+            )),
+        };
+        Some(
+            div()
+                .pt(px(9.))
+                .flex()
+                .items_end()
+                .gap(px(INSET))
+                .child(self.avatar(sender, AVATAR))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(4.))
+                        .child(bubble)
+                        .child(under),
+                ),
+        )
     }
 
     /// A section chip over an island of rows.
     fn chip_row(&self, label: &'static str) -> Div {
-        div().pt(px(6.)).flex().child(chip(&self.look).child(label))
+        div().flex().child(chip(&self.look).child(label))
     }
 
     /// A setting: its icon tile, its label and what it says, and its control.

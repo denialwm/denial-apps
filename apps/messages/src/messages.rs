@@ -23,17 +23,19 @@ use ::messages::dmail::{
 };
 use denial_contacts::{Contacts, Watch, dialable, same_number};
 use denial_look::mobile::{
-    COMPOSER_HEIGHT, GROUP_HEIGHT, ScrollAway, bottom_inset, content_bottom,
+    COMPOSER_HEIGHT, GROUP_HEIGHT, ISLAND_GAP, ScrollAway, bottom_inset, content_bottom,
+    content_top,
 };
 use denial_look::{
     INSET, Look, SettingsWatch, Tween, decelerate, ease_in_cubic, ease_out_cubic, motion, stagger,
 };
-use denial_look_gpui::{Icon, backing, glass_group, solid};
+use denial_look_gpui::{Icon, backing, glass_group, modal_layer, modal_sheet, solid};
 use futures_lite::{Stream, StreamExt};
 use gpui::{
     AnyElement, App, AsyncApp, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Font,
     FontFallbacks, Image, ImageSource, KeyboardInset, ListAlignment, ListOffset, ListState,
-    SharedString, Subscription, Task, WeakEntity, Window, actions, canvas, div, prelude::*, px,
+    SharedString, Stateful, Subscription, Task, WeakEntity, Window, actions, canvas, div,
+    prelude::*, px,
 };
 
 use crate::data::{self, Conversation, Message};
@@ -328,6 +330,9 @@ pub struct Messages {
     /// The top group leaves as the conversations scroll on, and comes back
     /// as they scroll back.
     top_away: ScrollAway,
+    /// The status bar's height over the window, where Messages lays itself
+    /// out under it.
+    status_top: f32,
     overlay: Option<(Overlay, Tween)>,
     /// A short note above the bottom zone, until its task hides it.
     notice: Option<(SharedString, Tween, Task<()>)>,
@@ -342,6 +347,8 @@ pub struct Messages {
     archive: ListState,
     found: ListState,
     candidates: ListState,
+    /// The blocked folder's messages.
+    blocked_list: ListState,
     /// The open thread, one item per message, kept at the bottom like a chat.
     thread_list: ListState,
     /// What each list's items are, as of the last frame: indices into
@@ -392,6 +399,9 @@ impl Messages {
                 this.keyboard_moved(window.keyboard_inset(), window, cx)
             }));
         }
+        let (status_top, insets) =
+            denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
+        subscriptions.extend(insets);
         let thread_list = ListState::new(0, ListAlignment::Bottom, px(600.));
         let view = cx.weak_entity();
         thread_list.set_scroll_handler(move |event, _, cx| {
@@ -448,6 +458,7 @@ impl Messages {
             samples,
             searching: false,
             top_away: ScrollAway::default(),
+            status_top,
             overlay: None,
             notice: None,
             screen,
@@ -458,6 +469,7 @@ impl Messages {
             archive: ListState::new(0, ListAlignment::Top, px(600.)),
             found: ListState::new(0, ListAlignment::Bottom, px(600.)),
             candidates: ListState::new(0, ListAlignment::Bottom, px(600.)),
+            blocked_list: ListState::new(0, ListAlignment::Top, px(600.)),
             thread_list,
             shown: Vec::new(),
             archived_shown: Vec::new(),
@@ -1167,6 +1179,7 @@ impl Messages {
     /// Removes a message dmail deleted, from its thread or the blocked folder.
     fn forget(&mut self, id: u64) {
         self.blocked_messages.retain(|row| row.0 != id);
+        denial_look_gpui::keep_count(&self.blocked_list, self.blocked_messages.len());
         let open = self.open_thread();
         for (index, conversation) in self.conversations.iter_mut().enumerate() {
             if let Some(at) = conversation.messages.iter().position(|m| m.id == id) {
@@ -1245,6 +1258,7 @@ impl Messages {
             let rows = dmail.list_blocked_messages(0, BLOCKED_PAGE).await;
             let _ = this.update(cx, |view, cx| match rows {
                 Ok(rows) => {
+                    view.blocked_list.reset(rows.len());
                     view.blocked_messages = rows;
                     cx.notify();
                 }
@@ -1853,19 +1867,10 @@ impl Messages {
             })
             .absolute()
             .inset_0()
-            // The content scrolls from the top group's upper edge to the
-            // window's lower one, under the groups, the gesture zone and the
-            // keyboard. Above the top group the gutter stays on the backing,
-            // which Denial paints the status strip with.
-            .child(
-                div()
-                    .absolute()
-                    .top(px(INSET))
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .child(content),
-            )
+            // The content scrolls from the window's top edge to its lower
+            // one, under the status bar, the groups, the gesture zone and
+            // the keyboard.
+            .child(content)
             .child(self.bottom_zone(screen, layer, bottom, now, cx));
         if layer.live() {
             layer_div = layer_div.on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)));
@@ -1885,13 +1890,10 @@ impl Messages {
         now: Instant,
         cx: &mut Context<Self>,
     ) -> Div {
-        let confirm = match &self.overlay {
-            Some((Overlay::Confirm(confirm), lift)) if layer.live() => Some((confirm, *lift)),
-            _ => None,
-        };
-        let content = match confirm {
-            Some((confirm, lift)) => Some(self.dialog(confirm, lift, now, cx).into_any_element()),
-            None => match screen {
+        let confirming = layer.live() && matches!(self.overlay, Some((Overlay::Confirm(_), _)));
+        let content = match confirming {
+            true => None,
+            false => match screen {
                 Screen::Thread(peer) => self
                     .conversation(peer)
                     .map(|index| self.composer_zone(index, layer, cx)),
@@ -1920,7 +1922,7 @@ impl Messages {
             });
         // The composer's height, measured as it is drawn, for the thread's
         // last bubble to clear it.
-        let measured = matches!(screen, Screen::Thread(_)) && layer.live() && confirm.is_none();
+        let measured = matches!(screen, Screen::Thread(_)) && layer.live() && !confirming;
         let content = content.map(|content| {
             let height = self.composer_height.clone();
             div().relative().child(content).when(measured, |zone| {
@@ -1951,10 +1953,54 @@ impl Messages {
             .children(content)
     }
 
+    /// Over a screen's first island: the status bar, the top group and the
+    /// gap under it. Screens reach the window's top, so what scrolls passes
+    /// under the top group and the status bar.
+    pub(super) fn screen_top(&self) -> f32 {
+        self.status_top + INSET + content_top()
+    }
+
+    /// Over a list's first item, whose island keeps `ISLAND_GAP` over
+    /// itself: the rest of [`Self::screen_top`].
+    pub(super) fn first_item_top(&self) -> f32 {
+        self.screen_top() - ISLAND_GAP
+    }
+
     /// Padding under the last island of a list: clear of the gesture zone,
     /// or of the keyboard while it is up.
     fn list_bottom(&self, now: Instant) -> f32 {
         content_bottom(self.keyboard.height(now), 0.0, 0.0)
+    }
+
+    /// A confirmation, over everything: a sheet on the window's edge, the
+    /// whole width, running on under the gesture zone and the keyboard
+    /// while what it shows stays above them, on a clear layer that takes
+    /// the touches around it, so the tap that closes it never also presses
+    /// what is under the finger. The screen under it dims itself.
+    fn confirm_sheet(&self, now: Instant, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let Some((Overlay::Confirm(confirm), lift)) = &self.overlay else {
+            return None;
+        };
+        let appear = decelerate(lift.segment(0, motion::DIM).progress(now));
+        Some(
+            modal_layer(0.0)
+                .id("confirm")
+                .flex()
+                .flex_col()
+                .justify_end()
+                .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))
+                .child(
+                    modal_sheet(&self.look)
+                        .id("confirm-sheet")
+                        .relative()
+                        .top(px(motion::BOTTOM_TRAVEL * (1.0 - appear)))
+                        .opacity(appear)
+                        .px(px(INSET))
+                        .pb(px(bottom_inset(self.keyboard.height(now))))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(self.dialog(confirm, cx)),
+                ),
+        )
     }
 
     /// Padding under the thread's last bubble: clear of the composer, which
@@ -1977,7 +2023,8 @@ impl Messages {
     fn follow_scroll(&mut self) {
         match self.scrolled(&self.screen) {
             Some(offset) if !self.searching => {
-                self.top_away.follow(offset, INSET + GROUP_HEIGHT);
+                self.top_away
+                    .follow(offset, self.status_top + INSET + GROUP_HEIGHT);
             }
             offset => self.top_away = ScrollAway::shown(offset.unwrap_or(0.0)),
         }
@@ -2007,7 +2054,7 @@ impl Messages {
             });
         div()
             .absolute()
-            .top(px(INSET - self.top_away.away()))
+            .top(px(self.status_top + INSET - self.top_away.away()))
             .left(px(INSET))
             .right(px(INSET))
             .h(px(GROUP_HEIGHT))
@@ -2124,6 +2171,7 @@ impl Render for Messages {
             .child(shown)
             .child(self.top_group(now, cx))
             .children(self.menu(now, cx))
+            .children(self.confirm_sheet(now, cx))
             .children(self.viewer(now, cx))
     }
 }
