@@ -142,10 +142,24 @@ pub fn modal_layer(dim: f32) -> Div {
         .bg(color(0x000000, dim))
 }
 
+/// The fill of what stays in place while content scrolls under it, over
+/// the backdrop blur: a tab bar, a text field, its Send. The glass groups'
+/// tint, smoke whatever islands are, so a lit pane under it never turns
+/// it milky; opaque raised in an opaque window.
+pub fn bar_fill(look: &Look) -> Hsla {
+    if look.window_alpha >= 1.0 {
+        island_fill(look)
+    } else {
+        color(look.palette.glass, look.group_alpha())
+    }
+}
+
 /// A run's island over the backdrop blur, for what stays in place while
 /// content scrolls under it: a text field, its Send, a bar.
 pub fn glass_island(look: &Look) -> Div {
-    island_run(look).backdrop_blur(px(floating::BACKDROP_BLUR))
+    island_run(look)
+        .bg(bar_fill(look))
+        .backdrop_blur(px(floating::BACKDROP_BLUR))
 }
 
 /// A glass group for navigation and commands that stay in place: the glass

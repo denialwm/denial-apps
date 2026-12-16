@@ -10,7 +10,7 @@ use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TAB_BAR, TOUCH};
 use denial_look::words::tr;
 use denial_look::{INSET, lerp_rgb, motion};
 use denial_look_gpui::{
-    Icon, color, control_fill, control_radius, glass_group, icon, island_fill, solid,
+    Icon, bar_fill, color, control_fill, control_radius, glass_group, icon, solid,
 };
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative};
 
@@ -270,7 +270,7 @@ impl Packages {
                 .bottom(px(-(TAB_BAR + GESTURE_INSET) * down))
                 .occlude()
                 .backdrop_blur(px(floating::BACKDROP_BLUR))
-                .bg(island_fill(&look))
+                .bg(bar_fill(&look))
                 .border_t(px(floating::EDGE_WIDTH))
                 .border_color(color(palette.foreground, palette.edge_alpha))
                 .pb(px(GESTURE_INSET))

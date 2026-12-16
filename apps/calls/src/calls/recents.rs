@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TAB_BAR, content_top};
 use denial_look::{INSET, floating};
-use denial_look_gpui::{Icon, color, glass_group, icon, island_fill, solid};
+use denial_look_gpui::{Icon, bar_fill, color, glass_group, icon, solid};
 use gpui::{AnyElement, Context, Div, FontWeight, Window, div, list, prelude::*, px, relative};
 
 use super::parts::{Face, Fill, ROW_AVATAR, SMALL_ICON, Segment, place};
@@ -325,7 +325,7 @@ impl Calls {
             .occlude()
             .w_full()
             .backdrop_blur(px(floating::BACKDROP_BLUR))
-            .bg(island_fill(&self.look))
+            .bg(bar_fill(&self.look))
             .border_t(px(floating::EDGE_WIDTH))
             .border_color(color(palette.foreground, palette.edge_alpha))
             .pb(px(GESTURE_INSET))
