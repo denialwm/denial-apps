@@ -177,7 +177,7 @@ pub fn island_list<V: 'static>(
                 0.0
             };
             div()
-                .px(px(INSET))
+                .px(px(denial_look::mobile::CONTENT_EDGE))
                 .pt(px(top))
                 .when(ix + 1 == count, |item| item.pb(px(bottom)))
                 .child(element)
