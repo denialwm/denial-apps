@@ -818,14 +818,13 @@ impl Camera {
             return div().into_any_element();
         };
         let last = ix + 1 == self.grid_rows.len();
-        let item = div()
-            .px(px(CONTENT_EDGE))
-            .when(ix == 0, |item| item.pt(px(self.status_top + INSET + GROUP_HEIGHT)))
-            .when(last, |item| item.pb(px(GESTURE_INSET + INSET)));
+        // The first row starts under the status bar and the top group.
+        let top = if ix == 0 { self.status_top + INSET + GROUP_HEIGHT } else { 0.0 };
+        let item = div().px(px(CONTENT_EDGE)).pt(px(top)).when(last, |item| item.pb(px(GESTURE_INSET + INSET)));
         let tiles = match row {
             GridRow::Day(label) => {
                 return item
-                    .pt(px(16.))
+                    .pt(px(top + 16.))
                     .pb(px(8. + TILE_GAP))
                     .child(div().px(px(4.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(label))
                     .into_any_element();
