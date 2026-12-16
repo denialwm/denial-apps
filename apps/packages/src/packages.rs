@@ -291,18 +291,9 @@ impl Packages {
         let mut subscriptions = vec![cx.observe(&search, |this, _, cx| this.find(cx))];
         // On a phone Packages reaches the top of the screen: what scrolls
         // goes under the status bar, and the top group sits below it.
-        let status_top = if window.handle_system_insets() {
-            subscriptions.push(cx.observe_system_insets(window, |this, window, cx| {
-                let top = f32::from(window.system_insets().top);
-                if this.status_top != top {
-                    this.status_top = top;
-                    cx.notify();
-                }
-            }));
-            f32::from(window.system_insets().top)
-        } else {
-            0.0
-        };
+        let (status_top, insets) =
+            denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
+        subscriptions.extend(insets);
         let mut packages = Self {
             look: Rc::new(look),
             font,

@@ -22,6 +22,31 @@ pub fn zoom_app(surface: denial_look::Surface) {
     gpui::set_app_zoom(denial_look::app_zoom(surface));
 }
 
+/// On a phone, lays `window` out under Denial's status bar: the window
+/// reaches the screen's top, its top group sits below the bar, and what
+/// scrolls passes under both. Call it while building the window's root
+/// view, before its first frame. Returns the bar's height now, 0 where the
+/// window stays below it, and a subscription that keeps `top(view)` at
+/// the bar's height and notifies when it changes.
+pub fn under_status_bar<V: 'static>(
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<V>,
+    top: fn(&mut V) -> &mut f32,
+) -> (f32, Option<gpui::Subscription>) {
+    if !window.handle_system_insets() {
+        return (0.0, None);
+    }
+    let subscription = cx.observe_system_insets(window, move |view, window, cx| {
+        let height = f32::from(window.system_insets().top);
+        let top = top(view);
+        if *top != height {
+            *top = height;
+            cx.notify();
+        }
+    });
+    (f32::from(window.system_insets().top), Some(subscription))
+}
+
 /// `text` in the app's language, when the app translates it
 /// (`denial_look::words`); other text, as a network's name, as it is.
 pub fn say(text: impl Into<gpui::SharedString>) -> gpui::SharedString {
