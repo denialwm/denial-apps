@@ -6,7 +6,7 @@ use denial_look::words::tr;
 use std::time::Instant;
 
 use denial_contacts::dialable;
-use denial_look::mobile::TOUCH;
+use denial_look::mobile::{ISLAND_GAP, TOUCH};
 use denial_look::{INSET, PRESSED_FILL, floating, lerp_rgb, motion, on, palette};
 use denial_look_gpui::{
     Icon, color, control_fill, control_radius, glass_group, icon, island, island_edge, island_fill,
@@ -55,28 +55,7 @@ pub(super) enum Face {
     Both(Icon, &'static str),
 }
 
-/// Where a row sits in its section island: the first carries the island's
-/// top corners and label, the last its bottom corners.
-#[derive(Clone, Copy)]
-pub(super) struct Segment {
-    pub first: bool,
-    pub last: bool,
-}
-
-impl Segment {
-    /// Item `ix` of a list whose items fall into islands by `key`.
-    pub fn of<K: PartialEq>(ix: usize, count: usize, key: impl Fn(usize) -> K) -> Self {
-        Self {
-            first: ix == 0 || key(ix - 1) != key(ix),
-            last: ix + 1 == count || key(ix + 1) != key(ix),
-        }
-    }
-
-    pub const ALONE: Segment = Segment {
-        first: true,
-        last: true,
-    };
-}
+pub(super) use denial_look_gpui::Segment;
 
 impl Calls {
     /// Contact `contact`'s photo, else initials on their colour, bare on the
@@ -329,17 +308,19 @@ impl Calls {
         if let Some(t) = lift {
             island = island.shadow(lifted(t));
         }
-        div().when(segment.first, |item| item.pt(px(INSET))).child(
-            island
-                .children(label.map(|label| self.island_label(label)))
-                .children((!segment.first).then(|| {
-                    div()
-                        .h(px(1.))
-                        .ml(px(ROW_PAD + ROW_AVATAR + ROW_GAP))
-                        .bg(color(palette.separator, palette.separator_alpha))
-                }))
-                .child(row),
-        )
+        div()
+            .when(segment.first, |item| item.pt(px(ISLAND_GAP)))
+            .child(
+                island
+                    .children(label.map(|label| self.island_label(label)))
+                    .children((!segment.first).then(|| {
+                        div()
+                            .h(px(1.))
+                            .ml(px(ROW_PAD + ROW_AVATAR + ROW_GAP))
+                            .bg(color(palette.separator, palette.separator_alpha))
+                    }))
+                    .child(row),
+            )
     }
 
     /// What marks the part of a name or number that matched.
@@ -461,13 +442,7 @@ impl Calls {
 
     /// The dialog that asks before something that cannot be undone, in the
     /// bottom zone.
-    pub(super) fn dialog(
-        &self,
-        confirm: &Confirm,
-        lift: denial_look::Tween,
-        now: Instant,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    pub(super) fn dialog(&self, confirm: &Confirm, cx: &mut Context<Self>) -> Div {
         let (title, consequence, action, glyph) = match confirm {
             Confirm::DeleteCall(_) => (
                 tr("Delete this call?"),
@@ -477,19 +452,14 @@ impl Calls {
             ),
         };
         let shown = confirm.clone();
-        let appear = denial_look::decelerate(lift.segment(0, motion::DIM).progress(now));
-        island(&self.look)
-            .id("dialog")
-            .relative()
-            .top(px(motion::BOTTOM_TRAVEL * (1.0 - appear)))
-            .opacity(appear)
+        // Where it was on its own island, a gutter in from the sheet's sides.
+        div()
             .flex()
             .flex_col()
             .gap(px(7.))
             .px(px(20.))
             .pt(px(21.))
             .pb(px(16.))
-            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .text_size(px(20.))

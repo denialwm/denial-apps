@@ -4,7 +4,7 @@
 use denial_look::words::tr;
 use std::time::Instant;
 
-use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TAB_BAR, content_top};
+use denial_look::mobile::{CONTENT_EDGE, GESTURE_INSET, GROUP_HEIGHT, TAB_BAR};
 use denial_look::{INSET, floating};
 use denial_look_gpui::{Icon, bar_fill, color, glass_group, icon, solid};
 use gpui::{AnyElement, Context, Div, FontWeight, Window, div, list, prelude::*, px, relative};
@@ -75,8 +75,8 @@ impl Calls {
                 )),
             );
             return div()
-                .px(px(INSET))
-                .pt(px(content_top()))
+                .px(px(CONTENT_EDGE))
+                .pt(px(self.screen_top()))
                 .child(place(island, self.item_motion(layer, 0, false, now)))
                 .into_any_element();
         }
@@ -97,8 +97,8 @@ impl Calls {
                 let motion = this.item_motion(layer, ix.saturating_sub(first), lift.is_some(), now);
                 place(
                     div()
-                        .px(px(INSET))
-                        .when(ix == 0, |item| item.pt(px(content_top() - INSET)))
+                        .px(px(CONTENT_EDGE))
+                        .when(ix == 0, |item| item.pt(px(this.first_item_top())))
                         .when(ix + 1 == count, |item| item.pb(px(bottom)))
                         .child(this.recent_row(ix, segment, label, layer, lift, now, cx)),
                     motion,
@@ -362,7 +362,7 @@ impl Calls {
         Some(
             div()
                 .absolute()
-                .top(px(INSET * 2. - self.top_away.away()) + px(GROUP_HEIGHT))
+                .top(px(self.status_top + INSET * 2. - self.top_away.away()) + px(GROUP_HEIGHT))
                 .right(px(INSET))
                 .opacity(self.dim(now))
                 .child(

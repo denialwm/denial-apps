@@ -8,7 +8,7 @@ use denial_look::words::{fill, tr};
 use std::time::Instant;
 
 use denial_look::INSET;
-use denial_look::mobile::{GROUP_HEIGHT, TOUCH, content_top};
+use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, TOUCH};
 use denial_look::palette;
 use denial_look_gpui::{Icon, control_fill, control_radius, glass_group, icon, solid};
 use gpui::{AnyElement, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px};
@@ -65,8 +65,8 @@ impl Calls {
             ],
         );
         div()
-            .px(px(INSET))
-            .pt(px(content_top()))
+            .px(px(CONTENT_EDGE))
+            .pt(px(self.screen_top()))
             .child(place(island, self.item_motion(layer, 0, false, now)))
             .into_any_element()
     }

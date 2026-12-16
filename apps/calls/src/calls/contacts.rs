@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::time::Instant;
 
 use denial_contacts::{dialable, same_number};
-use denial_look::mobile::{AVATAR, GROUP_HEIGHT, TOUCH, content_top};
+use denial_look::mobile::{AVATAR, CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
 use denial_look::{INSET, floating};
 use denial_look_gpui::{
     Icon, chip, color, control_fill, control_radius, glass_group, icon, island, shadow, solid,
@@ -68,8 +68,8 @@ impl Calls {
                 action,
             );
             return div()
-                .px(px(INSET))
-                .pt(px(content_top()))
+                .px(px(CONTENT_EDGE))
+                .pt(px(self.screen_top()))
                 .child(place(island, self.item_motion(layer, 0, false, now)))
                 .into_any_element();
         }
@@ -102,8 +102,8 @@ impl Calls {
                 };
                 place(
                     div()
-                        .px(px(INSET))
-                        .when(ix == 0, |item| item.pt(px(content_top() - INSET)))
+                        .px(px(CONTENT_EDGE))
+                        .when(ix == 0, |item| item.pt(px(this.first_item_top())))
                         .when(ix + 1 == count, |item| item.pb(px(bottom)))
                         .child(item),
                     motion,
@@ -372,8 +372,8 @@ impl Calls {
                 };
                 place(
                     div()
-                        .px(px(INSET))
-                        .when(ix == 0, |item| item.pt(px(content_top() - INSET)))
+                        .px(px(CONTENT_EDGE))
+                        .when(ix == 0, |item| item.pt(px(this.first_item_top())))
                         .when(ix + 1 == count, |item| item.pb(px(bottom)))
                         .child(item),
                     motion,
@@ -595,12 +595,12 @@ impl Calls {
             .id("person")
             .size_full()
             .overflow_y_scroll()
-            .px(px(INSET))
-            .pt(px(content_top()))
+            .px(px(CONTENT_EDGE))
+            .pt(px(self.screen_top()))
             .pb(px(self.bottom_padding(&Screen::Person(who.clone()), now)))
             .flex()
             .flex_col()
-            .gap(px(INSET))
+            .gap(px(ISLAND_GAP))
             .children(
                 parts
                     .into_iter()

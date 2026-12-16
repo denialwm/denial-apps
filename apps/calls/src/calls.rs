@@ -18,17 +18,19 @@ use std::time::{Duration, Instant};
 
 use denial_contacts::{Contacts, Watch, dialable, same_number};
 use denial_look::mobile::{
-    GESTURE_INSET, GROUP_HEIGHT, KEYBOARD_GAP, ScrollAway, TAB_BAR, content_bottom,
+    GESTURE_INSET, GROUP_HEIGHT, ISLAND_GAP, KEYBOARD_GAP, ScrollAway, TAB_BAR, bottom_inset,
+    content_bottom, content_top,
 };
 use denial_look::{
     INSET, Look, SettingsWatch, Tween, decelerate, ease_in_cubic, ease_out_cubic, motion, stagger,
 };
 use denial_look_gpui::input::TextInput;
-use denial_look_gpui::{backing, solid};
+use denial_look_gpui::{backing, modal_layer, modal_sheet, solid};
 use gpui::{
     AnyElement, App, AsyncApp, AsyncWindowContext, ClipboardItem, Context, Div, Entity,
     FocusHandle, Focusable, Font, FontFallbacks, KeyDownEvent, KeyboardInset, ListAlignment,
-    ListState, SharedString, Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
+    ListState, SharedString, Stateful, Subscription, Task, WeakEntity, Window, actions, div,
+    prelude::*, px,
 };
 
 use crate::data::{self, Call};
@@ -430,6 +432,9 @@ pub struct Calls {
     /// The search bar and the menu button leave as Recents or Contacts
     /// scroll on, and come back as they scroll back.
     top_away: ScrollAway,
+    /// The status bar's height over the window, where Calls lays itself out
+    /// under it.
+    status_top: f32,
     /// The number on the keypad.
     typed: String,
     /// The number called last, which Call brings back on an empty keypad.
@@ -491,6 +496,9 @@ impl Calls {
                 this.keyboard_moved(window.keyboard_inset(), window, cx)
             }));
         }
+        let (status_top, insets) =
+            denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
+        subscriptions.extend(insets);
         let samples_shown = Flag::load("samples-shown");
         let shown = samples_shown.on();
         let folder = Contacts::folder();
@@ -536,6 +544,7 @@ impl Calls {
             samples_shown,
             search,
             top_away: ScrollAway::default(),
+            status_top,
             typed,
             last_dialled: None,
             live: None,
@@ -1401,10 +1410,24 @@ impl Calls {
         let searching = self.searched(cx) || self.search.focus_handle(cx).is_focused(window);
         match offset {
             Some(offset) if !searching => {
-                self.top_away.follow(offset, INSET + GROUP_HEIGHT);
+                self.top_away
+                    .follow(offset, self.status_top + INSET + GROUP_HEIGHT);
             }
             offset => self.top_away = ScrollAway::shown(offset.unwrap_or(0.0)),
         }
+    }
+
+    /// Over a screen's first island: the status bar, the top group and the
+    /// gap under it. Screens reach the window's top, so what scrolls passes
+    /// under the top group and the status bar.
+    pub(super) fn screen_top(&self) -> f32 {
+        self.status_top + INSET + content_top()
+    }
+
+    /// Over a list's first item, whose island keeps `ISLAND_GAP` over
+    /// itself: the rest of [`Self::screen_top`].
+    pub(super) fn first_item_top(&self) -> f32 {
+        self.screen_top() - ISLAND_GAP
     }
 
     /// Padding under the last island of `screen`'s scrolling content: clear
@@ -1421,9 +1444,9 @@ impl Calls {
         (GESTURE_INSET + bars).max(self.keyboard.height(now) + KEYBOARD_GAP)
     }
 
-    /// One screen: its content, which scrolls from the top group's upper
-    /// edge to the window's lower one, under the bars and the keyboard, and
-    /// its bottom zone. Between tabs it slides sideways as a whole.
+    /// One screen: its content, which scrolls from the window's top edge to
+    /// its lower one, under the status bar, the top group, the bars and the
+    /// keyboard, and its bottom zone. Between tabs it slides sideways as a whole.
     fn layer(
         &self,
         screen: &Screen,
@@ -1456,17 +1479,7 @@ impl Calls {
             .bottom_0()
             .left(px(self.arrival.shift(layer, width, now)))
             .w_full()
-            // Above the top group the gutter stays on the backing, which
-            // Denial paints the status strip with.
-            .child(
-                div()
-                    .absolute()
-                    .top(px(INSET))
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .child(content),
-            )
+            .child(content)
             .child(self.bottom_zone(screen, layer, bottom, now, cx));
         if layer.live() {
             layer_div = layer_div.on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)));
@@ -1486,17 +1499,12 @@ impl Calls {
         now: Instant,
         cx: &mut Context<Self>,
     ) -> Div {
-        let confirm = match &self.overlay {
-            Some((Overlay::Confirm(confirm), lift)) if layer.live() => Some((confirm, *lift)),
+        let confirming = layer.live() && matches!(self.overlay, Some((Overlay::Confirm(_), _)));
+        let content = match screen {
+            _ if confirming => None,
+            Screen::Keypad => Some(self.keypad(layer, cx).into_any_element()),
+            Screen::Call => self.call_controls(layer, cx),
             _ => None,
-        };
-        let content = match confirm {
-            Some((confirm, lift)) => Some(self.dialog(confirm, lift, now, cx).into_any_element()),
-            None => match screen {
-                Screen::Keypad => Some(self.keypad(layer, cx).into_any_element()),
-                Screen::Call => self.call_controls(layer, cx),
-                _ => None,
-            },
         };
         let notice = self
             .notice
@@ -1524,6 +1532,37 @@ impl Calls {
             .opacity(motion.opacity)
             .children(notice)
             .children(content)
+    }
+
+    /// A confirmation, over everything: a sheet on the window's edge, the
+    /// whole width, running on under the gesture zone while what it shows
+    /// stays above it, on a clear layer that takes the touches around it,
+    /// so the tap that closes it never also presses what is under the
+    /// finger. The screen under it dims itself.
+    fn confirm_sheet(&self, now: Instant, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let Some((Overlay::Confirm(confirm), lift)) = &self.overlay else {
+            return None;
+        };
+        let appear = decelerate(lift.segment(0, motion::DIM).progress(now));
+        Some(
+            modal_layer(0.0)
+                .id("confirm")
+                .flex()
+                .flex_col()
+                .justify_end()
+                .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))
+                .child(
+                    modal_sheet(&self.look)
+                        .id("confirm-sheet")
+                        .relative()
+                        .top(px(motion::BOTTOM_TRAVEL * (1.0 - appear)))
+                        .opacity(appear)
+                        .px(px(INSET))
+                        .pb(px(bottom_inset(self.keyboard.height(now))))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(self.dialog(confirm, cx)),
+                ),
+        )
     }
 
     /// The bars on the gesture zone: the tab bar on the tabs, and over it, or
@@ -1624,7 +1663,7 @@ impl Calls {
         let row = || div().absolute().inset_0().flex().gap(px(INSET));
         let mut area = div()
             .absolute()
-            .top(px(INSET))
+            .top(px(self.status_top + INSET))
             .left(px(INSET))
             .right(px(INSET))
             .h(px(GROUP_HEIGHT));
@@ -1777,5 +1816,6 @@ impl Render for Calls {
             .child(self.bars(now, cx))
             .child(self.top_area(width, now, cx))
             .children(self.menu(now, cx))
+            .children(self.confirm_sheet(now, cx))
     }
 }
