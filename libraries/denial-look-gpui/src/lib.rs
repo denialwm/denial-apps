@@ -10,10 +10,7 @@ mod list;
 pub mod motion;
 
 use denial_look::{CONTROL_FILL, INSET, Look, floating, mobile, nested_radius};
-use gpui::{
-    Background, BoxShadow, Div, Hsla, Pixels, Styled, div, linear_color_stop, linear_gradient,
-    point, prelude::*, px, relative, rgba,
-};
+use gpui::{BoxShadow, Div, Hsla, Pixels, Styled, div, point, prelude::*, px, relative, rgba};
 
 pub use icons::{Assets, Icon, icon};
 pub use list::{Item, OVERDRAW, Segment, grid_row, grid_rows, island_list, keep_count, list_state};
@@ -43,18 +40,10 @@ pub fn solid(rgb: u32) -> Hsla {
     color(rgb, 1.0)
 }
 
-/// The window backing everything else floats on: an ink page's gradient,
-/// or `Look::backing`.
-pub fn backing(look: &Look) -> Background {
-    if let Some((top, bottom)) = look.ink_page() {
-        return linear_gradient(
-            180.,
-            linear_color_stop(solid(top), 0.),
-            linear_color_stop(solid(bottom), 1.),
-        );
-    }
+/// The window backing everything else floats on.
+pub fn backing(look: &Look) -> Hsla {
     let (rgb, alpha) = look.backing();
-    color(rgb, alpha).into()
+    color(rgb, alpha)
 }
 
 /// The floating shadow of groups and lone islands.
@@ -119,9 +108,7 @@ pub fn island(look: &Look) -> Div {
 /// every touch over it, so a drag on its list never scrolls the screen
 /// under it. Put it on a [`modal_layer`].
 pub fn modal_island(look: &Look) -> Div {
-    let (rgb, alpha) = look.modal_fill();
     island(look)
-        .bg(color(rgb, alpha))
         .backdrop_blur(px(floating::BACKDROP_BLUR))
         .occlude()
 }

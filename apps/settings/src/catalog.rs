@@ -795,10 +795,6 @@ pub static GROUPS: &[Group] = &[
                                 "appearance.transparencyMode",
                                 &["glass", "blur", "off"],
                             )),
-                            item("style.appPages", "App pages", Kind::Segmented(&["Glass", "Ink"], 0))
-                                .detail("Ink: opaque pages in the accent's darkest shade, glass only where bars and sheets float over them")
-                                .from(Source::Words("appearance.appPages", &["glass", "ink"]))
-                                .only("style.material", &[0, 1]),
                             item("style.windowCorners", "Window roundness", Kind::Slider(0.25))
                                 .from(Source::Range(
                                     "appearance.windowCornerRadiusScale",
