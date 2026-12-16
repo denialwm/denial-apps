@@ -378,6 +378,13 @@ const INTERFACE_ROUNDNESS: f32 = 1.2;
 const MIN_WINDOW_ALPHA: f32 = 3.0 / 255.0;
 /// The shell's glass opacity when the settings hold none.
 const GLASS_OPACITY: f32 = 0.4;
+/// A dark ink page: the accent taken this far toward black at its top and
+/// at its bottom. A light one moves the canvas toward the accent at its top.
+/// Its islands move toward the accent too.
+const INK_TOP_DEPTH: f32 = 0.86;
+const INK_BOTTOM_DEPTH: f32 = 0.95;
+const INK_LIGHT_TINT: f32 = 0.10;
+const INK_ISLAND_TINT: f32 = 0.07;
 const DEFAULT_ACCENT: u32 = 0xD0BCFF;
 /// Accent text is shifted toward the foreground until it reaches this
 /// contrast against canvas.
@@ -405,6 +412,11 @@ pub struct Look {
     pub window_alpha: f32,
     /// The user's app-panel opacity, before the group and chip floors.
     pub panel_alpha: f32,
+    /// Ink pages (`appearance.appPages`): in a window that would show the
+    /// frosted desktop, the page and its islands are opaque, tinted with the
+    /// accent, and only what floats over content stays glass: groups, bars,
+    /// dialogs and sheets, blurring the content under them.
+    pub ink_pages: bool,
     /// The corners of windows: the window roundness.
     pub window_radius: f32,
     /// What everything inside a window is rounded from: the interface
@@ -535,6 +547,7 @@ impl Look {
             accent_text: readable_toward(accent, palette.foreground, palette.canvas),
             window_alpha: window_alpha.clamp(MIN_WINDOW_ALPHA, 1.0),
             panel_alpha: panel_alpha.clamp(0.0, 1.0),
+            ink_pages: appearance["appPages"].as_str() == Some("ink"),
             window_radius: BASE_RADIUS * window_roundness.max(0.0),
             interface_radius: BASE_RADIUS * interface_roundness.max(0.0),
             duration_scale: number(&settings["animations"]["durationScale"], 1.0).clamp(0.0, 4.0),
@@ -555,9 +568,30 @@ impl Look {
         self.interface_radius.max(MIN_RADIUS)
     }
 
+    /// An ink page's gradient, top and bottom, where ink pages apply: in the
+    /// dark, the accent deepened almost to black, lighter at the top.
+    pub fn ink_page(&self) -> Option<(u32, u32)> {
+        if !self.ink_pages || self.window_alpha >= 1.0 {
+            return None;
+        }
+        Some(match self.appearance {
+            Appearance::Dark => (
+                lerp_rgb(self.accent, 0x000000, INK_TOP_DEPTH),
+                lerp_rgb(self.accent, 0x000000, INK_BOTTOM_DEPTH),
+            ),
+            Appearance::Light => (
+                lerp_rgb(self.palette.canvas, self.accent, INK_LIGHT_TINT),
+                self.palette.canvas,
+            ),
+        })
+    }
+
     /// The window backing: the glass tint at window opacity, or opaque canvas
-    /// at 1.0. Color and alpha.
+    /// at 1.0, or an ink page's middle. Color and alpha.
     pub fn backing(&self) -> (u32, f32) {
+        if let Some((top, bottom)) = self.ink_page() {
+            return (lerp_rgb(top, bottom, 0.5), 1.0);
+        }
         if self.window_alpha >= 1.0 {
             (self.palette.canvas, 1.0)
         } else {
@@ -575,6 +609,9 @@ impl Look {
     /// opacity, deep enough that window and island together reach the island
     /// floor; opaque raised in an opaque window.
     pub fn island_fill(&self) -> (u32, f32) {
+        if self.ink_page().is_some() {
+            return (lerp_rgb(self.palette.raised, self.accent, INK_ISLAND_TINT), 1.0);
+        }
         if self.window_alpha >= 1.0 {
             return (self.palette.raised, 1.0);
         }
@@ -583,6 +620,16 @@ impl Look {
             self.palette.glass,
             self.panel_alpha.max(floor).clamp(0.0, 1.0),
         )
+    }
+
+    /// A dialog's or a sheet's fill over the backdrop blur: an island's, or
+    /// on an ink page the glass tint at the island floor, so the content
+    /// under it reads through as frost.
+    pub fn modal_fill(&self) -> (u32, f32) {
+        if self.ink_page().is_some() {
+            return (self.palette.glass, self.palette.island_floor);
+        }
+        self.island_fill()
     }
 
     /// Tint alpha of a chip: app-panel opacity, never below the chip floor.
