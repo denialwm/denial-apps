@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use denial_look::mobile::TOUCH;
-use denial_look::nested_radius;
+use denial_look::{INSET, nested_radius};
 use denial_look_gpui::{Icon, control_fill, control_radius, icon, island, say, solid};
 use gpui::{
     Context, DispatchPhase, Div, ElementId, FontWeight, HitboxBehavior, MouseButton,
@@ -101,10 +101,18 @@ impl Settings {
                 continue;
             }
             for section in visible {
-                if let Some(title) = section.title {
-                    parts.push(self.chip_row(title));
-                }
-                parts.push(self.section_in(island(&self.look), section, layer, cx));
+                let rows = self.section_in(island(&self.look), section, layer, cx);
+                // A caption keeps the gutter to the island it names; the
+                // gap is between sections.
+                parts.push(match section.title {
+                    Some(title) => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(INSET))
+                        .child(self.chip_row(title))
+                        .child(rows),
+                    None => rows,
+                });
             }
         }
         parts

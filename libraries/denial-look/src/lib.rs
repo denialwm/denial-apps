@@ -282,6 +282,9 @@ pub mod mobile {
     /// than the gutter between islands, so colored cards and islands don't
     /// crowd the edge. The top group and the tab bar keep their own places.
     pub const CONTENT_EDGE: f32 = 12.0;
+    /// Between two islands or cards on a phone screen, and under the top
+    /// group. A caption chip keeps the gutter to the island it names.
+    pub const ISLAND_GAP: f32 = 10.0;
     /// Smallest tappable control.
     pub const TOUCH: f32 = 48.0;
     /// Height of the top and of the bottom glass group.
@@ -308,9 +311,9 @@ pub mod mobile {
     }
 
     /// Padding above the first island of a scroll viewport, which starts at
-    /// the top group's upper edge: the group and the gutter under it.
+    /// the top group's upper edge: the group and the gap under it.
     pub fn content_top() -> f32 {
-        GROUP_HEIGHT + super::INSET
+        GROUP_HEIGHT + ISLAND_GAP
     }
 
     /// Padding under the last island of a scroll viewport, which runs to the

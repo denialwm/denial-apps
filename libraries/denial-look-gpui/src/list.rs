@@ -4,7 +4,8 @@
 //! screenful does. An item is an island on its own, or one row of an island
 //! that the list draws a row at a time, so a long island is virtual too.
 
-use denial_look::{INSET, Look, floating};
+use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP};
+use denial_look::{Look, floating};
 use gpui::{
     AnyElement, Context, Div, Hsla, List, ListAlignment, ListState, Pixels, Window, div, list,
     prelude::*, px,
@@ -172,12 +173,12 @@ pub fn island_list<V: 'static>(
             let top = if ix == 0 {
                 top
             } else if gap {
-                INSET
+                ISLAND_GAP
             } else {
                 0.0
             };
             div()
-                .px(px(denial_look::mobile::CONTENT_EDGE))
+                .px(px(CONTENT_EDGE))
                 .pt(px(top))
                 .when(ix + 1 == count, |item| item.pb(px(bottom)))
                 .child(element)

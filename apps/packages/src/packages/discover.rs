@@ -2,7 +2,7 @@
 //! the shelves as a grid of cards; with a search, what it found. A card
 //! opens its apps one a row.
 
-use denial_look::mobile::CONTENT_EDGE;
+use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP};
 use denial_look::words::{fill, tr};
 use denial_look::{INSET, PRESSED_FILL, lerp_rgb, on, palette};
 use denial_look_gpui::{Icon, Item, Segment, color, control_fill, island, solid};
@@ -26,7 +26,7 @@ const CARD_HEIGHT: f32 = 144.0;
 /// Inside a card, and between cards: the gap stays under Discover's edge,
 /// or the grid reads wider than the screen.
 const CARD_PAD: f32 = 18.0;
-const CARD_GAP: f32 = 10.0;
+const CARD_GAP: f32 = ISLAND_GAP;
 /// How far a card's color moves toward its own gray.
 const CARD_MUTE: f32 = 0.3;
 const CARD_FACE: f32 = 34.0;
@@ -78,7 +78,7 @@ impl Packages {
             .pb(px(bottom))
             .flex()
             .flex_col()
-            .gap(px(INSET))
+            .gap(px(ISLAND_GAP))
             .children(items)
             .into_any_element()
     }
@@ -313,7 +313,6 @@ impl Packages {
             .map(|shelf| self.shelf_card(shelf, cx))
             .collect();
         let mut grid = div()
-            .mt(px(CARD_GAP - INSET))
             .flex()
             .flex_col()
             .gap(px(CARD_GAP));
