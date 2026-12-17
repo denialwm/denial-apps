@@ -1,8 +1,8 @@
 //! Denial's application look for native Rust clients.
 //!
-//! Tokens follow Denial's docs/APPLICATION_MATERIALS.md and, on phones,
-//! docs/MOBILE_APP_MATERIALS.md: neutral glass for floating groups and chips,
-//! warm opaque surfaces for content. The user's appearance, accent, opacity,
+//! Tokens follow Denial's docs/MOBILE_APP_MATERIALS.md, on phones and in
+//! wide windows alike: the window frost, islands, glass groups and chips.
+//! The user's appearance, accent, opacity,
 //! roundness and motion come from ~/.config/denial/settings.json, the
 //! accent taken from the wallpaper from Denial's
 //! ~/.local/state/denial/accent-color-v1, and `SettingsWatch` follows both.
@@ -295,8 +295,11 @@ pub mod mobile {
     pub const TAB_BAR: f32 = 52.0;
     /// Height of the composer field and its Send island.
     pub const COMPOSER_HEIGHT: f32 = 48.0;
-    /// Avatar in a list row, and in the top group.
+    /// Avatar of a person or thing shown on its own, as a search hit.
     pub const AVATAR: f32 = 46.0;
+    /// Avatar in a list row: a conversation, a call, a suggestion.
+    pub const ROW_AVATAR: f32 = 42.0;
+    /// Avatar in the top group.
     pub const AVATAR_SMALL: f32 = 36.0;
     /// Text on a chip.
     pub const CHIP_TEXT: f32 = 12.0;

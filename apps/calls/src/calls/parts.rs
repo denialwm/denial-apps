@@ -6,6 +6,7 @@ use denial_look::words::tr;
 use std::time::Instant;
 
 use denial_contacts::dialable;
+pub(super) use denial_look::mobile::ROW_AVATAR;
 use denial_look::mobile::{ISLAND_GAP, TOUCH};
 use denial_look::{INSET, PRESSED_FILL, floating, lerp_rgb, motion, on, palette};
 use denial_look_gpui::{
@@ -27,7 +28,6 @@ pub(super) const SMALL_ICON: f32 = 14.0;
 /// A row's padding from its island's edge.
 pub(super) const ROW_PAD: f32 = 16.0;
 /// A row's avatar.
-pub(super) const ROW_AVATAR: f32 = 42.0;
 /// Between a row's avatar and its text.
 pub(super) const ROW_GAP: f32 = 12.0;
 

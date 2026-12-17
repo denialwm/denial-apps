@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::time::Instant;
 
 use denial_contacts::dialable;
-use denial_look::mobile::{AVATAR, CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
+use denial_look::mobile::{AVATAR, CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, ROW_AVATAR, TOUCH};
 use denial_look::{CONTROL_FILL, INSET, MIN_RADIUS, floating};
 use denial_look_gpui::{
     Icon, chip, color, control_radius, glass_group, icon, island_edge, island_fill, island_run,
@@ -25,8 +25,6 @@ use denial_look_gpui::input::TextInput;
 
 /// A row's padding from its island's edge.
 const ROW_PAD: f32 = 16.0;
-/// A row's avatar.
-const ROW_AVATAR: f32 = 42.0;
 /// Between a row's avatar and its text.
 const ROW_GAP: f32 = 12.0;
 
