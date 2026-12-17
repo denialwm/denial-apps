@@ -68,34 +68,110 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", Down, context),
         KeyBinding::new("shift-left", SelectLeft, context),
         KeyBinding::new("shift-right", SelectRight, context),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, SelectAll, context),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, Paste, context),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, Copy, context),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-x" } else { "ctrl-x" }, Cut, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            SelectAll,
+            context,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-v"
+            } else {
+                "ctrl-v"
+            },
+            Paste,
+            context,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            Copy,
+            context,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-x"
+            } else {
+                "ctrl-x"
+            },
+            Cut,
+            context,
+        ),
         KeyBinding::new("home", Home, context),
         KeyBinding::new("end", End, context),
         KeyBinding::new("shift-home", SelectHome, context),
         KeyBinding::new("shift-end", SelectEnd, context),
-        KeyBinding::new(if cfg!(target_os = "macos") { "alt-left" } else { "ctrl-left" }, WordLeft, context),
-        KeyBinding::new(if cfg!(target_os = "macos") { "alt-right" } else { "ctrl-right" }, WordRight, context),
         KeyBinding::new(
-            if cfg!(target_os = "macos") { "alt-shift-left" } else { "ctrl-shift-left" },
+            if cfg!(target_os = "macos") {
+                "alt-left"
+            } else {
+                "ctrl-left"
+            },
+            WordLeft,
+            context,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "alt-right"
+            } else {
+                "ctrl-right"
+            },
+            WordRight,
+            context,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "alt-shift-left"
+            } else {
+                "ctrl-shift-left"
+            },
             SelectWordLeft,
             context,
         ),
         KeyBinding::new(
-            if cfg!(target_os = "macos") { "alt-shift-right" } else { "ctrl-shift-right" },
+            if cfg!(target_os = "macos") {
+                "alt-shift-right"
+            } else {
+                "ctrl-shift-right"
+            },
             SelectWordRight,
             context,
         ),
         KeyBinding::new(
-            if cfg!(target_os = "macos") { "alt-backspace" } else { "ctrl-backspace" },
+            if cfg!(target_os = "macos") {
+                "alt-backspace"
+            } else {
+                "ctrl-backspace"
+            },
             DeleteWordLeft,
             context,
         ),
-        KeyBinding::new(if cfg!(target_os = "macos") { "alt-delete" } else { "ctrl-delete" }, DeleteWordRight, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "alt-delete"
+            } else {
+                "ctrl-delete"
+            },
+            DeleteWordRight,
+            context,
+        ),
         KeyBinding::new("enter", Enter, context),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" }, Submit, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-enter"
+            } else {
+                "ctrl-enter"
+            },
+            Submit,
+            context,
+        ),
     ]);
 }
 
@@ -161,7 +237,11 @@ impl TextInput {
     }
 
     /// What the empty field says.
-    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         self.placeholder = placeholder.into();
         cx.notify();
     }
@@ -333,7 +413,12 @@ impl TextInput {
         self.select_to(self.next_word_end(self.cursor_offset()), cx);
     }
 
-    fn delete_word_left(&mut self, _: &DeleteWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete_word_left(
+        &mut self,
+        _: &DeleteWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.selected_range.is_empty() {
             let start = self.previous_word_start(self.cursor_offset());
             if start == self.cursor_offset() {
@@ -344,7 +429,12 @@ impl TextInput {
         self.replace_text_in_range(None, "", window, cx)
     }
 
-    fn delete_word_right(&mut self, _: &DeleteWordRight, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete_word_right(
+        &mut self,
+        _: &DeleteWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.selected_range.is_empty() {
             let end = self.next_word_end(self.cursor_offset());
             if end == self.cursor_offset() {
@@ -546,7 +636,10 @@ impl TextInput {
     fn display(&self, window: &Window) -> (SharedString, Vec<TextRun>) {
         let style = window.text_style();
         let (text, text_color) = if self.content.is_empty() {
-            (crate::say(self.placeholder.clone()), solid(self.placeholder_color))
+            (
+                crate::say(self.placeholder.clone()),
+                solid(self.placeholder_color),
+            )
         } else if self.secret {
             let dots: String = self.content.chars().map(|_| DOT).collect();
             (dots.into(), style.color)

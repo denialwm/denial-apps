@@ -312,10 +312,7 @@ impl Packages {
         let cards: Vec<Stateful<Div>> = (0..self.shelves.len())
             .map(|shelf| self.shelf_card(shelf, cx))
             .collect();
-        let mut grid = div()
-            .flex()
-            .flex_col()
-            .gap(px(CARD_GAP));
+        let mut grid = div().flex().flex_col().gap(px(CARD_GAP));
         let mut cards = cards.into_iter();
         while let Some(first) = cards.next() {
             let mut row = div()

@@ -427,7 +427,9 @@ impl Icon {
             Icon::WifiWeak => {
                 r#"<path d="M12 19.5v.5"/><path stroke-opacity=".3" d="M8.5 16a5 5 0 017 0 M5.5 12.5a9.5 9.5 0 0113 0 M2.5 9a14 14 0 0119 0"/>"#
             }
-            Icon::Code => r#"<path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.5 5l-3 14"/>"#,
+            Icon::Code => {
+                r#"<path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.5 5l-3 14"/>"#
+            }
             Icon::Device => {
                 r#"<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>"#
             }
