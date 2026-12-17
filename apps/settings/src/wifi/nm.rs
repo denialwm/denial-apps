@@ -163,6 +163,12 @@ impl Nm {
                 global,
             ],
         );
+        // The portal answers NetworkManager's plain HTTP check address with
+        // its own page, so that address leads to the sign-in form.
+        if state.connectivity == Connectivity::CaptivePortal {
+            state.sign_in = get::<String>(manager, "ConnectivityCheckUri")
+                .filter(|address| !address.is_empty());
+        }
         Ok(state)
     }
 

@@ -209,6 +209,9 @@ pub struct State {
     pub blocked: bool,
     pub scanning: bool,
     pub connectivity: Connectivity,
+    /// While a captive portal holds the network: a plain HTTP address the
+    /// portal answers with its sign-in page.
+    pub sign_in: Option<String>,
     /// In range, saved ones first, then the strongest first; the current
     /// network is not among them.
     pub networks: Vec<Network>,
@@ -243,6 +246,22 @@ impl State {
         }
         self.networks
             .sort_by_key(|network| (network.saved.is_none(), std::cmp::Reverse(network.strength)));
+    }
+}
+
+/// Opens a captive portal's sign-in page in the default browser.
+pub fn open_sign_in(address: &str) {
+    let started = std::process::Command::new("gio")
+        .args(["open", address])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match started {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(error) => eprintln!("settings: opening the network sign-in page: {error}"),
     }
 }
 

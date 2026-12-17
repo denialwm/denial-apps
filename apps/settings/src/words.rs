@@ -1002,6 +1002,8 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Local network only", "仅可访问本地网络"),
     ("Limited internet access", "互联网访问受限"),
     ("Network sign-in required", "需要登录网络"),
+    ("Sign in to the network", "登录网络"),
+    ("Opens its sign-in page in the browser", "在浏览器中打开其登录页面"),
     ("Connected to network", "已连接到网络"),
     ("Internet access", "可访问互联网"),
     ("Charging limits", "充电限制"),

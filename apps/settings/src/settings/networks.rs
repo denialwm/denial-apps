@@ -107,6 +107,7 @@ impl Settings {
             cx,
             move |this, _, cx| this.set_wifi(!enabled, cx),
         );
+        let signing_in = enabled && state.sign_in.is_some();
         let current = state.current.as_ref().filter(|_| enabled).map(|current| {
             let detail = current.phase.unwrap_or(Phase::Connecting).label();
             let glyph = current.strength.map_or(Icon::Wifi, signal);
@@ -115,7 +116,7 @@ impl Settings {
                 Some(glyph),
                 current.name.clone(),
                 Some(detail.into()),
-                (false, true),
+                (false, !signing_in),
             );
             match current.saved.clone() {
                 Some(id) => self.live(
@@ -137,9 +138,30 @@ impl Settings {
                 None => row,
             }
         });
-        let mut parts = vec![island(&self.look).child(switch).children(
-            current.map(|current| div().child(self.separator(SEPARATOR)).child(current)),
-        )];
+        let sign_in = state.sign_in.clone().filter(|_| enabled).map(|address| {
+            let row = self
+                .row(
+                    "sign-in",
+                    Some(Icon::Lock),
+                    say("Sign in to the network"),
+                    Some(say("Opens its sign-in page in the browser").into()),
+                    (false, true),
+                )
+                .child(self.chevron());
+            self.live(row, live, cx, move |_, _, _| {
+                crate::wifi::open_sign_in(&address)
+            })
+        });
+        let mut parts = vec![
+            island(&self.look)
+                .child(switch)
+                .children(
+                    current.map(|current| div().child(self.separator(SEPARATOR)).child(current)),
+                )
+                .children(
+                    sign_in.map(|sign_in| div().child(self.separator(SEPARATOR)).child(sign_in)),
+                ),
+        ];
 
         if enabled {
             if state.networks.is_empty() {
