@@ -3,9 +3,10 @@
 //! Tokens follow Denial's docs/MOBILE_APP_MATERIALS.md, on phones and in
 //! wide windows alike: the window frost, islands, glass groups and chips.
 //! The user's appearance, accent, opacity,
-//! roundness and motion come from ~/.config/denial/settings.json, the
-//! accent taken from the wallpaper from Denial's
-//! ~/.local/state/denial/accent-color-v1, and `SettingsWatch` follows both.
+//! roundness and motion come from the settings the running Denial session
+//! publishes in $XDG_RUNTIME_DIR/denial/settings.json, the accent taken from
+//! the wallpaper from Denial's ~/.local/state/denial/accent-color-v1, and
+//! `SettingsWatch` follows both.
 //! The language the apps' words are in comes from there too (`words`).
 
 pub mod spring;
@@ -447,10 +448,23 @@ fn settings_path() -> Option<PathBuf> {
         .map(|dir| dir.join("denial/settings.json"))
 }
 
-/// Denial's settings document; Null when there is none to read.
+/// Where the running session publishes its settings in one piece, every
+/// default included: `$XDG_RUNTIME_DIR/denial/settings.json`.
+fn runtime_settings_path() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("denial/settings.json"))
+}
+
+/// Denial's settings as the running session has them. Without a session,
+/// the user's own file, which holds only what they changed; Null when there
+/// is none to read.
 fn settings() -> Value {
-    settings_path()
-        .and_then(|path| std::fs::read(path).ok())
+    [runtime_settings_path(), settings_path()]
+        .into_iter()
+        .flatten()
+        .find_map(|path| std::fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or(Value::Null)
 }

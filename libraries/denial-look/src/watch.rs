@@ -1,4 +1,4 @@
-//! Following Denial's settings.json, and the accent it takes from the
+//! Following Denial's settings, and the accent it takes from the
 //! wallpaper, with inotify, so a change reaches the app without a restart.
 //! Denial replaces the files atomically, writing beside them and renaming
 //! over them, which a watch on a file itself would lose; the folders are
@@ -24,10 +24,13 @@ pub struct SettingsWatch {
 }
 
 impl SettingsWatch {
-    /// Watches settings.json, and the wallpaper's accent when its folder
-    /// is there; fails when settings.json's folder does not exist.
+    /// Watches the session's settings, or the user's file without a
+    /// session, and the wallpaper's accent when its folder is there; fails
+    /// when the settings' folder does not exist.
     pub fn new() -> io::Result<Self> {
-        let path = crate::settings_path()
+        let path = crate::runtime_settings_path()
+            .filter(|path| path.parent().is_some_and(Path::is_dir))
+            .or_else(crate::settings_path)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home folder"))?;
         // SAFETY: inotify_init1 takes flags only and returns a new descriptor.
         let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
@@ -48,7 +51,7 @@ impl SettingsWatch {
         })
     }
 
-    /// Waits until settings.json or the accent was replaced or written. Changes queued
+    /// Waits until the settings or the accent were replaced or written. Changes queued
     /// together count once.
     pub async fn changed(&mut self) -> io::Result<()> {
         loop {
