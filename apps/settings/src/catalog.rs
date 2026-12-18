@@ -450,6 +450,11 @@ pub static GROUPS: &[Group] = &[
                 icon: Icon::Copy,
                 summary: "Launcher, dashboard, notifications, HUD",
                 content: Content::Settings(&[
+                    section("Screen edges", &[
+                        item("overlays.overFullscreen", "Open over full-screen apps", Kind::Toggle(true))
+                            .detail("Off, the launcher and dashboard edges rest while an app is full screen on their screen. Shortcuts still open them")
+                            .denial("overlays.openOverFullscreen"),
+                    ]),
                     section("Launcher", &[
                         item("overlays.launcherAnchor", "Anchor", Kind::Choice(ANCHOR_LABELS, 4))
                             .from(Source::Words("overlays.launcher.anchor", ANCHOR_VALUES)),
