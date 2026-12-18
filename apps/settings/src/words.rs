@@ -899,6 +899,11 @@ pub static CHINESE: &[(&str, &str)] = &[
         "让显示器上的文字和窗口更大",
     ),
     ("Monitor wallpaper", "显示器壁纸"),
+    ("Phone screen", "手机屏幕"),
+    (
+        "Off, it turns off while the monitor shows the desktop",
+        "关闭后，显示器显示桌面时手机屏幕熄灭",
+    ),
     ("Could not change the scale: {why}", "无法更改缩放：{why}"),
     ("Could not change the size: {why}", "无法更改大小：{why}"),
     ("Could not answer Denial: {why}", "无法回应 Denial：{why}"),

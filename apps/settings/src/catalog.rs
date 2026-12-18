@@ -522,6 +522,11 @@ pub static GROUPS: &[Group] = &[
                             .icon(Icon::Photos)
                             .from(Source::Own),
                     ],
+                ), section(
+                    "Phone",
+                    &[item("monitor.phoneScreen", "Phone screen", Kind::Toggle(true))
+                        .detail("Off, it turns off while the monitor shows the desktop")
+                        .denial("power.phoneScreenWithMonitor")],
                 )]),
             },
             Page {
