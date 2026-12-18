@@ -194,7 +194,7 @@ impl Settings {
                     .data(WORDMARK_ACCENT)
                     .absolute()
                     .inset_0()
-                    .text_color(solid(0x7150B8)),
+                    .text_color(solid(0xC7B7FA)),
             )
     }
 
