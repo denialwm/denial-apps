@@ -90,7 +90,6 @@ pub fn compiler_fingerprint(
         "impellerc",
         "flutter_patched_sdk",
         "shader_lib",
-        "gen/const_finder.dart.snapshot",
         "icudtl.dat",
     ] {
         include(&format!("engine/{name}"), &output.join(name), digests)?;
