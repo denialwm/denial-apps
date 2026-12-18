@@ -17,3 +17,7 @@ granted by this notice.
 Bundled third-party components and media remain under their respective
 licenses and attribution notices. Their inclusion does not relicense those
 works under denial-apps's project license.
+
+The Denial name, logo and wordmark are trademarks of Doctor Logix and are not
+licensed under the GNU General Public License. The Denial trademark policy,
+TRADEMARKS.md in the Denial repository, explains how they may be used.

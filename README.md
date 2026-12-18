@@ -106,3 +106,10 @@ retain their licenses and attribution notices. The Yaru icons are
 text input includes code adapted from Zed's GPUI example under
 [Apache 2.0](LICENSES/Apache-2.0.txt), with attribution in
 [libraries/denial-look-gpui/src/input.rs](libraries/denial-look-gpui/src/input.rs).
+
+## Trademarks
+
+Denial™ and the Denial logo are trademarks of Doctor Logix. The GPL covers
+the source code, not the name, the logo or the wordmark that Settings shows.
+The [Denial trademark policy](https://github.com/denialwm/denial/blob/main/TRADEMARKS.md)
+explains how to use them; a modified build should carry its own branding.
