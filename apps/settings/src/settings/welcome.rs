@@ -32,7 +32,7 @@ const SCROLLS: [&str; 5] = [
 
 /// The widest a step's column gets, and how wide the wordmark is.
 const COLUMN: f32 = 760.0;
-const WORDMARK: f32 = 240.0;
+const WORDMARK: f32 = 336.0;
 
 /// A command at the bottom is this wide at most.
 const COMMAND: f32 = 240.0;

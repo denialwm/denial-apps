@@ -6,8 +6,8 @@
 //! software. The name is the one nearby devices and Android see, renamed
 //! here or on the Bluetooth page; everything else is read, not set.
 
-use denial_look::INSET;
 use denial_look::words::{Language, fill, language, tr};
+use denial_look::{Appearance, INSET};
 use denial_look_gpui::{Icon, control_fill, icon, island, say, solid};
 use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px, svg};
 
@@ -15,8 +15,17 @@ use super::parts::{ROW_GAP, ROW_PAD, TILE};
 use super::{Layer, Settings};
 use crate::about;
 
-const WORDMARK_LETTERS: &[u8] = include_bytes!("../../assets/denial-wordmark-letters.svg");
-const WORDMARK_ACCENT: &[u8] = include_bytes!("../../assets/denial-wordmark-accent.svg");
+/// Denial's horizontal lockup, the mark beside the wordmark, as two layers of
+/// one drawing: what the brand kit draws in lavender, and the rest.
+const LOCKUP_LAVENDER: &[u8] = include_bytes!("../../assets/denial-lockup-lavender.svg");
+const LOCKUP_INK: &[u8] = include_bytes!("../../assets/denial-lockup-ink.svg");
+/// The lockup's width over its height.
+const LOCKUP_ASPECT: f32 = 522.32 / 130.0;
+/// The brand kit's colors: the crescent and the final l, the strokes and
+/// letters on light, and on dark.
+const LAVENDER: u32 = 0xC7B7FA;
+const INK: u32 = 0x1D1B27;
+const MIST: u32 = 0xF0EEF5;
 
 /// Where Denial is supported, as its website's support page has them.
 pub(super) const SPONSOR_PAGE: &str = "https://sponsor.denialwm.org/en";
@@ -89,7 +98,7 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
         let live = layer.live();
-        let wordmark_width = (width - 2.0 * (INSET + ROW_PAD)).clamp(1.0, 420.0);
+        let wordmark_width = (width - 2.0 * (INSET + ROW_PAD)).clamp(1.0, 560.0);
         let secondary = solid(self.look.palette.secondary);
         let hero = island(&self.look)
             .px(px(ROW_PAD))
@@ -171,9 +180,14 @@ impl Settings {
         ]
     }
 
-    /// Denial's wordmark, `width` wide: its letters in the foreground, its
-    /// mark in Denial's own purple.
+    /// Denial's logo, `width` wide: the mark beside the wordmark, as the
+    /// brand kit lays them out. The crescent and the final l are lavender;
+    /// the strokes and the letters ink on light, mist on dark.
     pub(super) fn wordmark(&self, width: f32) -> gpui::Stateful<Div> {
+        let ink = match self.look.appearance {
+            Appearance::Light => INK,
+            Appearance::Dark => MIST,
+        };
         div()
             .id("denial-wordmark")
             .role(gpui::Role::Image)
@@ -181,20 +195,20 @@ impl Settings {
             .relative()
             .flex_none()
             .w(px(width))
-            .h(px(width * 150.0 / 490.0))
+            .h(px(width / LOCKUP_ASPECT))
             .child(
                 svg()
-                    .data(WORDMARK_LETTERS)
+                    .data(LOCKUP_INK)
                     .absolute()
                     .inset_0()
-                    .text_color(solid(self.look.palette.foreground)),
+                    .text_color(solid(ink)),
             )
             .child(
                 svg()
-                    .data(WORDMARK_ACCENT)
+                    .data(LOCKUP_LAVENDER)
                     .absolute()
                     .inset_0()
-                    .text_color(solid(0xC7B7FA)),
+                    .text_color(solid(LAVENDER)),
             )
     }
 
