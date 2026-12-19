@@ -127,6 +127,12 @@ impl Service {
         self.read(|reader| reader.installed()).await
     }
 
+    /// The installed package that owns the file at `path`; empty when none
+    /// does. Settings asks it of an app's desktop entry.
+    async fn owner(&self, path: String) -> fdo::Result<String> {
+        self.read(move |reader| reader.owner(&path)).await
+    }
+
     async fn details(&self, name: String) -> fdo::Result<Details> {
         self.read(move |reader| reader.details(&name)).await
     }

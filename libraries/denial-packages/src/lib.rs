@@ -26,6 +26,9 @@ pub trait Packages1 {
     fn search(&self, query: &str) -> zbus::Result<Vec<Found>>;
     fn lookup(&self, names: &[&str]) -> zbus::Result<Vec<Found>>;
     fn installed(&self) -> zbus::Result<Vec<Found>>;
+    /// The installed package that owns the file at `path`; empty when none
+    /// does.
+    fn owner(&self, path: &str) -> zbus::Result<String>;
     fn details(&self, name: &str) -> zbus::Result<Details>;
     fn plan(&self, kind: &str, names: &[&str]) -> zbus::Result<Plan>;
     /// Answers once Polkit allowed it and the change has begun: give it as

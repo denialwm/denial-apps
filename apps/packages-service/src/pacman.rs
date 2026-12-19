@@ -345,6 +345,27 @@ impl Reader {
         Ok(found)
     }
 
+    /// The installed package that owns the file at `path` (absolute), or
+    /// an empty name when none does.
+    pub fn owner(&mut self, path: &str) -> Result<String, String> {
+        let root = self.conf.root_dir.trim_end_matches('/').to_owned();
+        let Some(relative) = path
+            .strip_prefix(&root)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .filter(|rest| !rest.is_empty())
+        else {
+            return Err(format!("{path} is not a path under {root}/"));
+        };
+        let handle = self.handle()?;
+        Ok(handle
+            .localdb()
+            .pkgs()
+            .iter()
+            .find(|pkg| pkg.files().contains(relative).is_some())
+            .map(|pkg| pkg.name().to_owned())
+            .unwrap_or_default())
+    }
+
     pub fn details(&mut self, name: &str) -> Result<Details, String> {
         let handle = self.handle()?;
         let local = handle.localdb().pkg(name).ok();

@@ -437,6 +437,8 @@ impl Packages {
             view.link = Link::Ready(proxy.clone());
             view.busy = busy;
             view.reload(true, cx);
+            // A page opened before the service answered, from `packages NAME`.
+            view.reread_details(cx);
             view.choose_pick(cx);
             view.find(cx);
         });
@@ -600,6 +602,14 @@ impl Packages {
             });
         });
         cx.notify();
+    }
+
+    /// Opens `name`'s page, as `packages NAME` asks.
+    pub fn open_package(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.pages.last() == Some(&Page::Package(name.clone())) {
+            return;
+        }
+        self.open(name, None, cx);
     }
 
     /// Opens a package's page; `found` shows at once what is known of it.

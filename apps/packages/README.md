@@ -72,6 +72,10 @@ CPU a frame, missing about one frame in ten during a slow drag.
 sheet, then the page, then the search, then go back to Discover, then
 close the window.
 
+`packages NAME` opens on that package's page, or turns the running window
+to it (`OpenPackage` on the same name). Settings' screen for one app sends
+an app that pacman installed there to be removed.
+
 `DENIAL_PACKAGES_BUS=session` talks to `denial-packages --session` instead of
 the system service, for developing: it searches and plans as the user and
 never changes anything.

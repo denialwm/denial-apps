@@ -44,6 +44,7 @@ installed as it is (`--needed`). A removal is `pacman -Rs`.
 | `Search(s query) → a(sssss)` | Name, version, installed version, repository, description; an exact name first |
 | `Lookup(as names) → a(sssss)` | These packages, as Search finds them: what Packages found by an app's name or keywords in the AppStream catalog |
 | `Installed() → a(sssss)` | The packages installed on their own |
+| `Owner(s path) → s` | The installed package that owns the file at `path`, empty when none does: Settings asks it of an app's desktop entry |
 | `Details(s name) → ((sssss)sasasttxsb)` | Plus URL, licenses, dependencies, download, installed size, build date, packager, installed on its own |
 | `Plan(s kind, as names) → (a(sssst)tx)` | What `upgrade`, `install` or `remove` would do: each change (name, repository, old, new, download; `old` empty for an addition, `new` for a removal), the download, the installed size's change |
 | `Apply(s kind, as names, (a(sssst)tx) approved)` | Runs it, once Polkit allows it |

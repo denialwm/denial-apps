@@ -1,6 +1,9 @@
 //! Packages: Denial's package manager. It finds, installs, updates and
 //! removes the repositories' packages through the `denial-packages`
 //! service, and shows them as the AppStream catalog names them.
+//!
+//! `packages NAME` opens on that package's page: the shell's App info opens
+//! it there to uninstall an app pacman installed.
 
 mod catalog;
 mod icons;
@@ -18,16 +21,19 @@ use gpui::{
 use gpui_platform::application;
 use zbus::fdo::RequestNameFlags;
 
-use crate::instance::{InstanceProxy, Opener};
+use crate::instance::{InstanceProxy, Open, Opener};
 use crate::packages::{Back, Packages};
 
 fn main() {
     denial_look::words::register_chinese(words::CHINESE);
-    let (opener, opens) = async_channel::unbounded();
+    let package = std::env::args()
+        .nth(1)
+        .filter(|name| !name.starts_with('-'));
+    let (opener, opens) = async_channel::unbounded::<Open>();
     // The bus name is held for as long as this connection lives.
     let bus = match future::block_on(claim(opener)) {
         Ok(bus) => Some(bus),
-        Err(zbus::Error::NameTaken) => return forward(),
+        Err(zbus::Error::NameTaken) => return forward(package.as_deref()),
         Err(error) => {
             eprintln!("packages: session bus: {error}");
             None
@@ -65,14 +71,20 @@ fn main() {
                 window
                     .update(cx, |view, window, cx| {
                         window.focus(&view.focus_handle(cx), cx);
+                        if let Some(package) = package {
+                            view.open_package(package, cx);
+                        }
                     })
                     .unwrap();
-                while let Ok(token) = opens.recv().await {
-                    let shown = window.update(cx, |_, window, _| {
-                        if token.is_empty() {
+                while let Ok(open) = opens.recv().await {
+                    let shown = window.update(cx, |view, window, cx| {
+                        if let Some(package) = open.package {
+                            view.open_package(package, cx);
+                        }
+                        if open.token.is_empty() {
                             window.activate_window();
                         } else {
-                            window.activate_window_with_token(token);
+                            window.activate_window_with_token(open.token);
                         }
                     });
                     if shown.is_err() {
@@ -88,7 +100,7 @@ fn main() {
 
 /// Serves `Opener` and takes Packages' bus name, or fails with NameTaken
 /// while another Packages runs.
-async fn claim(opener: async_channel::Sender<String>) -> zbus::Result<zbus::Connection> {
+async fn claim(opener: async_channel::Sender<Open>) -> zbus::Result<zbus::Connection> {
     let bus = zbus::connection::Builder::session()?
         .serve_at(instance::PATH, Opener(opener))?
         .build()
@@ -99,12 +111,17 @@ async fn claim(opener: async_channel::Sender<String>) -> zbus::Result<zbus::Conn
     Ok(bus)
 }
 
-/// Hands this start's activation token to the running Packages.
-fn forward() {
+/// Hands this start's activation token, and the package it names, to the
+/// running Packages.
+fn forward(package: Option<&str>) {
     let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
     let opened = future::block_on(async {
         let bus = zbus::Connection::session().await?;
-        InstanceProxy::new(&bus).await?.open(&token).await
+        let instance = InstanceProxy::new(&bus).await?;
+        match package {
+            Some(package) => instance.open_package(package, &token).await,
+            None => instance.open(&token).await,
+        }
     });
     if let Err(error) = opened {
         eprintln!("packages: opening in the running Packages: {error}");
