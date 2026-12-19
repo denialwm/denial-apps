@@ -118,6 +118,11 @@ pub enum Source {
     /// A number in Denial's document, from the first to the second, on a
     /// slider.
     Range(&'static str, f32, f32),
+    /// A speed on a slider, kept in Denial's document as how long things
+    /// take against their tuned time, from the first (fastest) to the second
+    /// (slowest). The slider goes from slowest to fastest evenly in ratio, so
+    /// the tuned speed is in its middle.
+    Speed(&'static str, f32, f32),
     /// The media volume, through Denial.
     Volume,
     /// The modem call playback level, through Phonewave's callaudio.
@@ -138,6 +143,8 @@ impl Source {
 pub enum SliderUnit {
     Percent,
     Pixels,
+    /// Pixels kept as a whole number.
+    WholePixels,
     Degrees,
     Decimal,
     Multiplier,
@@ -961,6 +968,13 @@ pub static GROUPS: &[Group] = &[
                                 Kind::Toggle(true),
                             )
                             .denial("appearance.focusedWindowBorderEnabled"),
+                            measured(
+                                "style.focusBorderWidth", "Focused-window border width",
+                                "appearance.focusedWindowBorderWidth",
+                                1.0, 1.0, 8.0, SliderUnit::WholePixels,
+                            )
+                            .detail("Drawn outside the window, so it never covers what is in it")
+                            .only("style.focusBorder", &[1]),
                             item("style.allowTransparency", "Allow transparent windows", Kind::Action(""))
                                 .from(Source::Own),
                             measured(
@@ -995,10 +1009,8 @@ pub static GROUPS: &[Group] = &[
                     section(
                         "Motion",
                         &[
-                            measured(
-                                "style.animationDuration", "Animation duration", "animations.durationScale",
-                                1.0, 0.5, 2.0, SliderUnit::Percent,
-                            ),
+                            item("style.animationSpeed", "Animation speed", Kind::Slider(0.5))
+                                .from(Source::Speed("animations.durationScale", 0.5, 2.0)),
                             measured(
                                 "style.panelTravel", "Desktop panel travel", "animations.panelTravel",
                                 32.0, 0.0, 96.0, SliderUnit::Pixels,

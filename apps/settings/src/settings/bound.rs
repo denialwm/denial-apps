@@ -90,6 +90,11 @@ impl Settings {
                 .map_or(start, |value| {
                     ((value as f32 - low) / (high - low)).clamp(0.0, 1.0)
                 }),
+            Source::Speed(path, fastest, slowest) => self
+                .kept(path)
+                .and_then(Value::as_f64)
+                .and_then(|scale| speed_level(scale as f32, fastest, slowest))
+                .unwrap_or(start),
             Source::Volume => self.denial.volume.unwrap_or(0.0),
             Source::CallVolume => self.call_volume.level().unwrap_or(0.0),
             Source::Made => self.values.level(item),
@@ -98,6 +103,9 @@ impl Settings {
     }
 
     pub(super) fn level_label(&self, item: &Item, level: f32) -> SharedString {
+        if let Source::Speed(_, fastest, slowest) = item.source {
+            return format!("{:.0}%", 100.0 / speed_scale(level, fastest, slowest)).into();
+        }
         let (Some(unit), Source::Range(_, min, max)) = (item.slider_unit, item.source) else {
             return format!("{:.0}%", level * 100.0).into();
         };
@@ -105,6 +113,7 @@ impl Settings {
         match unit {
             SliderUnit::Percent => format!("{:.0}%", value * 100.0),
             SliderUnit::Pixels => format!("{value:.1} px"),
+            SliderUnit::WholePixels => format!("{value:.0} px"),
             SliderUnit::Degrees => format!("{value:.0}°"),
             SliderUnit::Decimal => format!("{value:.2}"),
             SliderUnit::Multiplier => format!("{value:.2}×"),
@@ -321,22 +330,32 @@ impl Settings {
     ) {
         let fraction = level.clamp(0.0, 1.0);
         let level = (fraction * 100.0).round() / 100.0;
-        match item.source {
-            Source::Range(path, low, high) => {
-                let value = low + level * (high - low);
-                let value = if matches!(item.slider_unit, Some(SliderUnit::Count)) {
-                    json!(value.round() as u32)
-                } else {
-                    json!((value * 1000.0).round() / 1000.0)
-                };
-                let edit = move |document: &mut Value| denial::put(document, path, value.clone());
-                if done {
-                    self.change(item.title, edit, cx);
-                } else if let Some(document) = self.denial.document.as_mut() {
-                    edit(document);
-                    cx.notify();
-                }
+        let number = match item.source {
+            Source::Range(path, low, high) => Some((path, low + level * (high - low))),
+            Source::Speed(path, fastest, slowest) => {
+                Some((path, speed_scale(level, fastest, slowest)))
             }
+            _ => None,
+        };
+        if let Some((path, value)) = number {
+            let value = if matches!(
+                item.slider_unit,
+                Some(SliderUnit::Count | SliderUnit::WholePixels)
+            ) {
+                json!(value.round() as u32)
+            } else {
+                json!((value * 1000.0).round() / 1000.0)
+            };
+            let edit = move |document: &mut Value| denial::put(document, path, value.clone());
+            if done {
+                self.change(item.title, edit, cx);
+            } else if let Some(document) = self.denial.document.as_mut() {
+                edit(document);
+                cx.notify();
+            }
+            return;
+        }
+        match item.source {
             Source::Volume => self.set_volume(level, cx),
             Source::CallVolume => self.set_call_volume(fraction, cx),
             Source::Made => {
@@ -494,7 +513,7 @@ impl Settings {
                     "transparencyMode": "glass", "backdropBlurLevel": "good",
                     "backdropBlurOpacityThreshold": 0.19, "glass": {},
                     "applicationThemingEnabled": true, "liquidAnimations": true,
-                    "focusedWindowBorderEnabled": true,
+                    "focusedWindowBorderEnabled": true, "focusedWindowBorderWidth": 1,
                     "focusedWindowOpacity": 1, "unfocusedWindowOpacity": 1,
                     "cursorThemeId": crate::cursor_theme::DEFAULT, "allowClientCursorSurfaces": true,
                 }));
@@ -1071,4 +1090,38 @@ fn parse_rgb(text: &str) -> Option<u32> {
     (text.len() == 6 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| u32::from_str_radix(text, 16).ok())
         .flatten()
+}
+
+/// Where a duration scale lies on a speed slider from `slowest` (0) to
+/// `fastest` (1), evenly in ratio; None for a scale that is no duration.
+fn speed_level(scale: f32, fastest: f32, slowest: f32) -> Option<f32> {
+    (scale > 0.0 && scale.is_finite())
+        .then(|| ((slowest / scale).ln() / (slowest / fastest).ln()).clamp(0.0, 1.0))
+}
+
+/// The duration scale at `level` on a speed slider from `slowest` (0) to
+/// `fastest` (1).
+fn speed_scale(level: f32, fastest: f32, slowest: f32) -> f32 {
+    slowest * (fastest / slowest).powf(level.clamp(0.0, 1.0))
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::{speed_level, speed_scale};
+
+    #[test]
+    fn the_tuned_speed_is_in_the_middle_and_the_ends_are_the_bounds() {
+        assert_eq!(speed_level(1.0, 0.5, 2.0), Some(0.5));
+        assert_eq!(speed_level(2.0, 0.5, 2.0), Some(0.0));
+        assert_eq!(speed_level(0.5, 0.5, 2.0), Some(1.0));
+        assert_eq!(speed_level(0.0, 0.5, 2.0), None);
+        assert!((speed_scale(0.5, 0.5, 2.0) - 1.0).abs() < 1e-6);
+        assert!((speed_scale(1.0, 0.5, 2.0) - 0.5).abs() < 1e-6);
+        assert!((speed_scale(0.0, 0.5, 2.0) - 2.0).abs() < 1e-6);
+        for step in 0..=100 {
+            let level = step as f32 / 100.0;
+            let back = speed_level(speed_scale(level, 0.5, 2.0), 0.5, 2.0).unwrap();
+            assert!((back - level).abs() < 1e-4, "{level}");
+        }
+    }
 }

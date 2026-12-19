@@ -302,7 +302,7 @@ The inventory follows the [Flutter page registry](../../../denial/plugins/denial
 
 ## Animations
 
-- Global animation speed (shown as animation duration in GPUI)
+- Global animation speed
   - [x] Added
   - [ ] Tested
 - Desktop panel travel
