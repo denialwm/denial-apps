@@ -563,6 +563,9 @@ struct Lock {
     /// The lock PIN's length, 0 for the password; None until read, or when
     /// Denial's helper does not answer.
     pin_length: Option<u32>,
+    /// Whether the person's home is encrypted; None until read, or where the
+    /// phone does not encrypt it.
+    encrypted: Option<bool>,
     /// A change is on its way to the helper.
     busy: bool,
 }
@@ -1776,6 +1779,11 @@ impl Settings {
                 }
                 Content::Settings(sections) if page.id == "power" => {
                     let mut parts = self.charging_link(false, layer, cx);
+                    parts.extend(self.page(sections, layer, cx));
+                    parts
+                }
+                Content::Settings(sections) if page.id == "security" => {
+                    let mut parts = self.encryption_warning(layer, cx);
                     parts.extend(self.page(sections, layer, cx));
                     parts
                 }

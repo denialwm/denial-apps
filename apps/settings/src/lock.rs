@@ -30,6 +30,34 @@ pub fn fingerprint_under_display() -> bool {
     *PRESENT
 }
 
+/// Whether the person's home is encrypted on a phone that encrypts it:
+/// Phonewave's `phonewave-encryption` installed and the home under an
+/// fscrypt key. None without it, or when the home cannot be asked, so
+/// Settings warns only where encryption is there and the home is plain.
+pub fn home_encrypted() -> Option<bool> {
+    if !std::path::Path::new("/usr/bin/phonewave-encryption").exists() {
+        return None;
+    }
+    encrypted(std::path::Path::new(&std::env::var_os("HOME")?))
+}
+
+/// The folder's attributes say it is encrypted; None when statx cannot
+/// tell.
+fn encrypted(path: &std::path::Path) -> Option<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: path ends with a NUL and stat is a statx for the kernel to fill.
+    let done = unsafe { libc::statx(libc::AT_FDCWD, path.as_ptr(), 0, 0, stat.as_mut_ptr()) };
+    if done != 0 {
+        return None;
+    }
+    // SAFETY: statx succeeded, so it filled stat.
+    let stat = unsafe { stat.assume_init() };
+    let bit = libc::STATX_ATTR_ENCRYPTED as u64;
+    (stat.stx_attributes_mask & bit != 0).then_some(stat.stx_attributes & bit != 0)
+}
+
 /// Digits a new lock PIN has; deniald holds the same. A PIN set before with
 /// 4 to 12 still opens the lock and proves itself here until it is changed.
 pub const PIN_DIGITS: usize = 6;
@@ -194,6 +222,13 @@ mod tests {
         assert!(may_be_pin("1234"));
         assert!(may_be_pin("123456789012"));
         assert!(!may_be_pin("123"));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_asked_warns_of_nothing() {
+        assert_eq!(encrypted(std::path::Path::new("/nonexistent/home")), None);
+        // A plain folder is never taken for an encrypted one.
+        assert_ne!(encrypted(&std::env::temp_dir()), Some(true));
     }
 
     /// Reads the PIN length on a phone: `cargo test -- --ignored

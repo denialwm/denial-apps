@@ -3,12 +3,12 @@
 //! media volume, and the settings Settings works out itself: the screen
 //! lock, the lock's delay and the accent.
 
-use denial_look::words::fill;
-use denial_look_gpui::say;
+use denial_look::words::{Language, fill, language};
+use denial_look_gpui::{Icon, color as tint, icon, island, say, solid};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AppContext, Context, Div, Focusable, SharedString, Window, prelude::*};
+use gpui::{AppContext, Context, Div, Focusable, SharedString, Window, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::{Dialog, Layer, Screen, Settings};
@@ -18,6 +18,12 @@ use crate::denial::{self, Refusal};
 use crate::fingerprint::{self, Opened};
 use crate::lock::{self, Outcome};
 use crate::wallpaper;
+
+/// The manual's steps to encrypt a phone's data, in each language it has.
+const ENCRYPT_MANUAL: &str =
+    "https://manual.denialwm.org/docs/install-on-a-phone/#encrypt-an-existing-install";
+const ENCRYPT_MANUAL_CHINESE: &str =
+    "https://manual.denialwm.org/zh-cn/docs/install-on-a-phone/#encrypt-an-existing-install";
 
 /// The media slider's key while the finger holds it.
 const MEDIA: &str = "sound.media";
@@ -821,14 +827,51 @@ impl Settings {
     /// Reads the lock PIN's length and the enrolled fingers.
     pub(super) fn read_lock(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let length = cx.background_spawn(async { lock::pin_length() }).await;
+            let (length, encrypted) = cx
+                .background_spawn(async { (lock::pin_length(), lock::home_encrypted()) })
+                .await;
             let _ = this.update(cx, |view, cx| {
-                view.lock.pin_length = length;
-                cx.notify();
+                if (view.lock.pin_length, view.lock.encrypted) != (length, encrypted) {
+                    view.lock.pin_length = length;
+                    view.lock.encrypted = encrypted;
+                    cx.notify();
+                }
             });
         })
         .detach();
         self.read_fingers(cx);
+    }
+
+    /// A red island over Lock screen and security while the person's data is
+    /// not encrypted on a phone that encrypts it; it opens the manual's steps
+    /// to encrypt it.
+    pub(super) fn encryption_warning(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
+        if self.lock.encrypted != Some(false) {
+            return Vec::new();
+        }
+        let error = self.look.palette.error;
+        let row = self
+            .row(
+                "encryption",
+                None,
+                "Your data is not encrypted",
+                Some(say("The manual shows how to encrypt it")),
+                (true, true),
+            )
+            .child(icon(Icon::Outgoing, px(20.), solid(error)));
+        let row = self.live(row, layer.live(), cx, |_, _, cx| {
+            cx.open_url(match language() {
+                Language::Chinese => ENCRYPT_MANUAL_CHINESE,
+                _ => ENCRYPT_MANUAL,
+            })
+        });
+        vec![
+            island(&self.look)
+                .bg(tint(error, 0.16))
+                .border_1()
+                .border_color(tint(error, 0.45))
+                .child(row),
+        ]
     }
 
     /// The fingerprints, behind the PIN: asked for, or set first when there

@@ -241,6 +241,8 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Wallpaper, accent, glass", "壁纸、强调色、玻璃"),
     ("Lock screen and security", "锁屏和安全"),
     ("Screen lock, fingerprint", "屏幕锁定、指纹"),
+    ("Your data is not encrypted", "你的数据未加密"),
+    ("The manual shows how to encrypt it", "手册介绍了如何加密"),
     ("Privacy", "隐私"),
     ("Camera, microphone", "相机、麦克风"),
     ("GPS, apps that may use it", "GPS、可使用位置的应用"),
