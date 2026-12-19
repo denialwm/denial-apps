@@ -6,6 +6,7 @@
 //! its own screens, in `networks`.
 
 mod android;
+mod app_info;
 mod bound;
 mod call_volume;
 mod cellular;
@@ -126,6 +127,10 @@ enum Screen {
     AndroidApp {
         package: SharedString,
     },
+    /// One app that is not Android's, by its desktop entry's id.
+    App {
+        id: SharedString,
+    },
     /// The options of one plugin, by its page's id.
     PluginOptions {
         page: SharedString,
@@ -156,6 +161,7 @@ impl PartialEq for Screen {
             (Screen::Network { id: a, .. }, Screen::Network { id: b, .. }) => a == b,
             (Screen::Device { path: a }, Screen::Device { path: b }) => a == b,
             (Screen::AndroidApp { package: a }, Screen::AndroidApp { package: b }) => a == b,
+            (Screen::App { id: a }, Screen::App { id: b }) => a == b,
             (Screen::PluginOptions { page: a }, Screen::PluginOptions { page: b }) => a == b,
             _ => false,
         }
@@ -181,14 +187,38 @@ impl Screen {
             Screen::SuggestionLanguages => "suggestion-languages",
             Screen::KeyboardLayouts => "keyboard-layouts",
             Screen::AndroidApp { .. } => "android-app",
+            Screen::App { .. } => "app",
             Screen::PluginOptions { .. } => "plugin-options",
             Screen::Charging { .. } => "charging",
         }
     }
 
-    /// The page with id `id`, or the screen named `charging`, which other
-    /// programs open as a page.
+    /// The page with id `id`, or a screen other programs open as a page:
+    /// `charging`, `android-app:<package>`, or `app:<desktop id>` (an
+    /// Android app's id opens its Android screen).
     fn named(id: &str) -> Option<Self> {
+        if let Some(package) = id.strip_prefix("android-app:") {
+            let valid = !package.is_empty()
+                && package
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
+            return valid.then(|| Screen::AndroidApp {
+                package: package.to_owned().into(),
+            });
+        }
+        if let Some(app) = id.strip_prefix("app:") {
+            if !app.ends_with(".desktop") || app.contains('/') {
+                return None;
+            }
+            return Some(match apps::find(app).and_then(|found| found.android) {
+                Some(android) => Screen::AndroidApp {
+                    package: android.package.into(),
+                },
+                None => Screen::App {
+                    id: app.to_owned().into(),
+                },
+            });
+        }
         match id {
             "charging" => Some(Screen::Charging {
                 from_battery: false,
@@ -796,6 +826,7 @@ pub struct Settings {
     wallpapers: Wallpapers,
     bluetooth: Bluetooth,
     android: android::Android,
+    app_info: app_info::AppInfo,
     /// The monitor beside the phone, read every few seconds; None without
     /// one.
     monitor: Option<denial::Monitor>,
@@ -1126,6 +1157,7 @@ impl Settings {
             _unlocking: Task::ready(()),
             bluetooth: Bluetooth::default(),
             android: android::Android::default(),
+            app_info: app_info::AppInfo::default(),
             monitor: None,
             densities: Default::default(),
             _monitor: cx.spawn_in(window, async move |this, cx| {
@@ -1376,6 +1408,7 @@ impl Settings {
         self.follow_push(cx);
         self.follow_traffic(cx);
         self.follow_android(cx);
+        self.follow_app_info(cx);
         if self.screen.is_page("storage") {
             self.read_storage(cx);
         }
@@ -1549,6 +1582,7 @@ impl Settings {
             Screen::AndroidApp { .. } => {
                 catalog::page("android").map_or(Screen::Home, Screen::Page)
             }
+            Screen::App { .. } => catalog::page("apps").map_or(Screen::Home, Screen::Page),
             Screen::PluginOptions { .. } => {
                 catalog::page("plugins").map_or(Screen::Home, Screen::Page)
             }
@@ -1793,6 +1827,7 @@ impl Settings {
             Screen::SuggestionLanguages => self.suggestion_languages_screen(layer, cx),
             Screen::KeyboardLayouts => self.keyboard_layouts_screen(layer, cx),
             Screen::AndroidApp { package } => self.android_app_screen(package, layer, cx),
+            Screen::App { id } => self.app_screen(id, layer, cx),
             Screen::PluginOptions { page } => self.plugin_options_screen(page, layer, cx),
             Screen::Charging { from_battery } => self.charging_screen(*from_battery, layer, cx),
         }
@@ -2060,6 +2095,7 @@ impl Settings {
                 .android_app(package)
                 .map(|app| app.name.clone().into())
                 .unwrap_or_default(),
+            Screen::App { id } => self.app_title(id),
         };
         self.top_row()
             .when(show_back, |row| row.child(self.back_button(layer, cx)))

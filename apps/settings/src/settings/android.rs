@@ -116,7 +116,13 @@ impl Settings {
             self.read_android_apps(cx);
         }
         if let Screen::AndroidApp { package } = &self.screen {
-            self.read_details(package.to_string(), cx);
+            let package = package.to_string();
+            // Opened from outside (`settings android-app:<package>`), before
+            // the Android page read the apps.
+            if self.android.apps.is_empty() {
+                self.read_android_apps(cx);
+            }
+            self.read_details(package, cx);
         }
         if self.android.reading.is_some() {
             return;

@@ -991,6 +991,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "denial-packages"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "denial-plugins"
 version = "0.1.0"
 dependencies = [
@@ -4462,6 +4470,7 @@ dependencies = [
  "async-io",
  "denial-look",
  "denial-look-gpui",
+ "denial-packages",
  "denial-plugins",
  "futures-lite",
  "gpui",

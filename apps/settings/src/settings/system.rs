@@ -1022,7 +1022,22 @@ impl Settings {
             parts.push(self.rows_island(
                 installed.iter(),
                 ROW_PAD + APP_ICON + ROW_GAP,
-                |app, ends| self.app_row(app, ends),
+                |app, ends| {
+                    // An app opens its own screen: Android's for an Android
+                    // app.
+                    let screen = match &app.android {
+                        Some(android) => Screen::AndroidApp {
+                            package: android.package.clone().into(),
+                        },
+                        None => Screen::App {
+                            id: app.id.clone().into(),
+                        },
+                    };
+                    let row = self.app_row(app, ends).child(self.chevron());
+                    self.live(row, layer.live(), cx, move |this, window, cx| {
+                        this.open(screen.clone(), window, cx)
+                    })
+                },
             ));
         }
         parts

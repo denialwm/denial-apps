@@ -353,6 +353,23 @@ where its value lives (`src/settings/bound.rs`):
 `org.denialwm.Settings` on the session bus, and a second `settings <page>`
 hands the page and its activation token to it through `Open` and exits.
 
+Two more names open one app, as the shell's App info does:
+`app:<desktop id>` (`settings app:firefox.desktop`) and
+`android-app:<package>`. An Android app's desktop id opens its Android
+screen. An app's screen (`src/settings/app_info.rs`) says who installed it,
+what it runs, its shortcuts and its desktop entry, without the translations
+and comments, and uninstalls it where its installer can:
+
+| Installed by | How its entry says so | Uninstall |
+|---|---|---|
+| pacman | In a system folder, owned by a package (`Owner` on Packages' service) | Opens `packages NAME`, which shows what goes with it and asks for the password. Once the service says the package went, the user's own copy of its entry, if they keep one, goes to the trash |
+| Flatpak | `X-Flatpak` in Flatpak's exports | `flatpak uninstall -y`, `--user` or `--system` by the folder |
+| An AppImage | The user's own entry runs an `.AppImage` they own in their home folder | The AppImage and the entry go to the trash (`~/.local/share/Trash`) |
+| Droidloom | `X-Droidloom-Package` | Its Android screen, through droidloomd |
+
+Any other app, such as one under `/usr/local` or the user's own shortcut,
+has no Uninstall. Installed apps opens the same screens.
+
 ## Welcome
 
 `settings --welcome` is Welcome, the tour a desktop opens on its first start:

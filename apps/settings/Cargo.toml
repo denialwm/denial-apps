@@ -12,6 +12,8 @@ denial-look = { path = "../../libraries/denial-look" }
 # The plugin manager, run here: Settings starts no program for it.
 denial-plugins = { path = "../../libraries/denial-plugins" }
 denial-look-gpui = { path = "../../libraries/denial-look-gpui" }
+# Packages' service: which package installed an app, and when it went.
+denial-packages = { path = "../../libraries/denial-packages" }
 futures-lite = "2.6"
 image = { version = "0.25", default-features = false, features = ["ico", "jpeg", "png", "webp"] }
 libc = "0.2"
