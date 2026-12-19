@@ -1,6 +1,7 @@
 //! Apps' answers to Denial's permissions in the portal permission store:
 //! keyboard-shortcut inhibition on the Permissions page, location on the
-//! Location page.
+//! Location page, remote control through the RemoteDesktop portal on the
+//! Remote control page.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -34,6 +35,11 @@ const SHORTCUTS: Entry = Entry {
 const LOCATION: Entry = Entry {
     id: "location",
     title: "Location access",
+};
+/// Written by denial-portal's RemoteDesktop portal.
+const REMOTE_CONTROL: Entry = Entry {
+    id: "remote-desktop",
+    title: "Remote control",
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,6 +139,8 @@ impl Settings {
             Some(SHORTCUTS)
         } else if self.screen.is_page("location") {
             Some(LOCATION)
+        } else if self.screen.is_page("remote-control") {
+            Some(REMOTE_CONTROL)
         } else {
             None
         };
@@ -193,6 +201,24 @@ impl Settings {
             (true, true),
         )));
         parts.extend(self.permission_answers(layer, cx));
+        parts
+    }
+
+    /// The apps that asked to control the keyboard and pointer through the
+    /// RemoteDesktop portal, under the automation switch.
+    pub(super) fn remote_control_apps(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
+        let mut parts = vec![self.chip_row("Apps")];
+        let description = "Denial asks the first time an app wants to control the keyboard and pointer. Apps that asked are listed here.";
+        match self.permission_status() {
+            Some(status) => parts.push(island(&self.look).child(self.row(
+                "remote-control-apps",
+                Some(Icon::Shield),
+                status,
+                Some(say(description)),
+                (true, true),
+            ))),
+            None => parts.extend(self.permission_answers(layer, cx)),
+        }
         parts
     }
 

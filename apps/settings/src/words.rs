@@ -1119,6 +1119,21 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Deny", "拒绝"),
     ("Could not save the permission", "无法保存权限"),
     ("Location access", "位置访问权限"),
+    ("Remote control", "远程控制"),
+    (
+        "Automation, apps that may control the desktop",
+        "自动化，可控制桌面的应用",
+    ),
+    ("Automation", "自动化"),
+    ("Automation protocols", "自动化协议"),
+    (
+        "Programs such as wlrctl can move and click the pointer without asking. Sandboxed apps never can.",
+        "wlrctl 等程序无需询问即可移动和点击指针。沙盒中的应用始终不能。",
+    ),
+    (
+        "Denial asks the first time an app wants to control the keyboard and pointer. Apps that asked are listed here.",
+        "应用首次请求控制键盘和指针时，Denial 会询问你。请求过的应用会列在这里。",
+    ),
     ("No GPS", "无 GPS"),
     ("dmail, the modem service, does not run here", "调制解调器服务 dmail 未在此运行"),
     ("The modem has no location engine, or it stopped", "调制解调器没有定位引擎，或定位引擎已停止"),

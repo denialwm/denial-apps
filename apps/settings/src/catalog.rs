@@ -1165,6 +1165,23 @@ pub static GROUPS: &[Group] = &[
                 summary: "Keyboard shortcut access",
                 content: Content::Permissions,
             },
+            // The apps' remote-control answers follow the switch.
+            Page {
+                id: "remote-control",
+                title: "Remote control",
+                icon: Icon::Mouse,
+                summary: "Automation, apps that may control the desktop",
+                content: Content::Settings(&[section(
+                    "Automation",
+                    &[item(
+                        "remote-control.automation",
+                        "Automation protocols",
+                        Kind::Toggle(false),
+                    )
+                    .detail("Programs such as wlrctl can move and click the pointer without asking. Sandboxed apps never can.")
+                    .denial("automation.protocols")],
+                )]),
+            },
             Page {
                 id: "apps",
                 title: "Apps",

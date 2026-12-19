@@ -1383,6 +1383,7 @@ impl Settings {
             || self.screen.is_page("battery")
             || self.screen.is_page("power")
             || self.screen.is_page("permissions")
+            || self.screen.is_page("remote-control")
             || self.screen.is_page("location")
             || self.screen.is_page("environment")
             || self.screen.is_page("shortcuts")
@@ -1742,6 +1743,11 @@ impl Settings {
                 Content::Settings(sections) if page.id == "power" => {
                     let mut parts = self.charging_link(false, layer, cx);
                     parts.extend(self.page(sections, layer, cx));
+                    parts
+                }
+                Content::Settings(sections) if page.id == "remote-control" => {
+                    let mut parts = self.page(sections, layer, cx);
+                    parts.extend(self.remote_control_apps(layer, cx));
                     parts
                 }
                 Content::Settings(sections) => self.page(sections, layer, cx),
