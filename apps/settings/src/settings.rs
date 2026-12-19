@@ -563,9 +563,9 @@ struct Lock {
     /// The lock PIN's length, 0 for the password; None until read, or when
     /// Denial's helper does not answer.
     pin_length: Option<u32>,
-    /// Whether the person's home is encrypted; None until read, or where the
-    /// phone does not encrypt it.
-    encrypted: Option<bool>,
+    /// What the phone's encryption says; None until read, or where the
+    /// phone does not encrypt.
+    encryption: Option<crate::lock::Encryption>,
     /// A change is on its way to the helper.
     busy: bool,
 }

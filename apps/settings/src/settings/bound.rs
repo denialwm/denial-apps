@@ -827,13 +827,13 @@ impl Settings {
     /// Reads the lock PIN's length and the enrolled fingers.
     pub(super) fn read_lock(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let (length, encrypted) = cx
-                .background_spawn(async { (lock::pin_length(), lock::home_encrypted()) })
+            let (length, encryption) = cx
+                .background_spawn(async { (lock::pin_length(), lock::encryption()) })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if (view.lock.pin_length, view.lock.encrypted) != (length, encrypted) {
+                if (view.lock.pin_length, view.lock.encryption) != (length, encryption) {
                     view.lock.pin_length = length;
-                    view.lock.encrypted = encrypted;
+                    view.lock.encryption = encryption;
                     cx.notify();
                 }
             });
@@ -842,13 +842,14 @@ impl Settings {
         self.read_fingers(cx);
     }
 
-    /// A red island over Lock screen and security while the person's data is
-    /// not encrypted on a phone that encrypts it; it opens the manual's steps
-    /// to encrypt it.
+    /// Red islands over Lock screen and security while the person's data is
+    /// not encrypted on a phone that encrypts it: the first opens the
+    /// manual's steps to encrypt it, and a second says when the phone has no
+    /// TrustZone to keep the key securely.
     pub(super) fn encryption_warning(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
-        if self.lock.encrypted != Some(false) {
+        let Some(encryption) = self.lock.encryption.filter(|encryption| !encryption.home) else {
             return Vec::new();
-        }
+        };
         let error = self.look.palette.error;
         let row = self
             .row(
@@ -865,13 +866,28 @@ impl Settings {
                 _ => ENCRYPT_MANUAL,
             })
         });
-        vec![
-            island(&self.look)
-                .bg(tint(error, 0.16))
-                .border_1()
-                .border_color(tint(error, 0.45))
-                .child(row),
-        ]
+        let mut parts = vec![self.warning_island().child(row)];
+        if encryption.trustzone == Some(false) {
+            parts.push(self.warning_island().child(self.row(
+                "no-trustzone",
+                None,
+                "This device cannot encrypt securely",
+                Some(say(
+                    "It lacks the hardware, or the driver for it, to keep the encryption key safe",
+                )),
+                (true, true),
+            )));
+        }
+        parts
+    }
+
+    /// An island in the error's red.
+    fn warning_island(&self) -> Div {
+        let error = self.look.palette.error;
+        island(&self.look)
+            .bg(tint(error, 0.16))
+            .border_1()
+            .border_color(tint(error, 0.45))
     }
 
     /// The fingerprints, behind the PIN: asked for, or set first when there

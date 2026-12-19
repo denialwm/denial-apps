@@ -243,6 +243,11 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Screen lock, fingerprint", "屏幕锁定、指纹"),
     ("Your data is not encrypted", "你的数据未加密"),
     ("The manual shows how to encrypt it", "手册介绍了如何加密"),
+    ("This device cannot encrypt securely", "这台设备无法安全加密"),
+    (
+        "It lacks the hardware, or the driver for it, to keep the encryption key safe",
+        "它缺少保管加密密钥的硬件，或相应的驱动",
+    ),
     ("Privacy", "隐私"),
     ("Camera, microphone", "相机、麦克风"),
     ("GPS, apps that may use it", "GPS、可使用位置的应用"),
