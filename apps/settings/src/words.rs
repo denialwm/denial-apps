@@ -1127,8 +1127,8 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Automation", "自动化"),
     ("Automation protocols", "自动化协议"),
     (
-        "Programs such as wlrctl can move and click the pointer without asking. Sandboxed apps never can.",
-        "wlrctl 等程序无需询问即可移动和点击指针。沙盒中的应用始终不能。",
+        "Programs such as wlrctl and wtype can move the pointer and type without asking. Sandboxed apps never can.",
+        "wlrctl 和 wtype 等程序无需询问即可移动指针和输入文字。沙盒中的应用始终不能。",
     ),
     (
         "Denial asks the first time an app wants to control the keyboard and pointer. Apps that asked are listed here.",

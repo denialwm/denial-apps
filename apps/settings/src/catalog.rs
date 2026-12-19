@@ -1178,7 +1178,7 @@ pub static GROUPS: &[Group] = &[
                         "Automation protocols",
                         Kind::Toggle(false),
                     )
-                    .detail("Programs such as wlrctl can move and click the pointer without asking. Sandboxed apps never can.")
+                    .detail("Programs such as wlrctl and wtype can move the pointer and type without asking. Sandboxed apps never can.")
                     .denial("automation.protocols")],
                 )]),
             },
