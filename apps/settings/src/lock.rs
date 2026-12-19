@@ -38,30 +38,37 @@ pub struct Encryption {
     /// The phone has TrustZone, and the driver for it, to keep the key
     /// securely; None when the encryption service does not answer.
     pub trustzone: Option<bool>,
+    /// The key is sealed by a TrustZone KeyMint key, which the phone's
+    /// hardware keeps; false when the service does not answer.
+    pub hardware_key: bool,
 }
 
 /// The phone's encryption where Phonewave's `phonewave-encryption` is
 /// installed; None without it, or when the home cannot be asked, so
-/// Settings warns only where encryption is there and the home is plain.
+/// Settings speaks of encryption only where a phone has it.
 pub fn encryption() -> Option<Encryption> {
     if !std::path::Path::new("/usr/bin/phonewave-encryption").exists() {
         return None;
     }
     let home = encrypted(std::path::Path::new(&std::env::var_os("HOME")?))?;
+    let flags = service_flags();
     Some(Encryption {
         home,
-        trustzone: trustzone(),
+        trustzone: flags.map(|flags| flags & TRUSTZONE != 0),
+        hardware_key: flags.is_some_and(|flags| flags & KEYMINT != 0),
     })
 }
 
 /// The encryption service's socket, which the person's `gatekeeper` group
-/// may ask, and its status reply's flag for TrustZone on this boot.
+/// may ask, and its status reply's flags for a key sealed by TrustZone
+/// KeyMint and for TrustZone on this boot.
 const ENCRYPTION_SOCKET: &str = "/run/phonewave-encryption/unlock.sock";
+const KEYMINT: u32 = 32;
 const TRUSTZONE: u32 = 64;
 
-/// The encryption service's own word on TrustZone: a status request, a
+/// The encryption service's own word on the key: a status request, a
 /// 24-byte header with no secrets, and the flags of its 24-byte reply.
-fn trustzone() -> Option<bool> {
+fn service_flags() -> Option<u32> {
     use std::io::{Read, Write};
     let mut stream = std::os::unix::net::UnixStream::connect(ENCRYPTION_SOCKET).ok()?;
     let limit = Some(std::time::Duration::from_secs(2));
@@ -73,15 +80,15 @@ fn trustzone() -> Option<bool> {
     stream.write_all(&request).ok()?;
     let mut reply = [0u8; 24];
     stream.read_exact(&mut reply).ok()?;
-    trustzone_in(&reply)
+    flags_in(&reply)
 }
 
-/// TrustZone as a status reply says it: None for a reply that is not one,
-/// or not a success.
-fn trustzone_in(reply: &[u8; 24]) -> Option<bool> {
+/// The flags of a status reply: None for a reply that is not one, or not a
+/// success.
+fn flags_in(reply: &[u8; 24]) -> Option<u32> {
     let word =
         |at: usize| u32::from_le_bytes([reply[at], reply[at + 1], reply[at + 2], reply[at + 3]]);
-    (&reply[..8] == b"PWER1\0\0\0" && word(8) == 0).then_some(word(16) & TRUSTZONE != 0)
+    (&reply[..8] == b"PWER1\0\0\0" && word(8) == 0).then_some(word(16))
 }
 
 /// The folder's attributes say it is encrypted; None when statx cannot
@@ -268,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn trustzone_comes_from_a_good_status_reply_only() {
+    fn flags_come_from_a_good_status_reply_only() {
         let reply = |status: i32, flags: u32| {
             let mut bytes = [0u8; 24];
             bytes[..8].copy_from_slice(b"PWER1\0\0\0");
@@ -276,12 +283,12 @@ mod tests {
             bytes[16..20].copy_from_slice(&flags.to_le_bytes());
             bytes
         };
-        assert_eq!(trustzone_in(&reply(0, 64 | 1)), Some(true));
-        assert_eq!(trustzone_in(&reply(0, 1 | 32)), Some(false));
-        assert_eq!(trustzone_in(&reply(-13, 64)), None);
+        assert_eq!(flags_in(&reply(0, 64 | 1)), Some(64 | 1));
+        assert_eq!(flags_in(&reply(0, 1 | 32)), Some(1 | 32));
+        assert_eq!(flags_in(&reply(-13, 64)), None);
         let mut other = reply(0, 64);
         other[0] = b'X';
-        assert_eq!(trustzone_in(&other), None);
+        assert_eq!(flags_in(&other), None);
     }
 
     #[test]

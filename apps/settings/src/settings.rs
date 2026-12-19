@@ -1783,7 +1783,7 @@ impl Settings {
                     parts
                 }
                 Content::Settings(sections) if page.id == "security" => {
-                    let mut parts = self.encryption_warning(layer, cx);
+                    let mut parts = self.encryption_islands(layer, cx);
                     parts.extend(self.page(sections, layer, cx));
                     parts
                 }

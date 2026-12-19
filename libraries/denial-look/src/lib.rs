@@ -44,6 +44,8 @@ pub mod palette {
         pub separator_alpha: f32,
         /// Error text, as in a chip that says a message was not sent.
         pub error: u32,
+        /// Success, as in an island that says the data is protected.
+        pub success: u32,
         /// Glass groups never go below this tint alpha.
         pub group_floor: f32,
         /// Chips never go below this tint alpha.
@@ -79,6 +81,7 @@ pub mod palette {
         separator: 0xB5B2AB,
         separator_alpha: 0x24 as f32 / 255.0,
         error: 0xFF8A80,
+        success: 0x81C995,
         group_floor: 0.30,
         chip_floor: 0.50,
         island_floor: 0.72,
@@ -99,6 +102,7 @@ pub mod palette {
         separator: 0x625F59,
         separator_alpha: 0.16,
         error: 0xB3261E,
+        success: 0x188038,
         group_floor: 0.50,
         chip_floor: 0.70,
         island_floor: 0.86,
@@ -857,6 +861,7 @@ mod tests {
                 assert!(contrast(palette.secondary, surface) >= 4.5);
             }
             assert!(contrast(palette.error, palette.raised) >= 4.5);
+            assert!(contrast(palette.success, palette.raised) >= 4.5);
             // Chips and groups at their floors over black and white frost.
             // The worst case is dark glass over white frost: chips 3.5:1,
             // groups 1.9:1. The floors were chosen on real wallpapers, whose
