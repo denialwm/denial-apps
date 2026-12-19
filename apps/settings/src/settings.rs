@@ -388,6 +388,13 @@ enum Dialog {
         valid: Rc<dyn Fn(&str) -> bool>,
         save: Rc<dyn Fn(&mut Settings, String, &mut Context<Settings>)>,
     },
+    /// Waits for the shortcut the user presses, for a new one or to change
+    /// `existing`. Denial records it while `_recording` lives, so closing
+    /// the dialog any way stops it.
+    RecordShortcut {
+        existing: Option<(String, serde_json::Value)>,
+        _recording: Rc<Task<()>>,
+    },
     Pick {
         title: SharedString,
         options: Vec<SharedString>,

@@ -781,6 +781,20 @@ impl Link {
             .map(|(answer, _)| answer)
     }
 
+    /// The chord the user presses next, as Denial names it; None when they
+    /// pressed Escape or focus moved away. Denial takes the keys while it
+    /// waits, so Super reaches it and not Settings. Dropping the future
+    /// closes the connection, which stops the recording.
+    pub async fn record_shortcut(&self) -> Result<Option<String>, Refusal> {
+        let answer = self
+            .shortcut_request("settings.shortcuts.record", None)
+            .await?;
+        Ok(match answer["kind"].as_str() {
+            Some("recorded") => answer["shortcut"].as_str().map(str::to_owned),
+            _ => None,
+        })
+    }
+
     /// The settings pages of the plugins the shell runs.
     pub async fn plugin_pages(&self) -> Result<Value, Refusal> {
         self.call("settings.plugins.get", None).await

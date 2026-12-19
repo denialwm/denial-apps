@@ -302,6 +302,14 @@ impl Settings {
                     valid(self.output_field.read(cx).text()),
                     cx,
                 )),
+            Dialog::RecordShortcut { .. } => self
+                .form(island)
+                .child(self.dialog_title("Press the shortcut"))
+                .child(self.said(
+                    "Press the keys together, or Super alone. Escape cancels.",
+                    false,
+                ))
+                .child(self.answers("Type instead", Fill::Accent, true, cx)),
             Dialog::OutputPosition { name } => self
                 .form(island)
                 .child(self.dialog_title("Display position"))
@@ -587,6 +595,9 @@ impl Settings {
                     self.dismiss(window, cx);
                     save(self, text, cx);
                 }
+            }
+            Dialog::RecordShortcut { existing, .. } => {
+                self.type_shortcut_chord(existing, window, cx)
             }
             Dialog::OutputPosition { name } => self.set_output_position(&name, window, cx),
             Dialog::OutputScale { name } => self.set_custom_output_scale(&name, window, cx),

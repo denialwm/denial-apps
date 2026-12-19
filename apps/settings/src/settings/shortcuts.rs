@@ -163,7 +163,42 @@ impl Settings {
         );
     }
 
+    /// Asks Denial for the chord the user presses, for a new shortcut or to
+    /// change `existing`. Typing it stays a button away: a phone has no
+    /// keyboard, and an older Denial cannot record.
     fn edit_shortcut_chord(
+        &mut self,
+        existing: Option<(String, Value)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let link = self.denial.link.clone();
+        let target = existing.clone();
+        let recording = cx.spawn_in(window, async move |this, cx| {
+            let recorded = link.record_shortcut().await;
+            let _ = this.update_in(cx, |view, window, cx| match recorded {
+                Ok(Some(chord)) => {
+                    view.dismiss(window, cx);
+                    view.choose_shortcut_target(chord, target, cx);
+                }
+                Ok(None) => view.dismiss(window, cx),
+                Err(Refusal(error)) => {
+                    view.type_shortcut_chord(target, window, cx);
+                    view.note(error, cx);
+                }
+            });
+        });
+        self.show(
+            Dialog::RecordShortcut {
+                existing,
+                _recording: Rc::new(recording),
+            },
+            cx,
+        );
+    }
+
+    /// The chord typed, as Denial reads it.
+    pub(super) fn type_shortcut_chord(
         &mut self,
         existing: Option<(String, Value)>,
         window: &mut Window,
