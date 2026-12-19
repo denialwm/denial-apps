@@ -1235,6 +1235,9 @@ pub static GROUPS: &[Group] = &[
                             )
                             .detail("On a phone, the app fits above the keyboard instead of under it")
                             .denial("osk.resizeApps"),
+                            item("language.split", "Split keyboard", Kind::Toggle(true))
+                                .detail("On a wide screen, the keys part in two halves, one under each thumb")
+                                .denial("osk.split"),
                             item("language.height", "Keyboard height", Kind::Slider(0.5)).fixed(),
                         ],
                     ),

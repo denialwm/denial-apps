@@ -680,6 +680,11 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Keyboard", "键盘"),
     ("Autocorrect", "自动更正"),
     ("Show the key you press", "显示按下的键"),
+    ("Split keyboard", "分体键盘"),
+    (
+        "On a wide screen, the keys part in two halves, one under each thumb",
+        "宽屏上按键分成左右两半，各在一个拇指下",
+    ),
     ("Keyboard height", "键盘高度"),
     (
         "Could not change the system's language: {why}",
