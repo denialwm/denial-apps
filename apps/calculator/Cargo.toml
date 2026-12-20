@@ -10,5 +10,8 @@ denial-look.workspace = true
 denial-look-gpui.workspace = true
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["wayland"] }
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
 serde.workspace = true
 serde_json.workspace = true
