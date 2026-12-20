@@ -390,8 +390,8 @@ impl CR {
         let den = norm.add(&Self::one());
         let u = num.div(&den);
         // ln(norm) = ln(1 + u) - ln(1 - u), or directly 2*(u + u^3/3 + ...).
-        let ln_norm = Self::new(CrOp::PrescaledLn(u.clone()))
-            .sub(&Self::new(CrOp::PrescaledLn(u.neg())));
+        let ln_norm =
+            Self::new(CrOp::PrescaledLn(u.clone())).sub(&Self::new(CrOp::PrescaledLn(u.neg())));
         if k == 0 {
             ln_norm
         } else {

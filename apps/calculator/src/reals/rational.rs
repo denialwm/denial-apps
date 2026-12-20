@@ -182,8 +182,8 @@ impl BoundedRational {
             }
         };
         // Pre-check bit blowup before allocating huge BigInts.
-        let est_bits = (base_n.magnitude().bits() + base_d.magnitude().bits())
-            .saturating_mul(abs_e as u64);
+        let est_bits =
+            (base_n.magnitude().bits() + base_d.magnitude().bits()).saturating_mul(abs_e as u64);
         if !base_d.is_one() && est_bits > MAX_SIZE_BITS + 64 {
             return None;
         }

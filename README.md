@@ -26,6 +26,7 @@ profile changes.
 |---|---|
 | [`vector5`](apps/vector5) | Vector5, a web browser for phones and computers, in beta: our own window over Mozilla's Firefox |
 | [`phone`](apps/phone) | Phone: calls, messages and contacts, on Phonewave's dmail, and the notifier for new SMS |
+| [`calculator`](apps/calculator) | Calculator with exact real and complex arithmetic, a scientific keypad and history; by coffeecode and Travis Geisinger |
 | [`camera`](apps/camera) | Camera app: our own raw pipeline, burst photos, front and back cameras |
 | [`clock`](apps/clock) | Desktop and mobile clock app: alarms (with `s2idle` hardware RTC wake), world clock, timers and stopwatch |
 | [`clock-service`](apps/clock-service) | `denial-clockd` (session alarm/timer daemon) and `denial-clock-wake` (`CAP_WAKE_ALARM` system wake helper for `s2idle`) |
@@ -102,6 +103,9 @@ Phone are recolored: every hex color with HSL saturation of at least 0.25
 calls (to blue).
 
 Vector5's is its own logo, `apps/vector5/icon.svg`, rendered the same way.
+
+Calculator's icon is not from Yaru: coffeecode drew it in Yaru's style, and it
+carries the app's license (see its README).
 
 On the phone, an app's `.desktop` file goes in `~/.local/share/applications`
 and its icon in `~/.local/share/icons/hicolor/512x512/apps`; the `Icon=` key

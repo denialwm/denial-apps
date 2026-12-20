@@ -2,8 +2,8 @@
 Type=Application
 Name=Calculator
 Comment=Calculator with a live result, parentheses and history
-Exec=/usr/lib/calculator-gpui/calculator-gpui
-Icon=io.github.coffeecode3d.Calculator
+Exec=/usr/lib/denial-apps/calculator
+Icon=org.denialwm.Calculator
 Terminal=false
 Categories=Utility;Calculator;
 Keywords=calculator;math;arithmetic;sum;percent;

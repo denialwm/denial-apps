@@ -229,18 +229,15 @@ impl UnifiedReal {
     }
 
     pub fn definitely_irrational(&self) -> bool {
-        !self.rat_factor.is_zero()
-            && self.prop.as_ref().is_some_and(|p| *p != Property::One)
+        !self.rat_factor.is_zero() && self.prop.as_ref().is_some_and(|p| *p != Property::One)
     }
 
     pub fn definitely_algebraic(&self) -> bool {
-        self.rat_factor.is_zero()
-            || self.prop.as_ref().is_some_and(Property::is_algebraic)
+        self.rat_factor.is_zero() || self.prop.as_ref().is_some_and(Property::is_algebraic)
     }
 
     pub fn definitely_transcendental(&self) -> bool {
-        !self.rat_factor.is_zero()
-            && self.prop.as_ref().is_some_and(Property::is_transcendental)
+        !self.rat_factor.is_zero() && self.prop.as_ref().is_some_and(Property::is_transcendental)
     }
 
     pub fn definitely_nonzero(&self) -> bool {
@@ -326,9 +323,7 @@ impl UnifiedReal {
         if self.rat_factor.is_zero() && other.rat_factor.is_zero() {
             return Ordering::Equal;
         }
-        if self.prop.is_some()
-            && self.prop == other.prop
-            && self.prop != Some(Property::Irrational)
+        if self.prop.is_some() && self.prop == other.prop && self.prop != Some(Property::Irrational)
         {
             // All non-Irrational properties have strictly positive cr_factor.
             return self.rat_factor.cmp(&other.rat_factor);
@@ -365,9 +360,7 @@ impl UnifiedReal {
                 return s1.cmp(&s2);
             }
             if let (Some(sq1), Some(sq2)) = (
-                self.rat_factor
-                    .mul(&self.rat_factor)
-                    .and_then(|r| r.mul(a)),
+                self.rat_factor.mul(&self.rat_factor).and_then(|r| r.mul(a)),
                 other
                     .rat_factor
                     .mul(&other.rat_factor)
@@ -485,16 +478,14 @@ impl UnifiedReal {
         }
         // sqrt(a) * sqrt(b) = sqrt(a * b)  ->  (sqrt(17))^2 == 17!
         if let (Some(Property::Sqrt(a)), Some(Property::Sqrt(b))) = (&self.prop, &other.prop)
-            && let (Some(rat_p), Some(rad_p)) =
-                (self.rat_factor.mul(&other.rat_factor), a.mul(b))
+            && let (Some(rat_p), Some(rad_p)) = (self.rat_factor.mul(&other.rat_factor), a.mul(b))
         {
             let root = Self::sqrt_rational(rad_p);
             return Self::from_rational(rat_p).mul(&root);
         }
         // exp(a) * exp(b) = exp(a + b)
         if let (Some(Property::Exp(a)), Some(Property::Exp(b))) = (&self.prop, &other.prop)
-            && let (Some(rat_p), Some(exp_sum)) =
-                (self.rat_factor.mul(&other.rat_factor), a.add(b))
+            && let (Some(rat_p), Some(exp_sum)) = (self.rat_factor.mul(&other.rat_factor), a.add(b))
         {
             let e = Self::exp_rational(exp_sum);
             return Self::from_rational(rat_p).mul(&e);
@@ -586,11 +577,7 @@ impl UnifiedReal {
             let sr = Self::sqrt_rational(self.rat_factor.clone());
             return Ok(sr.mul(&Self::exp_rational(half_a)));
         }
-        Ok(Self::new(
-            BoundedRational::one(),
-            self.to_cr().sqrt(),
-            None,
-        ))
+        Ok(Self::new(BoundedRational::one(), self.to_cr().sqrt(), None))
     }
 
     fn sqrt_rational(r: BoundedRational) -> Self {
@@ -670,11 +657,7 @@ impl UnifiedReal {
         {
             return Ok(Self::from_rational(a.clone()));
         }
-        Ok(Self::new(
-            BoundedRational::one(),
-            self.to_cr().ln(),
-            None,
-        ))
+        Ok(Self::new(BoundedRational::one(), self.to_cr().ln(), None))
     }
 
     pub fn log10(&self) -> Result<Self, RealError> {
@@ -789,9 +772,7 @@ impl UnifiedReal {
         // Reduce q mod 2 into [0, 2).
         let two = BoundedRational::from_i64(2);
         let k = q.div(&two).map(|x| x.floor_bigint()).unwrap_or_default();
-        let r = q
-            .sub(&BoundedRational::from_bigint(k * 2))
-            .unwrap_or(q);
+        let r = q.sub(&BoundedRational::from_bigint(k * 2)).unwrap_or(q);
         // Now r in [0, 2). If r >= 1, sin(pi*r) = -sin(pi*(r-1)).
         let (neg, r) = if r >= BoundedRational::one() {
             (true, r.sub(&BoundedRational::one()).unwrap())
@@ -898,11 +879,7 @@ impl UnifiedReal {
             };
             return Ok(if neg { val.neg() } else { val });
         }
-        Ok(Self::new(
-            BoundedRational::one(),
-            self.to_cr().asin(),
-            None,
-        ))
+        Ok(Self::new(BoundedRational::one(), self.to_cr().asin(), None))
     }
 
     pub fn acos(&self) -> Result<Self, RealError> {
@@ -926,10 +903,8 @@ impl UnifiedReal {
             let neg = r.is_negative();
             let abs_r = r.abs();
             let val = if abs_r.is_one() {
-                Self::from_rational(
-                    BoundedRational::new(BigInt::from(1), BigInt::from(4)).unwrap(),
-                )
-                .mul(&Self::pi())
+                Self::from_rational(BoundedRational::new(BigInt::from(1), BigInt::from(4)).unwrap())
+                    .mul(&Self::pi())
             } else {
                 Self {
                     rat_factor: BoundedRational::one(),
@@ -1053,7 +1028,7 @@ impl UnifiedReal {
         }
         let msd = self.to_cr().iter_msd(-1080)?;
         // log10(2) ≈ 0.3010299956639812
-        let est = ((msd as f64) * 0.3010299956639812).floor() as i32;
+        let est = ((msd as f64) * std::f64::consts::LOG10_2).floor() as i32;
         // Refine by checking scaled_decimal(-est): should be in [1, 10).
         let check = self.to_cr().scaled_decimal(-est).abs();
         if check >= BigInt::from(10u32) {
@@ -1160,11 +1135,7 @@ impl UnifiedReal {
                 // Decimal point is still visible if we keep it, or just past it.
                 let chars: Vec<char> = full.chars().collect();
                 let start = scroll_offset;
-                let window: String = chars
-                    .iter()
-                    .skip(start)
-                    .take(max_chars - 1)
-                    .collect();
+                let window: String = chars.iter().skip(start).take(max_chars - 1).collect();
                 return FormattedWindow {
                     text: format!("…{window}"),
                     can_scroll_right: true,

@@ -134,10 +134,7 @@ impl Complex {
             return Ok(Self::real(self.re.div(&other.re)?));
         }
         if other.is_real() {
-            return Ok(Self::new(
-                self.re.div(&other.re)?,
-                self.im.div(&other.re)?,
-            ));
+            return Ok(Self::new(self.re.div(&other.re)?, self.im.div(&other.re)?));
         }
         if self.is_pure_imag() && other.is_pure_imag() {
             return Ok(Self::real(self.im.div(&other.im)?));
@@ -470,11 +467,7 @@ impl Complex {
 }
 
 fn abs_real(x: &UnifiedReal) -> UnifiedReal {
-    if sign_fast(x) < 0 {
-        x.neg()
-    } else {
-        x.clone()
-    }
+    if sign_fast(x) < 0 { x.neg() } else { x.clone() }
 }
 
 fn sign_fast(x: &UnifiedReal) -> i8 {

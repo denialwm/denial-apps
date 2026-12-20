@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, ISLAND_GAP};
-use denial_look::{INSET, Look, SettingsWatch, Spring, Tween, decelerate, floating, motion, springs};
+use denial_look::{
+    INSET, Look, SettingsWatch, Spring, Tween, decelerate, floating, motion, springs,
+};
 use denial_look_gpui::motion::Shake;
 use denial_look_gpui::{
     Icon, backing, chip, color, control_fill, control_radius, glass_group, icon, island,
@@ -495,7 +497,13 @@ impl Calculator {
         self.history_cursor = None;
         let open = self.input.chars().filter(|c| *c == '(').count();
         let close = self.input.chars().filter(|c| *c == ')').count();
-        if open > close && !self.input.chars().last().is_some_and(|c| is_operator(c) || c == '(') {
+        if open > close
+            && !self
+                .input
+                .chars()
+                .last()
+                .is_some_and(|c| is_operator(c) || c == '(')
+        {
             self.input.push(')');
         }
     }
@@ -1432,7 +1440,10 @@ impl Calculator {
             .rounded_full()
             .bg(color(self.look.palette.control, 0.78))
             .border(px(floating::EDGE_WIDTH))
-            .border_color(color(self.look.palette.foreground, self.look.palette.edge_alpha))
+            .border_color(color(
+                self.look.palette.foreground,
+                self.look.palette.edge_alpha,
+            ))
             .child(seg("calc-mode-std", std_label, !self.scientific, false))
             .child(seg("calc-mode-sci", sci_label, self.scientific, true))
     }
@@ -1514,7 +1525,13 @@ impl Calculator {
             } else {
                 self.input.clone()
             };
-            return (main, error.message().to_owned(), self.error_color(), false, false);
+            return (
+                main,
+                error.message().to_owned(),
+                self.error_color(),
+                false,
+                false,
+            );
         }
         if self.just_evaluated {
             let expr = self.last_expression.clone().unwrap_or_default();
@@ -1542,7 +1559,13 @@ impl Calculator {
         };
         if let Some(value) = eval::preview(&self.input, self.angle_mode, self.last_result.as_ref())
         {
-            (main, format!("= {}", pretty(&value)), self.accent(), false, false)
+            (
+                main,
+                format!("= {}", pretty(&value)),
+                self.accent(),
+                false,
+                false,
+            )
         } else {
             (main, String::new(), self.secondary(), false, false)
         }
@@ -1929,11 +1952,7 @@ impl Calculator {
                         solid(self.look.accent_text),
                     )
                 } else if is_digit {
-                    (
-                        color(self.look.palette.control, 0.88),
-                        key_edge,
-                        self.ink(),
-                    )
+                    (color(self.look.palette.control, 0.88), key_edge, self.ink())
                 } else {
                     (
                         color(self.look.palette.raised, 0.78),
@@ -2381,7 +2400,7 @@ fn window_options(cx: &App, fullscreen: bool) -> WindowOptions {
             title: Some("Calculator".into()),
             ..Default::default()
         }),
-        app_id: Some("io.github.coffeecode3d.Calculator".into()),
+        app_id: Some("org.denialwm.Calculator".into()),
         ..Default::default()
     }
 }

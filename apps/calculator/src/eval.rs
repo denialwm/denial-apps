@@ -96,7 +96,10 @@ fn normalize(input: &str) -> String {
                     out.push('*');
                 }
                 out.push_str("pi");
-                if chars.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic() || *c == 'π' || *c == '√') {
+                if chars
+                    .get(i + 1)
+                    .is_some_and(|c| c.is_ascii_alphabetic() || *c == 'π' || *c == '√')
+                {
                     out.push('*');
                 }
             }
@@ -324,9 +327,7 @@ impl Parser<'_> {
                 let arg = self.func_arg()?;
                 self.apply_func(&lower, arg)
             }
-            _ => Err(CalcError::Unexpected(
-                name.chars().next().unwrap_or('?'),
-            )),
+            _ => Err(CalcError::Unexpected(name.chars().next().unwrap_or('?'))),
         }
     }
 
@@ -456,11 +457,7 @@ pub fn format_number(value: &Complex) -> String {
 
 /// The live preview shown under an expression: `None` for plain numbers or
 /// while the expression is still incomplete.
-pub fn preview(
-    input: &str,
-    angle_mode: AngleMode,
-    ans: Option<&Complex>,
-) -> Option<String> {
+pub fn preview(input: &str, angle_mode: AngleMode, ans: Option<&Complex>) -> Option<String> {
     let has_operation = input.chars().any(|ch| {
         matches!(
             ch,
@@ -517,15 +514,42 @@ mod tests {
 
     #[test]
     fn errors_are_clear() {
-        assert_eq!(evaluate("", AngleMode::Rad, None).err(), Some(CalcError::Empty));
-        assert_eq!(evaluate("2+", AngleMode::Rad, None).err(), Some(CalcError::Incomplete));
-        assert_eq!(evaluate("(2+3", AngleMode::Rad, None).err(), Some(CalcError::Unbalanced));
-        assert_eq!(evaluate("2+3)", AngleMode::Rad, None).err(), Some(CalcError::Unbalanced));
-        assert_eq!(evaluate("2÷0", AngleMode::Rad, None).err(), Some(CalcError::DivideByZero));
-        assert_eq!(evaluate("ln(0)", AngleMode::Rad, None).err(), Some(CalcError::Domain));
-        assert_eq!(evaluate("tan(π/2)", AngleMode::Rad, None).err(), Some(CalcError::Domain));
-        assert_eq!(evaluate("2+oops", AngleMode::Rad, None).err(), Some(CalcError::Unexpected('o')));
-        assert_eq!(evaluate("1..2", AngleMode::Rad, None).err(), Some(CalcError::Unexpected('.')));
+        assert_eq!(
+            evaluate("", AngleMode::Rad, None).err(),
+            Some(CalcError::Empty)
+        );
+        assert_eq!(
+            evaluate("2+", AngleMode::Rad, None).err(),
+            Some(CalcError::Incomplete)
+        );
+        assert_eq!(
+            evaluate("(2+3", AngleMode::Rad, None).err(),
+            Some(CalcError::Unbalanced)
+        );
+        assert_eq!(
+            evaluate("2+3)", AngleMode::Rad, None).err(),
+            Some(CalcError::Unbalanced)
+        );
+        assert_eq!(
+            evaluate("2÷0", AngleMode::Rad, None).err(),
+            Some(CalcError::DivideByZero)
+        );
+        assert_eq!(
+            evaluate("ln(0)", AngleMode::Rad, None).err(),
+            Some(CalcError::Domain)
+        );
+        assert_eq!(
+            evaluate("tan(π/2)", AngleMode::Rad, None).err(),
+            Some(CalcError::Domain)
+        );
+        assert_eq!(
+            evaluate("2+oops", AngleMode::Rad, None).err(),
+            Some(CalcError::Unexpected('o'))
+        );
+        assert_eq!(
+            evaluate("1..2", AngleMode::Rad, None).err(),
+            Some(CalcError::Unexpected('.'))
+        );
     }
 
     #[test]
