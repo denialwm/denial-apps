@@ -31,8 +31,14 @@ extern "C" fn on_terminate(_: libc::c_int) {
 fn main() -> ExitCode {
     let mode = std::env::args().nth(1);
     let result = match mode.as_deref() {
-        None => future::block_on(serve(false)),
-        Some("--session") => future::block_on(serve(true)),
+        None => {
+            pacman::ensure_user_agent();
+            future::block_on(serve(false))
+        }
+        Some("--session") => {
+            pacman::ensure_user_agent();
+            future::block_on(serve(true))
+        }
         Some("--notifier") => {
             denial_look::words::register_chinese(notifier::CHINESE);
             future::block_on(notifier::run()).map_err(|error| error.to_string())

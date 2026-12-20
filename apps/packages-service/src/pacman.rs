@@ -28,6 +28,9 @@ use denial_packages::{CHANGED, Change, Details, Found, Kind, Plan};
 const MIN_REFRESH: Duration = Duration::from_secs(60);
 /// The most packages a search returns.
 const MAX_FOUND: usize = 300;
+/// Where packages put their libalpm hooks; pacman adds it to every handle
+/// before pacman.conf's HookDir (`SYSHOOKDIR`).
+const SYSTEM_HOOKS: &str = "/usr/share/libalpm/hooks/";
 
 /// What a transaction tells while it runs.
 pub trait Report: Send + Sync + 'static {
@@ -59,10 +62,88 @@ fn open(conf: &Config, db_path: &str, log_file: &str, sandbox: bool) -> Result<A
     Ok(handle)
 }
 
+/// Sets `HTTP_USER_AGENT` for libalpm's libcurl downloads when the
+/// environment does not already carry one, matching pacman's own format.
+/// Call at startup before spawning threads.
+pub fn ensure_user_agent() {
+    if std::env::var_os("HTTP_USER_AGENT").is_some_and(|value| !value.is_empty()) {
+        return;
+    }
+    let agent = user_agent();
+    // SAFETY: called once from main() before spawning any background threads.
+    unsafe { std::env::set_var("HTTP_USER_AGENT", agent) };
+}
+
+fn user_agent() -> String {
+    let (sysname, machine) = utsname();
+    let pacman = pacman_version();
+    format_user_agent(pacman.as_deref(), &sysname, &machine, alpm::version())
+}
+
+fn format_user_agent(pacman: Option<&str>, sysname: &str, machine: &str, alpm: &str) -> String {
+    match pacman {
+        Some(version) => format!("pacman/{version} ({sysname} {machine}) libalpm/{alpm}"),
+        None => format!(
+            "denial-packages/{} ({sysname} {machine}) libalpm/{alpm}",
+            env!("CARGO_PKG_VERSION")
+        ),
+    }
+}
+
+fn pacman_version() -> Option<String> {
+    let output = std::process::Command::new("pacman")
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    pacman_version_from(&stdout).map(str::to_owned)
+}
+
+fn pacman_version_from(output: &str) -> Option<&str> {
+    let rest = output.split_once("Pacman v")?.1;
+    let version = rest.split_whitespace().next()?;
+    (!version.is_empty()).then_some(version)
+}
+
+fn utsname() -> (String, String) {
+    // SAFETY: libc::uname initializes the zeroed struct on success.
+    unsafe {
+        let mut un: libc::utsname = std::mem::zeroed();
+        if libc::uname(&mut un) == 0 {
+            let text = |buf: &[libc::c_char]| {
+                std::ffi::CStr::from_ptr(buf.as_ptr())
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            return (text(&un.sysname), text(&un.machine));
+        }
+    }
+    ("Linux".into(), std::env::consts::ARCH.into())
+}
+
+/// System hooks first, then pacman.conf's HookDir, without repeating the
+/// system directory if pacman.conf already lists it.
+fn hook_dirs(configured: &[String]) -> Vec<&str> {
+    let system = SYSTEM_HOOKS.trim_end_matches('/');
+    let mut dirs = vec![SYSTEM_HOOKS];
+    for dir in configured {
+        if dir.trim_end_matches('/') != system {
+            dirs.push(dir.as_str());
+        }
+    }
+    dirs
+}
+
 /// Everything of pacman.conf that libalpm takes.
 fn configure(handle: &mut Alpm, conf: &Config) -> alpm::Result<()> {
     handle.set_cachedirs(conf.cache_dir.iter())?;
-    handle.set_hookdirs(conf.hook_dir.iter())?;
+    // pacman adds the packages' own hooks before pacman.conf's HookDir,
+    // which names only /etc/pacman.d/hooks: without them no transaction
+    // would update the desktop and icon caches or reload systemd.
+    handle.set_hookdirs(hook_dirs(&conf.hook_dir).into_iter())?;
     handle.set_gpgdir(conf.gpg_dir.as_str())?;
     handle.set_logfile(conf.log_file.as_str())?;
     handle.set_ignorepkgs(conf.ignore_pkg.iter())?;
@@ -807,5 +888,42 @@ mod tests {
         prepare_copy(&copy, &real).unwrap();
         assert_eq!(fs::read(copy.join("sync/core.db")).unwrap(), b"newer");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn system_hooks_precede_configured_hook_dirs() {
+        let configured = vec!["/etc/pacman.d/hooks/".to_owned()];
+        assert_eq!(
+            hook_dirs(&configured),
+            vec!["/usr/share/libalpm/hooks/", "/etc/pacman.d/hooks/"]
+        );
+        let duplicate = vec![
+            "/usr/share/libalpm/hooks".to_owned(),
+            "/etc/pacman.d/hooks/".to_owned(),
+        ];
+        assert_eq!(
+            hook_dirs(&duplicate),
+            vec!["/usr/share/libalpm/hooks/", "/etc/pacman.d/hooks/"]
+        );
+    }
+
+    #[test]
+    fn user_agent_matches_pacman_format() {
+        assert_eq!(
+            pacman_version_from(" .--.   Pacman v7.1.0 - libalpm v16.0.1\n"),
+            Some("7.1.0")
+        );
+        assert_eq!(pacman_version_from("unrelated"), None);
+        assert_eq!(
+            format_user_agent(Some("7.1.0"), "Linux", "aarch64", "16.0.1"),
+            "pacman/7.1.0 (Linux aarch64) libalpm/16.0.1"
+        );
+        assert_eq!(
+            format_user_agent(None, "Linux", "aarch64", "16.0.1"),
+            format!(
+                "denial-packages/{} (Linux aarch64) libalpm/16.0.1",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
     }
 }
