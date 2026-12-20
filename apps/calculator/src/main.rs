@@ -2,27 +2,30 @@
 //! tappable history, drawn with the shell's own glass, islands and motion.
 
 mod eval;
+mod reals;
 
 use std::path::PathBuf;
 use std::time::Instant;
 
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, ISLAND_GAP};
-use denial_look::{INSET, Look, SettingsWatch, Spring, Tween, decelerate, motion, springs};
+use denial_look::{INSET, Look, SettingsWatch, Spring, Tween, decelerate, floating, motion, springs};
 use denial_look_gpui::motion::Shake;
 use denial_look_gpui::{
     Icon, backing, chip, color, control_fill, control_radius, glass_group, icon, island,
     modal_layer, modal_sheet, say, solid,
 };
 use gpui::{
-    AnyElement, App, AsyncApp, Bounds, Context, Div, ElementId, FocusHandle, Focusable, Font,
-    FontWeight, Hsla, KeyBinding, KeyDownEvent, MouseButton, Render, ScrollHandle, SharedString,
-    Stateful, Subscription, Task, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, actions, div, prelude::*, px, relative, size,
+    AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, Div, ElementId, FocusHandle,
+    Focusable, Font, FontWeight, Hsla, KeyBinding, KeyDownEvent, MouseButton, Render, ScrollDelta,
+    ScrollEvent, ScrollHandle, Stateful, Subscription, Task, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, div, prelude::*, px,
+    relative, size,
 };
 use gpui_platform::application;
 use serde::{Deserialize, Serialize};
 
-use crate::eval::{CalcError, evaluate, format_number, pretty};
+use crate::eval::{AngleMode, CalcError, evaluate, format_number, format_window, pretty};
+use crate::reals::Complex;
 
 actions!(calculator, [Back]);
 
@@ -38,6 +41,9 @@ enum KeyAction {
     Sign,
     Clear,
     Equals,
+    Insert(&'static str),
+    ToggleAngle,
+    ToggleInv,
 }
 
 #[derive(Clone, Copy)]
@@ -186,9 +192,21 @@ pub struct Calculator {
     just_evaluated: bool,
     /// The expression the current result came from, for the small line above it.
     last_expression: Option<String>,
-    last_result: Option<f64>,
+    /// Exact Boehm `Complex` result for chaining and scrollable precision.
+    last_result: Option<Complex>,
+    /// Horizontal digit scroll offset into the current `last_result` (Boehm CACM 2017).
+    result_scroll: usize,
+    /// Scientific keypad visibility.
+    scientific: bool,
+    /// Inverse trig mode (`sin⁻¹`, `cos⁻¹`, `tan⁻¹`) in Scientific keypad.
+    sci_inv: bool,
+    /// Radian / Degree angle mode.
+    angle_mode: AngleMode,
+    /// Inline LaTeX command buffer opened by typing `\`.
+    latex_buf: Option<String>,
     error: Option<CalcError>,
     history: Vec<HistoryEntry>,
+    history_cursor: Option<usize>,
     history_scroll: ScrollHandle,
     history_open: bool,
     overlay_motion: Option<Tween>,
@@ -226,8 +244,14 @@ impl Calculator {
             just_evaluated: false,
             last_expression: None,
             last_result: None,
+            result_scroll: 0,
+            scientific: false,
+            sci_inv: false,
+            angle_mode: AngleMode::Rad,
+            latex_buf: None,
             error: None,
             history: load_history(),
+            history_cursor: None,
             history_scroll: ScrollHandle::new(),
             history_open: false,
             overlay_motion: None,
@@ -293,11 +317,16 @@ impl Calculator {
         self.just_evaluated = false;
         self.last_expression = None;
         self.last_result = None;
+        self.result_scroll = 0;
+        self.history_cursor = None;
+        self.latex_buf = None;
         self.error = None;
     }
 
     fn backspace(&mut self) {
         self.error = None;
+        self.result_scroll = 0;
+        self.history_cursor = None;
         if self.just_evaluated {
             self.clear();
         } else {
@@ -310,6 +339,8 @@ impl Calculator {
 
     fn type_digit(&mut self, digit: char) {
         self.error = None;
+        self.result_scroll = 0;
+        self.history_cursor = None;
         if self.just_evaluated {
             self.input.clear();
             self.just_evaluated = false;
@@ -323,6 +354,7 @@ impl Calculator {
 
     fn type_dot(&mut self) {
         self.error = None;
+        self.result_scroll = 0;
         if self.just_evaluated {
             self.input.clear();
             self.just_evaluated = false;
@@ -349,6 +381,7 @@ impl Calculator {
 
     fn type_operator(&mut self, op: char) {
         self.error = None;
+        self.result_scroll = 0;
         if self.input.is_empty() {
             if op == '−' {
                 self.input.push('−');
@@ -356,11 +389,18 @@ impl Calculator {
             return;
         }
         if self.just_evaluated {
-            let base = self
-                .last_result
-                .map(format_number)
-                .unwrap_or_else(|| self.input.clone());
-            self.input = pretty(&base);
+            // Reuse exact `Ans` when the previous result is non-terminating so
+            // chaining `(1÷3)×3` or `(√17)^2` never loses precision!
+            let base = if let Some(res) = &self.last_result {
+                if res.digits_required().is_some() {
+                    pretty(&format_number(res))
+                } else {
+                    "Ans".to_owned()
+                }
+            } else {
+                self.input.clone()
+            };
+            self.input = base;
             self.just_evaluated = false;
             self.last_expression = None;
             self.input.push(op);
@@ -413,6 +453,7 @@ impl Calculator {
 
     fn smart_paren(&mut self) {
         self.error = None;
+        self.history_cursor = None;
         if self.just_evaluated {
             self.input.clear();
             self.just_evaluated = false;
@@ -430,12 +471,171 @@ impl Calculator {
         }
     }
 
+    fn type_open_paren(&mut self) {
+        self.error = None;
+        self.result_scroll = 0;
+        self.history_cursor = None;
+        if self.just_evaluated {
+            self.input.clear();
+            self.just_evaluated = false;
+            self.last_expression = None;
+        }
+        let last = self.input.chars().last();
+        if last.is_some_and(|c| c.is_ascii_digit() || c == ')' || c == 'π' || c == 'e' || c == 's')
+        {
+            self.input.push_str("×(");
+        } else {
+            self.input.push('(');
+        }
+    }
+
+    fn type_close_paren(&mut self) {
+        self.error = None;
+        self.result_scroll = 0;
+        self.history_cursor = None;
+        let open = self.input.chars().filter(|c| *c == '(').count();
+        let close = self.input.chars().filter(|c| *c == ')').count();
+        if open > close && !self.input.chars().last().is_some_and(|c| is_operator(c) || c == '(') {
+            self.input.push(')');
+        }
+    }
+
+    fn step_history(&mut self, delta: isize) {
+        if self.history.is_empty() {
+            return;
+        }
+        let next = match self.history_cursor {
+            None if delta > 0 => Some(0),
+            None => return,
+            Some(idx) => {
+                let target = idx as isize + delta;
+                if target < 0 {
+                    self.history_cursor = None;
+                    self.clear();
+                    return;
+                }
+                Some((target as usize).min(self.history.len() - 1))
+            }
+        };
+        if let Some(idx) = next {
+            self.history_cursor = Some(idx);
+            if let Some(entry) = self.history.get(idx).cloned() {
+                self.input = entry.expr;
+                self.last_expression = Some(format!("= {}", entry.result));
+                self.just_evaluated = false;
+                self.result_scroll = 0;
+                self.error = None;
+            }
+        }
+    }
+
+    fn copy_current(&self, include_expr: bool, cx: &mut Context<Self>) {
+        let value = if self.just_evaluated {
+            self.last_result
+                .as_ref()
+                .map(|r| {
+                    if self.result_scroll > 0 {
+                        format_window(r, 32, self.result_scroll).text
+                    } else {
+                        format_number(r)
+                    }
+                })
+                .unwrap_or_else(|| self.input.replace('−', "-"))
+        } else if self.input.is_empty() {
+            "0".to_owned()
+        } else {
+            self.input.replace('−', "-")
+        };
+        let text = if include_expr {
+            if let Some(expr) = &self.last_expression {
+                format!("{} = {}", expr.replace('−', "-"), value)
+            } else {
+                value
+            }
+        } else {
+            value
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.error = None;
+        self.result_scroll = 0;
+        self.history_cursor = None;
+        let mut i = 0;
+        while i < trimmed.len() {
+            let rest = &trimmed[i..];
+            let matched_fn = [
+                ("sin⁻¹(", "sin⁻¹("),
+                ("cos⁻¹(", "cos⁻¹("),
+                ("tan⁻¹(", "tan⁻¹("),
+                ("asin(", "sin⁻¹("),
+                ("acos(", "cos⁻¹("),
+                ("atan(", "tan⁻¹("),
+                ("sqrt(", "√("),
+                ("sin(", "sin("),
+                ("cos(", "cos("),
+                ("tan(", "tan("),
+                ("log(", "log("),
+                ("ln(", "ln("),
+                ("Ans", "Ans"),
+                ("ans", "Ans"),
+                ("pi", "π"),
+                ("PI", "π"),
+            ]
+            .iter()
+            .find(|(pat, _)| rest.starts_with(pat))
+            .copied();
+            if let Some((pat, insert)) = matched_fn {
+                self.type_insert(insert);
+                i += pat.len();
+                continue;
+            }
+            let Some(ch) = rest.chars().next() else {
+                break;
+            };
+            i += ch.len_utf8();
+            match ch {
+                '0'..='9' => self.type_digit(ch),
+                '.' => self.type_dot(),
+                '+' => self.type_operator('+'),
+                '-' | '−' => self.type_operator('−'),
+                '*' | '×' => self.type_operator('×'),
+                '/' | '÷' => self.type_operator('÷'),
+                '^' => self.type_insert("^"),
+                '%' => self.type_percent(),
+                '(' => self.type_open_paren(),
+                ')' => self.type_close_paren(),
+                'π' => self.type_insert("π"),
+                'e' => self.type_insert("e"),
+                'i' => self.type_insert("i"),
+                '√' => self.type_insert("√("),
+                _ => {}
+            }
+        }
+    }
+
     fn toggle_sign(&mut self) {
         self.error = None;
+        self.result_scroll = 0;
         if self.just_evaluated {
             let base = self
                 .last_result
-                .map(format_number)
+                .as_ref()
+                .map(|r| {
+                    if r.digits_required().is_some() {
+                        format_number(r)
+                    } else {
+                        "Ans".to_owned()
+                    }
+                })
                 .unwrap_or_else(|| self.input.clone());
             self.input = pretty(&base);
             self.just_evaluated = false;
@@ -485,16 +685,66 @@ impl Calculator {
         self.last_expression = None;
     }
 
+    fn type_insert(&mut self, snippet: &'static str) {
+        self.error = None;
+        self.result_scroll = 0;
+        let postfix = matches!(snippet, "^" | "^2");
+        if self.just_evaluated {
+            if postfix {
+                let base = self
+                    .last_result
+                    .as_ref()
+                    .map(|r| {
+                        if r.digits_required().is_some() {
+                            pretty(&format_number(r))
+                        } else {
+                            "Ans".to_owned()
+                        }
+                    })
+                    .unwrap_or_else(|| self.input.clone());
+                self.input = base;
+            } else {
+                self.input.clear();
+            }
+            self.just_evaluated = false;
+            self.last_expression = None;
+        }
+        if snippet == "Ans" && self.last_result.is_none() {
+            return;
+        }
+        self.input.push_str(snippet);
+    }
+
+    fn scroll_result(&mut self, delta: isize) {
+        if !self.just_evaluated {
+            return;
+        }
+        let Some(res) = &self.last_result else {
+            return;
+        };
+        let next = if delta >= 0 {
+            self.result_scroll.saturating_add(delta as usize)
+        } else {
+            self.result_scroll.saturating_sub(delta.unsigned_abs())
+        };
+        let w = format_window(res, 16, next);
+        self.result_scroll = match w.max_scroll {
+            Some(max) => next.min(max),
+            None => next.min(2000),
+        };
+    }
+
     fn equals(&mut self) {
         if self.input.trim().is_empty() {
             return;
         }
         let expression = self.input.clone();
-        match evaluate(&expression) {
+        match evaluate(&expression, self.angle_mode, self.last_result.as_ref()) {
             Ok(value) => {
-                let result = format_number(value);
+                let result = format_number(&value);
                 let pretty_result = pretty(&result);
                 self.last_result = Some(value);
+                self.result_scroll = 0;
                 self.last_expression = Some(pretty(&expression));
                 self.history.insert(
                     0,
@@ -507,6 +757,7 @@ impl Calculator {
                 save_history(&self.history);
                 self.input = pretty_result;
                 self.just_evaluated = true;
+                self.history_cursor = None;
                 self.error = None;
                 let now = Instant::now();
                 if !self.look.reduced_motion() {
@@ -531,10 +782,14 @@ impl Calculator {
             KeyAction::Sign => self.toggle_sign(),
             KeyAction::Clear => self.clear(),
             KeyAction::Equals => self.equals(),
+            KeyAction::Insert(s) => self.type_insert(s),
+            KeyAction::ToggleAngle => self.angle_mode = self.angle_mode.toggle(),
+            KeyAction::ToggleInv => self.sci_inv = !self.sci_inv,
         }
     }
 
     fn tap_key(&mut self, id: &'static str, action: KeyAction, cx: &mut Context<Self>) {
+        self.latex_buf = None;
         self.pressed = None;
         self.flash = Some(FlashKey {
             id,
@@ -544,38 +799,278 @@ impl Calculator {
         cx.notify();
     }
 
+    fn commit_latex(&mut self) -> Option<&'static str> {
+        let buf = self.latex_buf.take()?;
+        let (_, insert) = resolve_latex(&buf)?;
+        match insert {
+            "×" => self.type_operator('×'),
+            "÷" => self.type_operator('÷'),
+            _ => self.type_insert(insert),
+        }
+        Some(insert)
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.history_open {
+        let keystroke = &event.keystroke;
+        let primary = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let shift = keystroke.modifiers.shift;
+        let key = keystroke.key.as_str();
+
+        // Inline LaTeX command mode (`\pi`, `\sqrt`, `\sin`, ...)
+        if self.latex_buf.is_some() && !primary && !keystroke.modifiers.alt {
+            match key {
+                "escape" => {
+                    self.latex_buf = None;
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    if let Some(buf) = &mut self.latex_buf {
+                        if buf.pop().is_none() {
+                            self.latex_buf = None;
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                "enter" | "return" | "kp_enter" | "tab" | "space" => {
+                    self.commit_latex();
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if let Some(ch) = keystroke.key_char.as_deref().and_then(|s| s.chars().next()) {
+                if ch.is_ascii_alphabetic() {
+                    if let Some(buf) = &mut self.latex_buf {
+                        buf.push(ch.to_ascii_lowercase());
+                    }
+                    cx.notify();
+                    return;
+                }
+                if ch == ' ' {
+                    self.commit_latex();
+                    cx.notify();
+                    return;
+                }
+                if ch == '(' {
+                    let inserted = self.commit_latex();
+                    if !inserted.is_some_and(|s| s.ends_with('(')) {
+                        self.type_open_paren();
+                    }
+                    cx.notify();
+                    return;
+                }
+                if ch == '\\' {
+                    self.latex_buf = Some(String::new());
+                    cx.notify();
+                    return;
+                }
+            }
+            // Any other math key (digit, operator, `)`, `=`) auto-commits the command
+            // and falls through so `\pi+1` or `\sqrt2` works seamlessly.
+            self.commit_latex();
+        }
+
+        // History drawer toggle works whether the drawer is open or closed.
+        if primary && !keystroke.modifiers.alt && key == "h" {
+            if self.history_open {
+                self.close_history(cx);
+            } else {
+                self.open_history(cx);
+            }
             return;
         }
-        let keystroke = &event.keystroke;
-        match keystroke.key.as_str() {
-            "backspace" | "delete" => {
+
+        if self.history_open {
+            if !primary && !keystroke.modifiers.alt {
+                if let Some(ch) = keystroke.key_char.as_deref().and_then(|s| s.chars().next()) {
+                    if let Some(d) = ch.to_digit(10) {
+                        if d >= 1 {
+                            self.reuse_history((d - 1) as usize, cx);
+                            return;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        // Ctrl / Cmd shortcuts
+        if primary && !keystroke.modifiers.alt {
+            match key {
+                "c" => {
+                    self.copy_current(shift, cx);
+                    return;
+                }
+                "x" => {
+                    self.copy_current(false, cx);
+                    self.clear();
+                    cx.notify();
+                    return;
+                }
+                "v" => {
+                    self.paste_clipboard(cx);
+                    cx.notify();
+                    return;
+                }
+                "l" => {
+                    self.tap_key("calc-ac", KeyAction::Clear, cx);
+                    return;
+                }
+                "backspace" | "delete" => {
+                    if shift {
+                        self.clear_history(cx);
+                    } else {
+                        self.tap_key("calc-ac", KeyAction::Clear, cx);
+                    }
+                    return;
+                }
+                "m" => {
+                    self.scientific = !self.scientific;
+                    cx.notify();
+                    return;
+                }
+                "1" => {
+                    self.scientific = false;
+                    cx.notify();
+                    return;
+                }
+                "2" => {
+                    self.scientific = true;
+                    cx.notify();
+                    return;
+                }
+                "d" => {
+                    self.angle_mode = self.angle_mode.toggle();
+                    cx.notify();
+                    return;
+                }
+                "i" => {
+                    self.sci_inv = !self.sci_inv;
+                    cx.notify();
+                    return;
+                }
+                "a" => {
+                    self.type_insert("Ans");
+                    cx.notify();
+                    return;
+                }
+                _ => return,
+            }
+        }
+        if keystroke.modifiers.alt {
+            return;
+        }
+
+        // Special / navigation / function keys
+        match key {
+            "backspace" => {
                 self.backspace();
                 cx.notify();
                 return;
             }
+            "delete" => {
+                self.tap_key("calc-ac", KeyAction::Clear, cx);
+                return;
+            }
             "enter" | "return" | "kp_enter" => {
-                self.equals();
+                self.tap_key("calc-equals", KeyAction::Equals, cx);
+                return;
+            }
+            "right" => {
+                if self.just_evaluated {
+                    self.scroll_result(if shift { 12 } else { 3 });
+                    cx.notify();
+                }
+                return;
+            }
+            "left" => {
+                if self.just_evaluated {
+                    self.scroll_result(if shift { -12 } else { -3 });
+                    cx.notify();
+                }
+                return;
+            }
+            "pagedown" => {
+                if self.just_evaluated {
+                    self.scroll_result(10);
+                    cx.notify();
+                }
+                return;
+            }
+            "pageup" => {
+                if self.just_evaluated {
+                    self.scroll_result(-10);
+                    cx.notify();
+                }
+                return;
+            }
+            "home" => {
+                if self.just_evaluated && self.result_scroll != 0 {
+                    self.result_scroll = 0;
+                    cx.notify();
+                }
+                return;
+            }
+            "up" => {
+                self.step_history(1);
+                cx.notify();
+                return;
+            }
+            "down" => {
+                self.step_history(-1);
+                cx.notify();
+                return;
+            }
+            "f2" => {
+                self.scientific = !self.scientific;
+                cx.notify();
+                return;
+            }
+            "f3" => {
+                self.angle_mode = self.angle_mode.toggle();
+                cx.notify();
+                return;
+            }
+            "f4" => {
+                self.sci_inv = !self.sci_inv;
+                cx.notify();
+                return;
+            }
+            "f9" => {
+                self.tap_key("calc-sign", KeyAction::Sign, cx);
+                return;
+            }
+            "backslash" => {
+                self.latex_buf = Some(String::new());
                 cx.notify();
                 return;
             }
             "escape" => return,
             _ => {}
         }
-        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
-            return;
-        }
-        let named = match keystroke.key.as_str() {
-            "plus" => Some('+'),
-            "minus" => Some('-'),
-            "multiply" | "asterisk" => Some('*'),
-            "divide" | "slash" => Some('/'),
-            "period" | "decimal" => Some('.'),
-            "equal" => Some('='),
+
+        let named = match key {
+            "plus" | "kp_add" => Some('+'),
+            "minus" | "kp_subtract" => Some('-'),
+            "multiply" | "asterisk" | "kp_multiply" => Some('*'),
+            "divide" | "slash" | "kp_divide" => Some('/'),
+            "period" | "decimal" | "kp_decimal" => Some('.'),
+            "equal" | "kp_equal" => Some('='),
             "percent" => Some('%'),
             "parenleft" => Some('('),
             "parenright" => Some(')'),
+            "kp_0" => Some('0'),
+            "kp_1" => Some('1'),
+            "kp_2" => Some('2'),
+            "kp_3" => Some('3'),
+            "kp_4" => Some('4'),
+            "kp_5" => Some('5'),
+            "kp_6" => Some('6'),
+            "kp_7" => Some('7'),
+            "kp_8" => Some('8'),
+            "kp_9" => Some('9'),
             _ => None,
         };
         let typed = keystroke
@@ -589,43 +1084,135 @@ impl Calculator {
         for ch in typed.chars() {
             match ch {
                 '0'..='9' => {
-                    self.type_digit(ch);
+                    let id = match ch {
+                        '0' => "calc-0",
+                        '1' => "calc-1",
+                        '2' => "calc-2",
+                        '3' => "calc-3",
+                        '4' => "calc-4",
+                        '5' => "calc-5",
+                        '6' => "calc-6",
+                        '7' => "calc-7",
+                        '8' => "calc-8",
+                        _ => "calc-9",
+                    };
+                    self.tap_key(id, KeyAction::Digit(ch), cx);
                     handled = true;
                 }
                 '.' | ',' => {
-                    self.type_dot();
+                    self.tap_key("calc-dot", KeyAction::Dot, cx);
                     handled = true;
                 }
                 '+' => {
-                    self.type_operator('+');
+                    self.tap_key("calc-plus", KeyAction::Operator('+'), cx);
                     handled = true;
                 }
                 '-' | '−' => {
-                    self.type_operator('−');
+                    self.tap_key("calc-minus", KeyAction::Operator('−'), cx);
                     handled = true;
                 }
                 '*' | '×' | 'x' | 'X' => {
-                    self.type_operator('×');
+                    self.tap_key("calc-multiply", KeyAction::Operator('×'), cx);
                     handled = true;
                 }
                 '/' | '÷' => {
-                    self.type_operator('÷');
+                    self.tap_key("calc-divide", KeyAction::Operator('÷'), cx);
                     handled = true;
                 }
                 '%' => {
-                    self.type_percent();
+                    self.tap_key("calc-percent", KeyAction::Percent, cx);
                     handled = true;
                 }
-                '(' | ')' => {
-                    self.smart_paren();
+                '(' => {
+                    self.type_open_paren();
+                    handled = true;
+                }
+                ')' => {
+                    self.type_close_paren();
                     handled = true;
                 }
                 '=' => {
-                    self.equals();
+                    self.tap_key("calc-equals", KeyAction::Equals, cx);
                     handled = true;
                 }
                 'c' | 'C' => {
-                    self.clear();
+                    self.tap_key("calc-ac", KeyAction::Clear, cx);
+                    handled = true;
+                }
+                '~' | '_' => {
+                    self.tap_key("calc-sign", KeyAction::Sign, cx);
+                    handled = true;
+                }
+                '^' => {
+                    self.type_insert("^");
+                    handled = true;
+                }
+                '@' | '²' => {
+                    self.type_insert("^2");
+                    handled = true;
+                }
+                'p' | 'P' | 'π' => {
+                    self.type_insert("π");
+                    handled = true;
+                }
+                'e' => {
+                    self.type_insert("e");
+                    handled = true;
+                }
+                'E' => {
+                    self.type_insert("e^(");
+                    handled = true;
+                }
+                's' => {
+                    self.type_insert(if self.sci_inv { "sin⁻¹(" } else { "sin(" });
+                    handled = true;
+                }
+                'S' => {
+                    self.type_insert("sin⁻¹(");
+                    handled = true;
+                }
+                'o' => {
+                    self.type_insert(if self.sci_inv { "cos⁻¹(" } else { "cos(" });
+                    handled = true;
+                }
+                'O' => {
+                    self.type_insert("cos⁻¹(");
+                    handled = true;
+                }
+                't' => {
+                    self.type_insert(if self.sci_inv { "tan⁻¹(" } else { "tan(" });
+                    handled = true;
+                }
+                'T' => {
+                    self.type_insert("tan⁻¹(");
+                    handled = true;
+                }
+                'r' | 'q' | '√' => {
+                    self.type_insert("√(");
+                    handled = true;
+                }
+                'l' => {
+                    self.type_insert("ln(");
+                    handled = true;
+                }
+                'L' => {
+                    self.type_insert("log(");
+                    handled = true;
+                }
+                'a' | 'A' => {
+                    self.type_insert("Ans");
+                    handled = true;
+                }
+                'd' | 'D' => {
+                    self.angle_mode = self.angle_mode.toggle();
+                    handled = true;
+                }
+                'i' | 'I' => {
+                    self.type_insert("i");
+                    handled = true;
+                }
+                '\\' => {
+                    self.latex_buf = Some(String::new());
                     handled = true;
                 }
                 _ => {}
@@ -642,9 +1229,14 @@ impl Calculator {
         let Some(entry) = self.history.get(index).cloned() else {
             return;
         };
+        // Re-evaluate the saved expression so we recover full exact `UnifiedReal` precision!
+        let exact = evaluate(&entry.expr, self.angle_mode, None)
+            .ok()
+            .or_else(|| Complex::from_decimal_str(&entry.result.replace('−', "-")).ok());
         self.input = entry.result.clone();
         self.last_expression = Some(entry.expr);
-        self.last_result = entry.result.replace('−', "-").parse::<f64>().ok();
+        self.last_result = exact;
+        self.result_scroll = 0;
         self.just_evaluated = true;
         self.error = None;
         self.close_history(cx);
@@ -703,7 +1295,10 @@ impl Calculator {
     }
 
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history_open {
+        if self.latex_buf.is_some() {
+            self.latex_buf = None;
+            cx.notify();
+        } else if self.history_open {
             if self.closing.is_none() {
                 self.close_history(cx);
             } else {
@@ -789,12 +1384,84 @@ impl Calculator {
             .child(self.glyph(glyph, px(20.), ink))
     }
 
-    fn top_bar(&self, landscape: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let subtitle: SharedString = if self.history.is_empty() {
-            say("Standard").into()
-        } else {
-            format!("{} · {} saved", say("Standard"), self.history.len()).into()
+    fn mode_switcher(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        let std_label = if compact { "Std" } else { "Standard" };
+        let sci_label = if compact { "Sci" } else { "Scientific" };
+        let seg = |id: &'static str, label: &'static str, active: bool, target_sci: bool| {
+            let (bg, fg, weight) = if active {
+                (
+                    self.accent(),
+                    solid(self.look.on_accent),
+                    FontWeight::SEMIBOLD,
+                )
+            } else {
+                (
+                    color(self.look.palette.foreground, 0.0),
+                    self.secondary(),
+                    FontWeight::MEDIUM,
+                )
+            };
+            div()
+                .id(id)
+                .h(px(30.))
+                .px(px(if compact { 10. } else { 12. }))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(bg)
+                .text_size(px(12.))
+                .font_weight(weight)
+                .text_color(fg)
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.scientific != target_sci {
+                        this.scientific = target_sci;
+                        cx.notify();
+                    }
+                }))
+                .child(say(label))
         };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded_full()
+            .bg(color(self.look.palette.control, 0.78))
+            .border(px(floating::EDGE_WIDTH))
+            .border_color(color(self.look.palette.foreground, self.look.palette.edge_alpha))
+            .child(seg("calc-mode-std", std_label, !self.scientific, false))
+            .child(seg("calc-mode-sci", sci_label, self.scientific, true))
+    }
+
+    fn top_bar(&self, landscape: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let compact_mode = self.viewport.0 < 460.0;
+        let mut title_col = div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.ink())
+                    .truncate()
+                    .child(say("Calculator")),
+            );
+        if !self.history.is_empty() {
+            title_col = title_col.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(self.secondary())
+                    .truncate()
+                    .child(say(format!("{} saved", self.history.len()))),
+            );
+        }
         let mut bar = glass_group(&self.look)
             .id("calc-top")
             .absolute()
@@ -820,29 +1487,8 @@ impl Calculator {
                     .on_click(cx.listener(|this, _, window, cx| this.back(&Back, window, cx)))
                     .child(self.glyph(Icon::Back, px(20.), self.ink())),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.ink())
-                            .truncate()
-                            .child(say("Calculator")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(self.secondary())
-                            .truncate()
-                            .child(subtitle),
-                    ),
-            );
+            .child(title_col)
+            .child(self.mode_switcher(compact_mode, cx));
         if !landscape {
             bar = bar.child(self.icon_button(
                 "calc-history-toggle",
@@ -857,20 +1503,18 @@ impl Calculator {
                     }
                 },
             ));
-        } else if !self.history.is_empty() {
-            bar = bar.child(chip(&self.look).child(say(format!("{} saved", self.history.len()))));
         }
         bar
     }
 
-    fn display_texts(&self) -> (String, String, Hsla) {
+    fn display_texts(&self, max_main: usize) -> (String, String, Hsla, bool, bool) {
         if let Some(error) = self.error {
             let main = if self.input.is_empty() {
                 "0".to_owned()
             } else {
                 self.input.clone()
             };
-            return (main, error.message().to_owned(), self.error_color());
+            return (main, error.message().to_owned(), self.error_color(), false, false);
         }
         if self.just_evaluated {
             let expr = self.last_expression.clone().unwrap_or_default();
@@ -879,17 +1523,28 @@ impl Calculator {
             } else {
                 format!("{expr} =")
             };
-            return (self.input.clone(), sub, self.secondary());
+            if let Some(res) = &self.last_result {
+                let w = format_window(res, max_main, self.result_scroll);
+                return (
+                    pretty(&w.text),
+                    sub,
+                    self.secondary(),
+                    w.can_scroll_left,
+                    w.can_scroll_right,
+                );
+            }
+            return (self.input.clone(), sub, self.secondary(), false, false);
         }
         let main = if self.input.is_empty() {
             "0".to_owned()
         } else {
             self.input.clone()
         };
-        if let Some(value) = eval::preview(&self.input) {
-            (main, format!("= {}", pretty(&value)), self.accent())
+        if let Some(value) = eval::preview(&self.input, self.angle_mode, self.last_result.as_ref())
+        {
+            (main, format!("= {}", pretty(&value)), self.accent(), false, false)
         } else {
-            (main, String::new(), self.secondary())
+            (main, String::new(), self.secondary(), false, false)
         }
     }
 
@@ -899,20 +1554,24 @@ impl Calculator {
         now: Instant,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let (main, sub, sub_color) = self.display_texts();
+        let max_main = if landscape { 14 } else { 17 };
+        let (raw_main, sub, sub_color, can_left, can_right) = self.display_texts(max_main);
         let main_color = if self.input.is_empty() && self.error.is_none() {
             self.secondary()
         } else {
             self.ink()
         };
-        let max_main = if landscape { 13 } else { 17 };
-        let main = fit_left(&main, max_main);
+        let main = if self.just_evaluated {
+            raw_main
+        } else {
+            fit_left(&raw_main, max_main)
+        };
         let sub = fit_left(&sub, if landscape { 20 } else { 28 });
         let base = if landscape { 34.0 } else { 48.0 };
         let len = main.chars().count().max(1);
         let raised = self.eval_spring.value().clamp(0.8, 1.05);
         let mut main_size = if len > 10 {
-            (base * 10.0 / len as f32).max(22.0)
+            (base * 10.0 / len as f32).max(20.0)
         } else {
             base
         };
@@ -920,28 +1579,130 @@ impl Calculator {
         let pad = if landscape { 12.0 } else { 16.0 };
         let shake = self.shake.offset(now);
         let backspace_enabled = !self.input.is_empty() || self.error.is_some();
+        let exact_chip = if self.just_evaluated {
+            self.last_result
+                .as_ref()
+                .and_then(Complex::exact_symbolic_label)
+        } else {
+            None
+        };
+        let mut header_left = div().flex().items_center().gap(px(6.));
+        if let Some(buf) = &self.latex_buf {
+            let (label, accent_tint) = if buf.is_empty() {
+                ("\\ …".to_owned(), true)
+            } else if let Some((_, sym)) = resolve_latex(buf) {
+                (format!("\\{buf} → {sym}"), true)
+            } else {
+                (format!("\\{buf} ?"), false)
+            };
+            let mut latex_chip = chip(&self.look).child(label);
+            if accent_tint {
+                latex_chip = latex_chip
+                    .bg(color(self.look.accent, 0.28))
+                    .border_color(color(self.look.accent, 0.45))
+                    .text_color(solid(self.look.accent_text));
+            } else {
+                latex_chip = latex_chip.text_color(self.error_color());
+            }
+            header_left = header_left.child(latex_chip);
+        }
+        if !self.scientific && self.angle_mode == AngleMode::Deg {
+            header_left = header_left.child(chip(&self.look).child(say("DEG")));
+        }
+        if let Some(sym) = exact_chip {
+            header_left = header_left.child(chip(&self.look).child(say(format!("= {sym}"))));
+        }
+        let mut header_right = div().flex().items_center().gap(px(6.));
+        if can_left || can_right {
+            header_right = header_right
+                .child(
+                    div()
+                        .id("calc-scroll-left")
+                        .h(px(28.))
+                        .px(px(8.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(control_fill(&self.look))
+                        .text_size(px(12.))
+                        .text_color(if can_left {
+                            self.ink()
+                        } else {
+                            self.secondary()
+                        })
+                        .opacity(if can_left { 1.0 } else { 0.35 })
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.scroll_result(-4);
+                            cx.notify();
+                        }))
+                        .child("◀"),
+                )
+                .child(
+                    div()
+                        .id("calc-scroll-right")
+                        .h(px(28.))
+                        .px(px(8.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(control_fill(&self.look))
+                        .text_size(px(12.))
+                        .text_color(if can_right {
+                            self.ink()
+                        } else {
+                            self.secondary()
+                        })
+                        .opacity(if can_right { 1.0 } else { 0.35 })
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.scroll_result(4);
+                            cx.notify();
+                        }))
+                        .child("▶"),
+                );
+        }
+        header_right = header_right.child(self.round_button(
+            "calc-backspace",
+            Icon::Backspace,
+            backspace_enabled,
+            cx,
+            |this, _| this.backspace(),
+        ));
         island(&self.look)
             .id("calc-display")
+            .backdrop_blur(px(floating::BACKDROP_BLUR))
             .flex()
             .flex_col()
             .justify_between()
             .gap(px(4.))
             .p(px(pad))
             .overflow_hidden()
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                if !this.just_evaluated {
+                    return;
+                }
+                let (dx, dy) = match event.delta {
+                    ScrollDelta::Lines(p) => (p.x, p.y),
+                    ScrollDelta::Pixels(p) => (f32::from(p.x) / 16.0, f32::from(p.y) / 16.0),
+                };
+                let delta = if dx.abs() >= dy.abs() { -dx } else { -dy };
+                let step = delta.round() as isize;
+                if step != 0 {
+                    this.scroll_result(step * 2);
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .w_full()
-                    .child(chip(&self.look).child(say("Standard")))
-                    .child(self.round_button(
-                        "calc-backspace",
-                        Icon::Backspace,
-                        backspace_enabled,
-                        cx,
-                        |this, _| this.backspace(),
-                    )),
+                    .child(header_left)
+                    .child(header_right),
             )
             .child(
                 div()
@@ -976,18 +1737,177 @@ impl Calculator {
             )
     }
 
+    fn scientific_rows(&self) -> Vec<Vec<Key>> {
+        let (sin_l, sin_i) = if self.sci_inv {
+            ("sin⁻¹", "sin⁻¹(")
+        } else {
+            ("sin", "sin(")
+        };
+        let (cos_l, cos_i) = if self.sci_inv {
+            ("cos⁻¹", "cos⁻¹(")
+        } else {
+            ("cos", "cos(")
+        };
+        let (tan_l, tan_i) = if self.sci_inv {
+            ("tan⁻¹", "tan⁻¹(")
+        } else {
+            ("tan", "tan(")
+        };
+        vec![
+            vec![
+                Key {
+                    id: "sci-angle",
+                    label: self.angle_mode.label(),
+                    action: KeyAction::ToggleAngle,
+                },
+                Key {
+                    id: "sci-inv",
+                    label: "INV",
+                    action: KeyAction::ToggleInv,
+                },
+                Key {
+                    id: "sci-sin",
+                    label: sin_l,
+                    action: KeyAction::Insert(sin_i),
+                },
+                Key {
+                    id: "sci-cos",
+                    label: cos_l,
+                    action: KeyAction::Insert(cos_i),
+                },
+                Key {
+                    id: "sci-tan",
+                    label: tan_l,
+                    action: KeyAction::Insert(tan_i),
+                },
+            ],
+            vec![
+                Key {
+                    id: "sci-sqrt",
+                    label: "√",
+                    action: KeyAction::Insert("√("),
+                },
+                Key {
+                    id: "sci-pow",
+                    label: "xʸ",
+                    action: KeyAction::Insert("^"),
+                },
+                Key {
+                    id: "sci-ln",
+                    label: "ln",
+                    action: KeyAction::Insert("ln("),
+                },
+                Key {
+                    id: "sci-log",
+                    label: "log",
+                    action: KeyAction::Insert("log("),
+                },
+                Key {
+                    id: "sci-pi",
+                    label: "π",
+                    action: KeyAction::Insert("π"),
+                },
+            ],
+            vec![
+                Key {
+                    id: "sci-e",
+                    label: "e",
+                    action: KeyAction::Insert("e"),
+                },
+                Key {
+                    id: "sci-i",
+                    label: "i",
+                    action: KeyAction::Insert("i"),
+                },
+                Key {
+                    id: "sci-sq",
+                    label: "x²",
+                    action: KeyAction::Insert("^2"),
+                },
+                Key {
+                    id: "sci-ans",
+                    label: "Ans",
+                    action: KeyAction::Insert("Ans"),
+                },
+                Key {
+                    id: "sci-exp",
+                    label: "eˣ",
+                    action: KeyAction::Insert("e^("),
+                },
+            ],
+        ]
+    }
+
     fn keypad(&self, landscape: bool, now: Instant, cx: &mut Context<Self>) -> Stateful<Div> {
         let pad = if landscape { 8.0 } else { 10.0 };
         let gap = if landscape { 6.0 } else { 8.0 };
-        let digit_size = if landscape { 22.0 } else { 27.0 };
-        let util_size = if landscape { 16.0 } else { 19.0 };
+        let digit_size = if landscape {
+            if self.scientific { 19.0 } else { 22.0 }
+        } else if self.scientific {
+            23.0
+        } else {
+            27.0
+        };
+        let util_size = if landscape { 15.0 } else { 18.0 };
+        let sci_size = if landscape { 13.0 } else { 15.0 };
         let radius = control_radius(&self.look);
-        let mut grid = glass_group(&self.look)
+        let key_edge = color(self.look.palette.foreground, self.look.palette.edge_alpha);
+        let accent_edge = color(self.look.accent, 0.36);
+        let mut grid = island(&self.look)
             .id("calc-keypad")
+            .backdrop_blur(px(floating::BACKDROP_BLUR))
             .flex()
             .flex_col()
             .gap(px(gap))
             .p(px(pad));
+        if self.scientific {
+            for row in self.scientific_rows() {
+                let mut row_div = div().flex_1().min_h(px(0.)).flex().gap(px(gap));
+                for key in row {
+                    let is_active = (key.id == "sci-inv" && self.sci_inv)
+                        || (key.id == "sci-angle" && self.angle_mode == AngleMode::Deg);
+                    let (fill, border, ink) = if is_active {
+                        (
+                            color(self.look.accent, 0.30),
+                            accent_edge,
+                            solid(self.look.accent_text),
+                        )
+                    } else {
+                        (
+                            color(self.look.palette.raised, 0.78),
+                            key_edge,
+                            color(self.look.palette.foreground, 0.90),
+                        )
+                    };
+                    row_div = row_div.child(
+                        div()
+                            .id(key.id)
+                            .flex_1()
+                            .h_full()
+                            .min_w(px(0.))
+                            .rounded(radius)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(fill)
+                            .border(px(floating::EDGE_WIDTH))
+                            .border_color(border)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tap_key(key.id, key.action, cx);
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(sci_size))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ink)
+                                    .child(key.label),
+                            ),
+                    );
+                }
+                grid = grid.child(row_div);
+            }
+        }
         for row in KEYS.iter() {
             let mut row_div = div().flex_1().min_h(px(0.)).flex().gap(px(gap));
             for key in row.iter() {
@@ -1000,14 +1920,26 @@ impl Calculator {
                 } else {
                     util_size
                 };
-                let (fill, ink) = if is_equals {
-                    (self.accent(), solid(self.look.on_accent))
+                let (fill, border, ink) = if is_equals {
+                    (self.accent(), accent_edge, solid(self.look.on_accent))
                 } else if is_operator {
-                    (color(self.look.accent, 0.24), solid(self.look.accent_text))
+                    (
+                        color(self.look.accent, 0.30),
+                        accent_edge,
+                        solid(self.look.accent_text),
+                    )
                 } else if is_digit {
-                    (control_fill(&self.look), self.ink())
+                    (
+                        color(self.look.palette.control, 0.88),
+                        key_edge,
+                        self.ink(),
+                    )
                 } else {
-                    (control_fill(&self.look), self.secondary())
+                    (
+                        color(self.look.palette.raised, 0.78),
+                        key_edge,
+                        color(self.look.palette.foreground, 0.90),
+                    )
                 };
                 let flash = self
                     .flash
@@ -1037,6 +1969,8 @@ impl Calculator {
                     .items_center()
                     .justify_center()
                     .bg(fill)
+                    .border(px(floating::EDGE_WIDTH))
+                    .border_color(border)
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1075,7 +2009,7 @@ impl Calculator {
                         div()
                             .relative()
                             .text_size(px(size))
-                            .font_weight(if is_equals {
+                            .font_weight(if is_equals || is_digit {
                                 FontWeight::SEMIBOLD
                             } else {
                                 FontWeight::MEDIUM
@@ -1348,6 +2282,40 @@ impl Render for Calculator {
 
 fn is_operator(ch: char) -> bool {
     matches!(ch, '+' | '−' | '-' | '×' | '*' | '÷' | '/')
+}
+
+const LATEX_COMMANDS: &[(&str, &str)] = &[
+    ("pi", "π"),
+    ("sqrt", "√("),
+    ("sin", "sin("),
+    ("cos", "cos("),
+    ("tan", "tan("),
+    ("arcsin", "sin⁻¹("),
+    ("arccos", "cos⁻¹("),
+    ("arctan", "tan⁻¹("),
+    ("asin", "sin⁻¹("),
+    ("acos", "cos⁻¹("),
+    ("atan", "tan⁻¹("),
+    ("ln", "ln("),
+    ("log", "log("),
+    ("exp", "e^("),
+    ("times", "×"),
+    ("cdot", "×"),
+    ("div", "÷"),
+    ("ans", "Ans"),
+    ("e", "e"),
+    ("i", "i"),
+];
+
+fn resolve_latex(buf: &str) -> Option<(&'static str, &'static str)> {
+    if buf.is_empty() {
+        return None;
+    }
+    LATEX_COMMANDS
+        .iter()
+        .find(|(cmd, _)| *cmd == buf)
+        .or_else(|| LATEX_COMMANDS.iter().find(|(cmd, _)| cmd.starts_with(buf)))
+        .copied()
 }
 
 /// Keeps the end of a long string, which is the part a calculator display is
