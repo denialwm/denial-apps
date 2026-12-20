@@ -4,6 +4,7 @@
 mod eval;
 mod reals;
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -19,9 +20,9 @@ use denial_look_gpui::{
 use gpui::{
     AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, Div, ElementId, FocusHandle,
     Focusable, Font, FontWeight, Hsla, KeyBinding, KeyDownEvent, MouseButton, Render, ScrollDelta,
-    ScrollEvent, ScrollHandle, Stateful, Subscription, Task, WeakEntity, Window,
+    ScrollEvent, Stateful, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
     WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, div, prelude::*, px,
-    relative, size,
+    relative, size, uniform_list,
 };
 use gpui_platform::application;
 use serde::{Deserialize, Serialize};
@@ -181,6 +182,42 @@ struct HistoryEntry {
     result: String,
 }
 
+/// Everything the display's text depends on. The display is worked out
+/// again only when one of these changes, never on a frame where only
+/// motion moved (denial-apps AGENTS.md, "Render builds, it never
+/// computes"): the live preview evaluates the whole expression.
+#[derive(Clone, PartialEq)]
+struct DisplayKey {
+    input: String,
+    error: Option<CalcError>,
+    just_evaluated: bool,
+    last_expression: Option<String>,
+    result_rev: u64,
+    result_scroll: usize,
+    angle_mode: AngleMode,
+    max_main: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Tone {
+    #[default]
+    Secondary,
+    Accent,
+    Error,
+}
+
+/// The display's text as last worked out, and what it was worked out from.
+#[derive(Default)]
+struct Display {
+    key: Option<DisplayKey>,
+    main: String,
+    sub: String,
+    sub_tone: Tone,
+    can_left: bool,
+    can_right: bool,
+    exact_chip: Option<String>,
+}
+
 pub struct Calculator {
     look: Look,
     font: Font,
@@ -196,6 +233,10 @@ pub struct Calculator {
     last_expression: Option<String>,
     /// Exact Boehm `Complex` result for chaining and scrollable precision.
     last_result: Option<Complex>,
+    /// Counts changes of `last_result`, for the display cache.
+    result_rev: u64,
+    /// The display's text, kept until what it shows changes.
+    display: Display,
     /// Horizontal digit scroll offset into the current `last_result` (Boehm CACM 2017).
     result_scroll: usize,
     /// Scientific keypad visibility.
@@ -209,7 +250,7 @@ pub struct Calculator {
     error: Option<CalcError>,
     history: Vec<HistoryEntry>,
     history_cursor: Option<usize>,
-    history_scroll: ScrollHandle,
+    history_scroll: UniformListScrollHandle,
     history_open: bool,
     overlay_motion: Option<Tween>,
     closing: Option<Tween>,
@@ -246,6 +287,8 @@ impl Calculator {
             just_evaluated: false,
             last_expression: None,
             last_result: None,
+            result_rev: 0,
+            display: Display::default(),
             result_scroll: 0,
             scientific: false,
             sci_inv: false,
@@ -254,7 +297,7 @@ impl Calculator {
             error: None,
             history: load_history(),
             history_cursor: None,
-            history_scroll: ScrollHandle::new(),
+            history_scroll: UniformListScrollHandle::new(),
             history_open: false,
             overlay_motion: None,
             closing: None,
@@ -314,11 +357,16 @@ impl Calculator {
 
     // ------------------------------------------------------------ arithmetic
 
+    fn set_result(&mut self, result: Option<Complex>) {
+        self.last_result = result;
+        self.result_rev = self.result_rev.wrapping_add(1);
+    }
+
     fn clear(&mut self) {
         self.input.clear();
         self.just_evaluated = false;
         self.last_expression = None;
-        self.last_result = None;
+        self.set_result(None);
         self.result_scroll = 0;
         self.history_cursor = None;
         self.latex_buf = None;
@@ -751,7 +799,7 @@ impl Calculator {
             Ok(value) => {
                 let result = format_number(&value);
                 let pretty_result = pretty(&result);
-                self.last_result = Some(value);
+                self.set_result(Some(value));
                 self.result_scroll = 0;
                 self.last_expression = Some(pretty(&expression));
                 self.history.insert(
@@ -1243,7 +1291,7 @@ impl Calculator {
             .or_else(|| Complex::from_decimal_str(&entry.result.replace('−', "-")).ok());
         self.input = entry.result.clone();
         self.last_expression = Some(entry.expr);
-        self.last_result = exact;
+        self.set_result(exact);
         self.result_scroll = 0;
         self.just_evaluated = true;
         self.error = None;
@@ -1264,7 +1312,7 @@ impl Calculator {
         self.history_open = true;
         self.overlay_motion = Some(self.look.tween(motion::IN));
         self.closing = None;
-        self.history_scroll = ScrollHandle::new();
+        self.history_scroll = UniformListScrollHandle::new();
         cx.notify();
     }
 
@@ -1518,56 +1566,75 @@ impl Calculator {
         bar
     }
 
-    fn display_texts(&self, max_main: usize) -> (String, String, Hsla, bool, bool) {
-        if let Some(error) = self.error {
-            let main = if self.input.is_empty() {
+    /// Works out the display's text again when something it shows changed.
+    /// Called once per frame; costs a comparison unless the input, the
+    /// result or its scroll moved.
+    fn refresh_display(&mut self, max_main: usize) {
+        let key = DisplayKey {
+            input: self.input.clone(),
+            error: self.error,
+            just_evaluated: self.just_evaluated,
+            last_expression: self.last_expression.clone(),
+            result_rev: self.result_rev,
+            result_scroll: self.result_scroll,
+            angle_mode: self.angle_mode,
+            max_main,
+        };
+        if self.display.key.as_ref() == Some(&key) {
+            return;
+        }
+        let sub_width = if max_main < 17 { 20 } else { 28 };
+        let typed = || {
+            if self.input.is_empty() {
                 "0".to_owned()
             } else {
+                fit_left(&self.input, max_main)
+            }
+        };
+        let mut display = Display::default();
+        if let Some(error) = self.error {
+            display.main = if self.just_evaluated && !self.input.is_empty() {
                 self.input.clone()
-            };
-            return (
-                main,
-                error.message().to_owned(),
-                self.error_color(),
-                false,
-                false,
-            );
-        }
-        if self.just_evaluated {
-            let expr = self.last_expression.clone().unwrap_or_default();
-            let sub = if expr.is_empty() {
-                String::new()
             } else {
-                format!("{expr} =")
+                typed()
             };
+            display.sub = fit_left(error.message(), sub_width);
+            display.sub_tone = Tone::Error;
+        } else if self.just_evaluated {
+            if let Some(expr) = self
+                .last_expression
+                .as_deref()
+                .filter(|expr| !expr.is_empty())
+            {
+                display.sub = fit_left(&format!("{expr} ="), sub_width);
+            }
             if let Some(res) = &self.last_result {
                 let w = format_window(res, max_main, self.result_scroll);
-                return (
-                    pretty(&w.text),
-                    sub,
-                    self.secondary(),
-                    w.can_scroll_left,
-                    w.can_scroll_right,
-                );
+                display.main = pretty(&w.text);
+                display.can_left = w.can_scroll_left;
+                display.can_right = w.can_scroll_right;
+                display.exact_chip = res.exact_symbolic_label();
+            } else {
+                display.main = self.input.clone();
             }
-            return (self.input.clone(), sub, self.secondary(), false, false);
+        } else {
+            display.main = typed();
+            if let Some(value) =
+                eval::preview(&self.input, self.angle_mode, self.last_result.as_ref())
+            {
+                display.sub = fit_left(&format!("= {}", pretty(&value)), sub_width);
+                display.sub_tone = Tone::Accent;
+            }
         }
-        let main = if self.input.is_empty() {
-            "0".to_owned()
-        } else {
-            self.input.clone()
-        };
-        if let Some(value) = eval::preview(&self.input, self.angle_mode, self.last_result.as_ref())
-        {
-            (
-                main,
-                format!("= {}", pretty(&value)),
-                self.accent(),
-                false,
-                false,
-            )
-        } else {
-            (main, String::new(), self.secondary(), false, false)
+        display.key = Some(key);
+        self.display = display;
+    }
+
+    fn tone(&self, tone: Tone) -> Hsla {
+        match tone {
+            Tone::Secondary => self.secondary(),
+            Tone::Accent => self.accent(),
+            Tone::Error => self.error_color(),
         }
     }
 
@@ -1577,19 +1644,18 @@ impl Calculator {
         now: Instant,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let max_main = if landscape { 14 } else { 17 };
-        let (raw_main, sub, sub_color, can_left, can_right) = self.display_texts(max_main);
+        let shown = &self.display;
+        let (main, sub, sub_color) = (
+            shown.main.clone(),
+            shown.sub.clone(),
+            self.tone(shown.sub_tone),
+        );
+        let (can_left, can_right) = (shown.can_left, shown.can_right);
         let main_color = if self.input.is_empty() && self.error.is_none() {
             self.secondary()
         } else {
             self.ink()
         };
-        let main = if self.just_evaluated {
-            raw_main
-        } else {
-            fit_left(&raw_main, max_main)
-        };
-        let sub = fit_left(&sub, if landscape { 20 } else { 28 });
         let base = if landscape { 34.0 } else { 48.0 };
         let len = main.chars().count().max(1);
         let raised = self.eval_spring.value().clamp(0.8, 1.05);
@@ -1602,13 +1668,7 @@ impl Calculator {
         let pad = if landscape { 12.0 } else { 16.0 };
         let shake = self.shake.offset(now);
         let backspace_enabled = !self.input.is_empty() || self.error.is_some();
-        let exact_chip = if self.just_evaluated {
-            self.last_result
-                .as_ref()
-                .and_then(Complex::exact_symbolic_label)
-        } else {
-            None
-        };
+        let exact_chip = self.display.exact_chip.clone();
         let mut header_left = div().flex().items_center().gap(px(6.));
         if let Some(buf) = &self.latex_buf {
             let (label, accent_tint) = if buf.is_empty() {
@@ -2090,37 +2150,42 @@ impl Calculator {
             .child(self.glyph(Icon::Chevron, px(16.), self.secondary()))
     }
 
-    fn history_list(&self, sheet: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut list = div()
-            .id("calc-history-list")
-            .flex_1()
-            .min_h(px(0.))
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .overflow_y_scroll()
-            .track_scroll(&self.history_scroll);
+    /// The history as a virtual list: only the rows on screen are laid out
+    /// (denial-apps AGENTS.md, "Lists are virtual").
+    fn history_list(&self, sheet: bool, cx: &mut Context<Self>) -> AnyElement {
         if self.history.is_empty() {
-            list = list.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(13.))
-                    .text_color(self.secondary())
-                    .child(say("No calculations yet")),
-            );
-        } else {
-            for (index, entry) in self.history.iter().enumerate() {
-                list = list.child(self.history_row(index, entry, cx));
-            }
+            return div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.))
+                .text_color(self.secondary())
+                .child(say("No calculations yet"))
+                .into_any_element();
         }
-        if sheet {
-            list.pb(px(4.))
+        let id = if sheet {
+            "calc-history-sheet-list"
         } else {
-            list.pr(px(2.))
-        }
+            "calc-history-list"
+        };
+        uniform_list(
+            id,
+            self.history.len(),
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|index| {
+                        let entry = this.history.get(index)?;
+                        Some(div().pb(px(6.)).child(this.history_row(index, entry, cx)))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.history_scroll)
+        .flex_1()
+        .min_h(px(0.))
+        .when(!sheet, |list| list.pr(px(2.)))
+        .into_any_element()
     }
 
     fn history_header(&self, cx: &mut Context<Self>) -> Div {
@@ -2235,6 +2300,7 @@ impl Render for Calculator {
         let content_h = (vh - content_top - (GESTURE_INSET + INSET)).max(120.0);
         let content_w = (vw - 2.0 * INSET).max(120.0);
 
+        self.refresh_display(if landscape { 14 } else { 17 });
         let display = self.display_island(landscape, now, cx);
         let keypad = self.keypad(landscape, now, cx);
 
