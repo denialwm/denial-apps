@@ -1,7 +1,7 @@
 # denial-apps
 
 Native apps for Denial devices, and the libraries they share. Written in Rust
-with GPUI.
+with GPUI, with experimental standalone video tools in C and Python.
 
 Device services and per-device configuration are in
 [Phonewave](https://github.com/denialwm/phonewave).
@@ -13,7 +13,7 @@ Device services and per-device configuration are in
 | `apps/<name>/` | One app per directory, with its own README and device build scripts. |
 | `libraries/<name>/` | Our crates shared by the apps. |
 
-Everything but Settings and the Polkit agent is one Cargo workspace. The root `Cargo.toml` carries
+The Rust apps except Settings and the Polkit agent share a Cargo workspace. The two experimental video tools build separately with Make. The root `Cargo.toml` carries
 the release profile. Settings is a workspace of its own, with its own `Cargo.lock` and
 the same profile in `apps/settings/Cargo.toml`, and the Polkit
 agent is its second member: Denial builds both for every distribution from
@@ -27,6 +27,8 @@ profile changes.
 | [`messages`](apps/messages) | SMS app, on Phonewave's dmail, and its notifier |
 | [`calls`](apps/calls) | Phone and contacts app, on Phonewave's dmail |
 | [`camera`](apps/camera) | Camera app: our own raw pipeline, burst photos, front and back cameras |
+| [`sony-usb`](apps/sony-usb) | External Sony camera viewfinder over USB Streaming (UVC) |
+| [`xperia-video`](apps/xperia-video) | Record MP4 video with the Xperia internal cameras and microphone |
 | [`settings`](apps/settings) | Denial's Settings and Welcome, on the desktop and the phones; Denial builds and packages it |
 | [`polkit`](apps/polkit) | Denial's Polkit agent, its password and PIN dialog, and denial-portal's Access dialog; Denial builds and packages it |
 | [`packages`](apps/packages) | Denial's package manager: search, install, update and remove the repositories' packages, apps named and drawn from AppStream |

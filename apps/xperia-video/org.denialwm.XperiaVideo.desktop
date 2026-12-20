@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Xperia Video
+Name[zh_TW]=Xperia 錄影
+Exec=/usr/bin/python3 -I -B /usr/lib/denial-apps/xperia-video/movie.py
+Icon=camera-video
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
