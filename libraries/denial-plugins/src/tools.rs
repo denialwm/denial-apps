@@ -430,6 +430,11 @@ pub struct Kit {
     pub dart: Option<PathBuf>,
 }
 
+/// Last source-kit verification failure for the installed kit, so `status` and
+/// `bootstrap` do not treat a broken kit as ready to prepare again until the
+/// kit or its failing file changes.
+const KIT_PROBLEM: &str = "kit-problem.json";
+
 impl Kit {
     fn available(&self) -> bool {
         self.source.join("kit.json").is_file()
@@ -439,6 +444,61 @@ impl Kit {
         read_json_map(&self.source.join("kit.json")).ok()
     }
 
+    fn read_manifest(&self) -> Result<(String, Map)> {
+        let bytes = std::fs::read(self.source.join("kit.json"))?;
+        let manifest = match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Object(manifest)) => manifest,
+            _ => return fail("Unsupported plugin build kit"),
+        };
+        let platform = text(&manifest, "platform").unwrap_or("");
+        let expected = text(&manifest, "dartVersion").unwrap_or("");
+        let constraint = text(&manifest, "dartConstraint").unwrap_or("");
+        let target = text(&manifest, "engineTarget").unwrap_or("");
+        if manifest.get("schema").and_then(Value::as_i64) != Some(1)
+            || !["linux-x64", "linux-arm64"].contains(&platform)
+            || expected.is_empty()
+            || constraint.is_empty()
+            || !is_word(target)
+        {
+            return fail("Unsupported plugin build kit");
+        }
+        Ok((sha256(&bytes), manifest))
+    }
+
+    fn recorded_problem(&self) -> Option<String> {
+        let record = self.store.read(KIT_PROBLEM).ok()?;
+        let error = text(&record, "error")?.to_owned();
+        let identity = self.identity().ok()?;
+        if text(&record, "source") != Some(display(&self.source).as_str())
+            || text(&record, "identity") != Some(identity.as_str())
+        {
+            return None;
+        }
+        if let Some(relative) = text(&record, "path")
+            && text(&record, "stamp") != Some(path_stamp(&self.source, relative).as_str())
+        {
+            return None;
+        }
+        Some(error)
+    }
+
+    fn record_problem(&self, identity: &str, error: &str, path: Option<&str>) {
+        let mut record = object! {
+            "source" => display(&self.source),
+            "identity" => identity,
+            "error" => error,
+        };
+        if let Some(relative) = path {
+            record.insert("path".into(), relative.into());
+            record.insert("stamp".into(), path_stamp(&self.source, relative).into());
+        }
+        let _ = self.store.write(KIT_PROBLEM, record);
+    }
+
+    fn clear_problem(&self) {
+        let _ = std::fs::remove_file(self.store.file(KIT_PROBLEM));
+    }
+
     fn problem(&self) -> Option<String> {
         if !self.available() {
             return Some(
@@ -446,7 +506,13 @@ impl Kit {
                     .into(),
             );
         }
-        text(&self.dart_status(), "error").map(str::to_owned)
+        if let Some(error) = text(&self.dart_status(), "error") {
+            return Some(error.to_owned());
+        }
+        if let Err(error) = self.read_manifest() {
+            return Some(error.message);
+        }
+        self.recorded_problem()
     }
 
     fn identity(&self) -> Result<String> {
@@ -538,29 +604,20 @@ impl Kit {
                 "Installed plugin build tools are missing. Update or repair the Denial installation.",
             );
         }
-        let bytes = std::fs::read(self.source.join("kit.json"))?;
-        let manifest = match serde_json::from_slice::<Value>(&bytes) {
-            Ok(Value::Object(manifest)) => manifest,
-            _ => return fail("Unsupported plugin build kit"),
-        };
+        let (id, manifest) = self.read_manifest()?;
         let platform = text(&manifest, "platform").unwrap_or("");
         let expected = text(&manifest, "dartVersion").unwrap_or("");
         let constraint = text(&manifest, "dartConstraint").unwrap_or("");
         let target = text(&manifest, "engineTarget").unwrap_or("");
-        if manifest.get("schema").and_then(Value::as_i64) != Some(1)
-            || !["linux-x64", "linux-arm64"].contains(&platform)
-            || expected.is_empty()
-            || constraint.is_empty()
-            || !is_word(target)
-        {
-            return fail("Unsupported plugin build kit");
-        }
-        let id = sha256(&bytes);
         let destination = self.store.root.join("build-kits").join(&id);
         let dart = find_dart(expected, constraint, self.dart.as_deref())
             .map_err(|problem| util::Error::new(problem.message))?;
         progress("Verifying the installed release build tools");
-        verify(&self.source, &manifest)?;
+        if let Err((error, path)) = verify_detailed(&self.source, &manifest) {
+            self.record_problem(&id, &error.message, path.as_deref());
+            return Err(error);
+        }
+        self.clear_problem();
         if !destination.exists() {
             let parent = destination.parent().unwrap_or(Path::new("/"));
             let temporary = util::temporary_directory(parent, "preparing-")?;
@@ -643,21 +700,60 @@ fn prune_stale_kits(kept: &Path) {
     }
 }
 
+/// Cheap metadata stamp for one entry of the build kit, so a repaired file or
+/// link invalidates a recorded verification failure without hashing the kit.
+fn path_stamp(root: &Path, relative: &str) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let path = root.join(relative);
+    let Ok(stat) = std::fs::symlink_metadata(&path) else {
+        return "missing".into();
+    };
+    if stat.is_symlink() {
+        let target = std::fs::read_link(&path)
+            .map(|target| display(&target))
+            .unwrap_or_default();
+        return format!("link:{target}");
+    }
+    format!(
+        "{}:{}:{}:{}",
+        stat.size(),
+        stat.mtime() * 1_000_000 + stat.mtime_nsec() / 1000,
+        stat.ctime() * 1_000_000 + stat.ctime_nsec() / 1000,
+        stat.mode()
+    )
+}
+
 /// Checks every file and link of a kit against its manifest.
 fn verify(root: &Path, manifest: &Map) -> Result<()> {
+    verify_detailed(root, manifest).map_err(|(error, _)| error)
+}
+
+/// Checks every file and link of a kit against its manifest, also returning the
+/// failing relative path when the error came from one entry on disk.
+fn verify_detailed(
+    root: &Path,
+    manifest: &Map,
+) -> std::result::Result<(), (util::Error, Option<String>)> {
     let base = util::absolute(root);
-    let real_base = canonical(&base)?;
-    let checked = |relative: &str| -> Result<PathBuf> {
+    let real_base = canonical(&base).map_err(|error| (error, None))?;
+    let checked = |relative: &str| -> std::result::Result<PathBuf, (util::Error, Option<String>)> {
         let path = base.join(relative);
         if relative.starts_with('/')
             || display(&normalize(Path::new(relative))) != relative
             || !is_within(&base, &path)
         {
-            return fail(format!("Invalid build kit path: {relative}"));
+            return Err((
+                util::Error::new(format!("Invalid build kit path: {relative}")),
+                None,
+            ));
         }
         // A parent link must not lead verification out of the kit.
-        if !is_within(&real_base, &canonical(&path)?) {
-            return fail(format!("Build kit path escapes its root: {relative}"));
+        let real = canonical(&path).map_err(|error| (error, Some(relative.to_owned())))?;
+        if !is_within(&real_base, &real) {
+            return Err((
+                util::Error::new(format!("Build kit path escapes its root: {relative}")),
+                Some(relative.to_owned()),
+            ));
         }
         Ok(path)
     };
@@ -666,7 +762,10 @@ fn verify(root: &Path, manifest: &Map) -> Result<()> {
         let path = checked(relative)?;
         let link = std::fs::symlink_metadata(&path).is_ok_and(|stat| stat.is_symlink());
         if link || file_digest(&path).ok().as_deref() != digest.as_str() {
-            return fail(format!("Build kit input changed: {relative}"));
+            return Err((
+                util::Error::new(format!("Build kit input changed: {relative}")),
+                Some(relative.clone()),
+            ));
         }
     }
     for (relative, target) in obj(manifest.get("links").unwrap_or(&Value::Null)) {
@@ -675,7 +774,10 @@ fn verify(root: &Path, manifest: &Map) -> Result<()> {
             .ok()
             .map(|target| display(&target));
         if actual.as_deref() != target.as_str() {
-            return fail(format!("Build kit link changed: {relative}"));
+            return Err((
+                util::Error::new(format!("Build kit link changed: {relative}")),
+                Some(relative.clone()),
+            ));
         }
     }
     let target = text(manifest, "engineTarget").unwrap_or("");
@@ -686,7 +788,10 @@ fn verify(root: &Path, manifest: &Map) -> Result<()> {
         format!("engine/out/{target}/gen_snapshot"),
     ] {
         if !files.contains_key(&required) {
-            return fail(format!("Incomplete build kit: {required}"));
+            return Err((
+                util::Error::new(format!("Incomplete build kit: {required}")),
+                None,
+            ));
         }
     }
     Ok(())

@@ -480,12 +480,18 @@ impl Manager {
         if self.initialized(&tools) {
             return Ok(object! {"ready" => true});
         }
+        if let Some(problem) = tools.problem() {
+            return Ok(object! {"ready" => false, "problem" => problem});
+        }
         if let Some(pending) = pending()? {
             return Ok(pending);
         }
         let queued = self.store.exclusive(|| {
             if self.initialized(&tools) {
                 return Ok(Err(object! {"ready" => true}));
+            }
+            if let Some(problem) = tools.problem() {
+                return Ok(Err(object! {"ready" => false, "problem" => problem}));
             }
             if let Some(pending) = pending()? {
                 return Ok(Err(pending));

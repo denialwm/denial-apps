@@ -10,12 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use denial_plugins::activation::Activation;
+use denial_plugins::installation::Installation;
+use denial_plugins::manager::{Context, Manager, Options};
 use denial_plugins::notifications::{Content, Event, Notifier};
 use denial_plugins::object;
 use denial_plugins::report;
 use denial_plugins::resume::{Resume, Session};
 use denial_plugins::store::{Store, process_start};
-use denial_plugins::util::{Map, Result};
+use denial_plugins::util::{Map, Result, file_digest};
 use serde_json::{Value, json};
 
 fn map(value: Value) -> Map {
@@ -594,4 +596,116 @@ fn resume_says_plainly_when_the_composition_cannot_be_rebuilt() {
         assert_eq!(keys, ["open", "default"]);
         world.emit(Event::Closed { id });
     });
+}
+
+#[test]
+fn broken_build_kit_reports_tools_problem_and_does_not_repeat_initialize() {
+    let fixture = Fixture::new();
+    fixture.answer(
+        "status",
+        json!({"active_mode": "official_optimized", "capabilities": ["pluginBundleV2"]}),
+    );
+    let root = fixture._folder.path();
+
+    // Minimal valid Dart SDK matching the kit's constraint.
+    let dart_root = root.join("dart-sdk");
+    for file in [
+        "version",
+        "bin/dart",
+        "bin/snapshots/frontend_server_aot.dart.snapshot",
+        "lib/core/core.dart",
+    ] {
+        let path = dart_root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, if file == "version" { "3.13.2\n" } else { "stub" }).unwrap();
+    }
+    let dart_bin = dart_root.join("bin/dart");
+    std::fs::set_permissions(&dart_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Minimal release build kit with manifest digests.
+    let kit = root.join("plugin-build-kit");
+    let target = "denial_linux_arm64_release";
+    let entries: [(&str, &str); 5] = [
+        ("runtime/.denial-ui-source.json", "{\"schema\":1}\n"),
+        ("runtime/plugins/builtins.yaml", "schema: 1\nplugins: []\n"),
+        ("flutter/bin/flutter", "#!/bin/sh\n"),
+        (
+            "engine/out/denial_linux_arm64_release/gen_snapshot",
+            "gen_snapshot",
+        ),
+        (
+            "engine/out/denial_linux_arm64_release/font-subset",
+            "original-font-subset",
+        ),
+    ];
+    let mut files = Map::new();
+    for (relative, contents) in entries {
+        let path = kit.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, contents).unwrap();
+        files.insert(relative.into(), file_digest(&path).unwrap().into());
+    }
+    let manifest = json!({
+        "schema": 1,
+        "platform": "linux-arm64",
+        "dartVersion": "3.13.2",
+        "dartConstraint": ">=3.13.0 <4.0.0",
+        "engineTarget": target,
+        "files": files,
+        "links": {},
+    });
+    std::fs::write(kit.join("kit.json"), manifest.to_string()).unwrap();
+
+    // Tamper with one file in the kit, as repackaging ELF rewriting does.
+    let broken = kit.join("engine/out/denial_linux_arm64_release/font-subset");
+    std::fs::write(&broken, "rewritten-font-subset-bytes").unwrap();
+
+    let manager = Manager::new(
+        fixture.store.clone(),
+        Installation {
+            build_kit: Some(kit.clone()),
+            development: None,
+            denialctl: fixture.control.join("denialctl"),
+            dart: Some(dart_bin),
+            path: Vec::new(),
+        },
+    );
+
+    let err = manager
+        .execute(&Options::parse(&["initialize"]).unwrap(), &Context::silent())
+        .unwrap_err();
+    assert_eq!(
+        err.message,
+        "Build kit input changed: engine/out/denial_linux_arm64_release/font-subset"
+    );
+
+    let status = manager.status(true).unwrap();
+    assert_eq!(status["problem"], err.message);
+    assert_eq!(status["summary"]["setup"]["code"], "tools");
+    assert_eq!(status["summary"]["setup"]["text"], err.message);
+    assert_eq!(status["summary"]["can"]["change"], false);
+    assert_eq!(status["summary"]["can"]["apply"], false);
+    assert!(status["summary"]["next"].is_null());
+
+    // Reopening Settings > Plugins calls bootstrap(), which must not queue
+    // another failing initialize job for the unchanged broken kit.
+    let booted = manager.bootstrap().unwrap();
+    assert_eq!(booted["ready"], false);
+    assert_eq!(booted["problem"], err.message);
+    assert!(fixture.store.jobs().unwrap().is_empty());
+
+    // Repairing the broken file in place clears the recorded problem and lets
+    // initialize succeed.
+    std::fs::write(&broken, "original-font-subset").unwrap();
+    let repaired = manager.status(true).unwrap();
+    assert!(repaired["problem"].is_null());
+    assert_eq!(repaired["summary"]["setup"]["code"], "needed");
+    assert_eq!(repaired["summary"]["can"]["change"], true);
+
+    manager
+        .execute(&Options::parse(&["initialize"]).unwrap(), &Context::silent())
+        .unwrap();
+    let ready = manager.status(true).unwrap();
+    assert_eq!(ready["summary"]["setup"]["code"], "ready");
+    assert_eq!(ready["summary"]["can"]["change"], true);
 }

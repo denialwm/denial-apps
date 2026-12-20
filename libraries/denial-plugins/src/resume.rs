@@ -43,6 +43,10 @@ pub fn classify_rebuild_failure(error: &str) -> Problem {
         || error.contains("build tools are missing")
         || error.contains("Unsupported plugin build kit")
         || error.contains("Build kit input changed")
+        || error.contains("Build kit link changed")
+        || error.contains("Build kit path escapes its root")
+        || error.contains("Invalid build kit path")
+        || error.contains("Incomplete build kit")
     {
         return Problem::BuildTools;
     }
