@@ -1,20 +1,22 @@
 //! Android through Droidloom. Whether it runs is Droidloom's user unit,
 //! which starts with the session while the user's
 //! `graphical-session.target.wants` links it. The link points at the unit
-//! in /usr/lib, as Droidloom's updater expects; `systemctl enable` would pin
+//! in /usr/lib when present, as Droidloom's updater expects, or wherever
+//! systemd's user unit search path holds it; `systemctl enable` would pin
 //! the release the unit comes from. How it runs, and its apps, come from
 //! droidloomd's control socket: one JSON request, one JSON answer.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use zbus::Connection;
 
 const UNIT: &str = "droidloom.service";
-const INSTALLED: &str = "/usr/lib/systemd/user/droidloom.service";
+const SYSTEM_UNIT_DIR: &str = "/usr/lib/systemd/user";
 const SOCKET: &str = "/run/droidloom/control.sock";
 const SPEC: &str = "/etc/droidloom/cell.json";
 const RELEASE: &str = "/usr/lib/droidloom/last-update.json";
@@ -390,9 +392,62 @@ fn link() -> Option<PathBuf> {
         })
 }
 
+/// User unit directories to search: `/usr/lib/systemd/user` first so the wants
+/// link stays where Droidloom's updater expects it, then the user manager's
+/// other unit folders in `systemd.unit(5)` order.
+fn unit_dirs() -> Vec<PathBuf> {
+    let xdg_or_home = |var: &str, suffix: &str| {
+        std::env::var_os(var)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(suffix)))
+            .map(|base| base.join("systemd/user"))
+    };
+    let mut dirs = vec![PathBuf::from(SYSTEM_UNIT_DIR)];
+    if let Some(dir) = xdg_or_home("XDG_CONFIG_HOME", ".config") {
+        dirs.push(dir);
+    }
+    dirs.push(PathBuf::from("/etc/systemd/user"));
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|runtime| runtime.join("systemd/user"))
+    {
+        dirs.push(dir);
+    }
+    dirs.push(PathBuf::from("/run/systemd/user"));
+    if let Some(dir) = xdg_or_home("XDG_DATA_HOME", ".local/share") {
+        dirs.push(dir);
+    }
+    dirs.push(PathBuf::from("/usr/local/lib/systemd/user"));
+    dirs
+}
+
+fn unit_in(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter()
+        .map(|dir| dir.join(UNIT))
+        .find(|path| path.is_file())
+}
+
+fn unit_file() -> Option<PathBuf> {
+    unit_in(&unit_dirs())
+}
+
 pub fn installed() -> bool {
-    static INSTALLED_NOW: crate::presence::Presence = crate::presence::Presence::new(INSTALLED);
-    INSTALLED_NOW.get()
+    const HOLD: Duration = Duration::from_secs(1);
+    static SEEN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = Instant::now();
+    match *seen {
+        Some((at, there)) if now.duration_since(at) < HOLD => there,
+        _ => {
+            let there = unit_file().is_some();
+            *seen = Some((now, there));
+            there
+        }
+    }
 }
 
 /// The densities Droidloom gives Android apps by the screen they are on, in
@@ -467,20 +522,33 @@ pub fn starts() -> bool {
     link().is_some_and(|link| link.symlink_metadata().is_ok())
 }
 
+/// Points `link` at `target`, replacing a stale symlink if one already exists.
+fn link_unit(target: &Path, link: &Path) -> std::io::Result<()> {
+    if std::fs::read_link(link).ok().as_deref() == Some(target) {
+        return Ok(());
+    }
+    if link
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_symlink())
+    {
+        std::fs::remove_file(link)?;
+    }
+    match std::os::unix::fs::symlink(target, link) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        other => other,
+    }
+}
+
 /// Starts Droidloom now and with each session, or stops it and leaves it
 /// stopped.
 pub async fn set(on: bool) -> Result<(), String> {
     let link = link().ok_or("No home folder")?;
     if on {
+        let target = unit_file().ok_or("Droidloom is not installed")?;
         if let Some(folder) = link.parent() {
             std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
         }
-        match std::os::unix::fs::symlink(INSTALLED, &link) {
-            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
-                return Err(error.to_string());
-            }
-            _ => {}
-        }
+        link_unit(&target, &link).map_err(|error| error.to_string())?;
     } else {
         match std::fs::remove_file(&link) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -517,4 +585,63 @@ where
     .await
     .map(drop)
     .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "denial-settings-droidloom-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn prefers_first_dir_and_falls_back_through_unit_search_path() {
+        let root = temp_dir("search");
+        let usr = root.join("usr");
+        let etc = root.join("etc");
+        let store = root.join("store");
+        std::fs::create_dir_all(&usr).unwrap();
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+
+        let dirs = vec![usr.clone(), etc.clone()];
+        assert_eq!(unit_in(&dirs), None);
+
+        // Symlinked unit file (as on NixOS in /etc/systemd/user).
+        let store_unit = store.join(UNIT);
+        std::fs::write(&store_unit, "[Unit]\n").unwrap();
+        let etc_unit = etc.join(UNIT);
+        std::os::unix::fs::symlink(&store_unit, &etc_unit).unwrap();
+        assert_eq!(unit_in(&dirs), Some(etc_unit.clone()));
+
+        // /usr/lib wins when present so Droidloom's updater sees the expected path.
+        let usr_unit = usr.join(UNIT);
+        std::fs::write(&usr_unit, "[Unit]\n").unwrap();
+        assert_eq!(unit_in(&dirs), Some(usr_unit));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn link_unit_creates_and_updates_stale_symlinks() {
+        let root = temp_dir("link");
+        let wants = root.join("wants");
+        std::fs::create_dir_all(&wants).unwrap();
+        let link = wants.join(UNIT);
+        let old = root.join("missing/droidloom.service");
+        let target = root.join("etc/droidloom.service");
+
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        link_unit(&target, &link).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), target);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
