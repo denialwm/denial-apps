@@ -3,6 +3,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use denial_look::words::fill;
 use denial_look_gpui::{island, say};
 use gpui::{Context, Div, Focusable, SharedString, Task, Window, prelude::*};
 use serde_json::{Value, json};
@@ -410,9 +411,9 @@ impl Settings {
                     match validation["kind"].as_str() {
                         Some("valid") => {}
                         Some("conflict") => {
-                            return Err(Refusal(format!(
-                                "Shortcut already assigned: {}",
-                                validation["canonical"].as_str().unwrap_or_default()
+                            return Err(Refusal(fill(
+                                "Shortcut already assigned: {shortcut}",
+                                &[("shortcut", validation["canonical"].as_str().unwrap_or_default())],
                             )));
                         }
                         _ => {

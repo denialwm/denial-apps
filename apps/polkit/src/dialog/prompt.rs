@@ -279,7 +279,7 @@ impl Receive for Prompt {
             }
             Some("info") => self.notice = Some((NoticeKind::Info, text("text"))),
             Some("error") => {
-                self.notice = Some((NoticeKind::Error, text("text")));
+                self.notice = Some((NoticeKind::Error, say(text("text")).to_string()));
                 // PAM may say several things about one rejected reply.
                 if std::mem::take(&mut self.awaiting_verdict) {
                     self.shake.start(&self.frame.look);

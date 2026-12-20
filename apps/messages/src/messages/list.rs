@@ -155,9 +155,9 @@ impl Messages {
             Link::Connecting => return div().into_any_element(),
             Link::Unavailable(reason) => self.state_island(
                 Icon::Alert,
-                reason,
-                "dmail keeps your messages and sends them. Until Messages reaches it, nothing \
-                 can be shown or sent.",
+                tr(reason),
+                tr("dmail keeps your messages and sends them. Until Messages reaches it, nothing \
+                 can be shown or sent."),
                 Some(self.button(
                     "reconnect",
                     Face::Both(Icon::Retry, tr("Try again")),

@@ -81,6 +81,11 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Number copied", "已复制号码"),
     // The modem.
     ("Connecting to the modem service", "正在连接调制解调器服务"),
+    ("The modem service is not running", "调制解调器服务未运行"),
+    (
+        "dmail keeps your messages and sends them. Until Messages reaches it, nothing can be shown or sent.",
+        "dmail 负责保存和发送你的信息。在“信息”连上它之前，无法显示或发送内容。",
+    ),
     (
         "Messages may not use the modem service",
         "信息无权使用调制解调器服务",

@@ -888,7 +888,7 @@ impl Messages {
     fn cannot_send(&self) -> Option<(Icon, &'static str)> {
         match (&self.link, self.modem.as_str()) {
             (Link::Connecting, _) => Some((Icon::Network, tr("Connecting to the modem service"))),
-            (Link::Unavailable(reason), _) => Some((Icon::Alert, reason)),
+            (Link::Unavailable(reason), _) => Some((Icon::Alert, tr(reason))),
             (Link::Ready(_), "registered") => None,
             (_, "no-sim") => Some((Icon::Sim, tr("No SIM card"))),
             (_, "locked") => Some((Icon::Lock, tr("The SIM is locked"))),

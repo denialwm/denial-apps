@@ -14,6 +14,11 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Authentication is unavailable.", "身份验证不可用。"),
     ("Authentication failed.", "身份验证失败。"),
     (
+        "Authentication failed. Please try again.",
+        "身份验证失败，请重试。",
+    ),
+    ("Too many failed attempts.", "失败次数过多。"),
+    (
         "No account can authorize this action.",
         "没有可授权此操作的账户。",
     ),
@@ -43,3 +48,14 @@ pub static CHINESE: &[(&str, &str)] = &[
         "此设备上没有可打开它的应用。",
     ),
 ];
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn table_is_sound() {
+        assert_eq!(
+            denial_look::words::faults(super::CHINESE),
+            Vec::<String>::new()
+        );
+    }
+}
