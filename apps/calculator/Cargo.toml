@@ -1,0 +1,14 @@
+[package]
+name = "calculator-gpui"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+denial-look.workspace = true
+denial-look-gpui.workspace = true
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["wayland"] }
+serde.workspace = true
+serde_json.workspace = true

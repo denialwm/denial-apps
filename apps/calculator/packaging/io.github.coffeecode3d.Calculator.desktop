@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Comment=Calculator with a live result, parentheses and history
+Exec=/usr/lib/calculator-gpui/calculator-gpui
+Icon=io.github.coffeecode3d.Calculator
+Terminal=false
+Categories=Utility;Calculator;
+Keywords=calculator;math;arithmetic;sum;percent;
+StartupNotify=true
