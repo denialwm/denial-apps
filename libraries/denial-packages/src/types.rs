@@ -72,6 +72,90 @@ impl Plan {
     }
 }
 
+/// The phone's boot images, as Phonewave's phonewave-boot reports them
+/// (`phonewave-boot status --json`): a `device` left empty where it is not
+/// installed, which hides Packages' device section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Boot {
+    /// The codename, roadstr.
+    pub device: String,
+    pub model: String,
+    /// "_a" or "_b"; empty on a phone without slots.
+    pub slot: String,
+    /// The running kernel's release, `uname -r`.
+    pub kernel: String,
+    /// The day the running kernel was built, YYYY-MM-DD.
+    pub built: String,
+    /// "running" (Packages writes them), "bootloader" (only the
+    /// bootloader's fastboot does), or empty while the phone is in no list
+    /// it holds.
+    pub writes: String,
+    /// The bootloader's fastboot writes boot images: the way back from a
+    /// kernel that never starts.
+    pub bootloader: bool,
+    /// When the list the phone holds was signed; empty before it checked.
+    pub checked: String,
+    /// The partition whose update has not proved itself yet, and its
+    /// release.
+    pub trial: String,
+    pub trial_release: String,
+    /// The partition whose update did not start three times, which the
+    /// phone put back by itself, and its release; `restore_failed` when it
+    /// had nothing sound to put back and kept the update.
+    pub restored: String,
+    pub restored_release: String,
+    pub restore_failed: bool,
+    pub parts: Vec<BootPart>,
+}
+
+/// One partition a boot update writes: "boot", the kernel, or "init_boot",
+/// the early userspace every phone shares.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct BootPart {
+    pub name: String,
+    /// The release it holds; empty when it is none of the list's.
+    pub installed: String,
+    /// The release of the image kept to go back to; empty when it was none
+    /// of the list's.
+    pub previous: String,
+    /// An image other than the installed one is kept to go back to.
+    pub kept: bool,
+    /// The release newer than the installed one; empty when none is.
+    pub update: String,
+    /// Newest first.
+    pub releases: Vec<BootRelease>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct BootRelease {
+    pub id: String,
+    /// The day it was built, YYYY-MM-DD.
+    pub date: String,
+    /// The kernel release, or the init_boot's Phonewave commit.
+    pub version: String,
+    /// One line on what changed; may be empty.
+    pub note: String,
+    /// Bytes to download.
+    pub download: u64,
+}
+
+impl Boot {
+    pub fn part(&self, name: &str) -> Option<&BootPart> {
+        self.parts.iter().find(|part| part.name == name)
+    }
+
+    /// The updates waiting, kernel first.
+    pub fn updates(&self) -> impl Iterator<Item = &BootPart> {
+        self.parts.iter().filter(|part| !part.update.is_empty())
+    }
+}
+
+impl BootPart {
+    pub fn release(&self, id: &str) -> Option<&BootRelease> {
+        self.releases.iter().find(|release| release.id == id)
+    }
+}
+
 /// What a transaction does: the three things pacman is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -144,6 +228,25 @@ mod tests {
             ..Plan::default()
         };
         assert!(!a.same_as(&b));
+    }
+
+    #[test]
+    fn boot_status_reads_as_phonewave_boot_writes_it() {
+        let text = r#"{"device":"nx809j","model":"Nubia RedMagic 11 Pro","slot":"_a",
+            "kernel":"7.3.7-devices578-nx809j","built":"2026-12-20","writes":"running",
+            "bootloader":false,"checked":"2026-12-20T18:00:00Z","trial":"","trial_release":"",
+            "restored":"","restored_release":"","restore_failed":false,
+            "parts":[{"name":"boot","installed":"boot-509","previous":"","kept":false,
+            "update":"boot-578","releases":[{"id":"boot-578","date":"2026-12-20",
+            "version":"7.3.7-devices578-nx809j","note":"","download":45982089}]}]}"#;
+        let boot: Boot = serde_json::from_str(text).unwrap();
+        assert_eq!(boot.updates().count(), 1);
+        assert_eq!(
+            boot.part("boot")
+                .and_then(|part| part.release("boot-578"))
+                .map(|r| r.download),
+            Some(45982089)
+        );
     }
 
     #[test]

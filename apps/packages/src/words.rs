@@ -145,6 +145,121 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("The change failed", "更改失败"),
     ("Close", "关闭"),
     ("Cancel", "取消"),
+    // The phone's kernel and startup.
+    ("This phone", "本机"),
+    ("Kernel", "内核"),
+    ("Startup", "启动程序"),
+    ("Startup of {date}", "{date} 的启动程序"),
+    ("Build {id}", "构建 {id}"),
+    (
+        "Linux {version} · built {date}",
+        "Linux {version} · 构建于 {date}",
+    ),
+    ("{device} · slot {slot}", "{device} · 槽位 {slot}"),
+    ("{release} is ready", "{release} 已可用"),
+    ("A startup update is ready", "有可用的启动程序更新"),
+    ("Kernel and startup updates", "内核和启动程序更新"),
+    ("The last update was put back", "上次更新已被还原"),
+    (
+        "Kept once Denial runs after a restart",
+        "重启后 Denial 运行即保留",
+    ),
+    (
+        "Denial publishes no kernel for this phone yet",
+        "Denial 尚未为此手机发布内核",
+    ),
+    (
+        "What runs the hardware: drivers, firmware and the kernel's own settings",
+        "驱动硬件的部分：驱动程序、固件和内核自身的设置",
+    ),
+    (
+        "The boot animation, the rescue and what starts the system",
+        "开机动画、救援模式以及启动系统的部分",
+    ),
+    ("New", "新版本"),
+    ("Not a published build", "非发布版本"),
+    ("Previous version", "先前版本"),
+    ("An earlier build", "较早的版本"),
+    ("Other releases", "其他版本"),
+    ("Go back", "还原"),
+    ("Install from the bootloader", "通过引导加载程序安装"),
+    (
+        "This phone takes a new kernel only from its bootloader. Download the boot image from packages.denialwm.org/images/boot/{device}, start the phone in its bootloader, and on a computer run:",
+        "此手机只能通过引导加载程序写入新内核。请从 packages.denialwm.org/images/boot/{device} 下载启动镜像，将手机启动到引导加载程序，然后在电脑上运行：",
+    ),
+    ("The update did not start", "更新未能启动"),
+    (
+        "It did not start Denial three times, and nothing was kept to go back to. Install an older release below.",
+        "它连续三次未能启动 Denial，且没有保留可还原的版本。请在下方安装较旧的版本。",
+    ),
+    ("The update was put back", "更新已被还原"),
+    (
+        "The kernel update did not start Denial three times, so the phone went back to the kernel it had before.",
+        "内核更新连续三次未能启动 Denial，手机已还原为之前的内核。",
+    ),
+    (
+        "The startup update did not start Denial three times, so the phone went back to the startup it had before.",
+        "启动程序更新连续三次未能启动 Denial，手机已还原为之前的启动程序。",
+    ),
+    ("Not kept yet", "尚未保留"),
+    (
+        "The update stays once Denial has run on it for a minute after a restart. If it does not start Denial three times, the phone goes back by itself.",
+        "重启后 Denial 在其上运行一分钟，更新即保留。如果连续三次未能启动 Denial，手机会自动还原。",
+    ),
+    // Writing them.
+    ("Install {release}", "安装 {release}"),
+    ("Put back the previous kernel", "还原先前的内核"),
+    ("Put back the previous startup", "还原先前的启动程序"),
+    (
+        "The phone goes back to the kernel it had before the last update, with the next restart.",
+        "下次重启后，手机将还原为上次更新前的内核。",
+    ),
+    (
+        "The phone goes back to the startup it had before the last update, with the next restart.",
+        "下次重启后，手机将还原为上次更新前的启动程序。",
+    ),
+    (
+        "The new kernel starts with the next restart. The one the phone runs now is kept, and Packages can put it back.",
+        "新内核将在下次重启后生效。当前运行的内核会被保留，软件包可以将其还原。",
+    ),
+    (
+        "The startup runs before everything else: the boot animation, the rescue and the start of the system. The one the phone runs now is kept.",
+        "启动程序先于一切运行：开机动画、救援模式和系统启动。当前运行的启动程序会被保留。",
+    ),
+    (
+        "If it does not start Denial three times in a row, the phone puts the kept one back by itself.",
+        "如果连续三次未能启动 Denial，手机会自动还原保留的版本。",
+    ),
+    (
+        "If it does not start at all, the bootloader's fastboot brings the phone back.",
+        "如果完全无法启动，可通过引导加载程序的 fastboot 恢复手机。",
+    ),
+    (
+        "This phone's bootloader cannot write boot images: if the update does not start at all, only EDL brings the phone back. Keep a computer with the stock images at hand.",
+        "此手机的引导加载程序无法写入启动镜像：如果更新完全无法启动，只能通过 EDL 恢复手机。请准备好一台存有原厂镜像的电脑。",
+    ),
+    ("Checking the download", "正在校验下载内容"),
+    ("Keeping the current version", "正在保留当前版本"),
+    ("Writing the image", "正在写入镜像"),
+    ("Reading it back", "正在回读校验"),
+    (
+        "Keep the phone on until it is written",
+        "写入完成前请保持手机开机",
+    ),
+    ("Written", "已写入"),
+    (
+        "It starts with the next restart. Packages shows here whether it stayed.",
+        "下次重启后生效。软件包会在此显示它是否保留。",
+    ),
+    ("Restart now", "立即重启"),
+    ("Restarting", "正在重启"),
+    ("Later", "稍后"),
+    (
+        "The phone did not restart: {error}",
+        "手机未能重启：{error}",
+    ),
+    ("The update failed", "更新失败"),
+    ("Going back failed", "还原失败"),
 ];
 
 #[cfg(test)]

@@ -4,7 +4,10 @@
 //! notification when a package of Denial's own repositories has a version
 //! it has not announced yet. After a change, or at that daily look, a
 //! running Denial whose program was replaced on disk posts "Restart Denial
-//! to finish the update". Tapping a notification opens Packages, when it
+//! to finish the update". On a phone with Phonewave's phonewave-boot, the
+//! daily look checks Denial's list of boot images too and posts once for
+//! each new kernel or init_boot release, and once when the phone put an
+//! update back by itself. Tapping a notification opens Packages, when it
 //! is installed.
 
 use std::collections::{HashMap, HashSet};
@@ -18,7 +21,7 @@ use futures_lite::{FutureExt, StreamExt};
 use zbus::zvariant::Value;
 use zbus::{Connection, proxy};
 
-use denial_packages::{OURS, Packages1Proxy};
+use denial_packages::{Boot, OURS, Packages1Proxy};
 
 const FIRST_LOOK: Duration = Duration::from_secs(5 * 60);
 const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -32,6 +35,23 @@ pub static CHINESE: &[(&str, &str)] = &[
         "Denial 已更新。重启以完成更新。",
     ),
     ("{list} and {count} more", "{list} 及另外 {count} 个"),
+    ("Updates for {device}", "{device} 的更新"),
+    ("Kernel {version}", "内核 {version}"),
+    ("Startup of {date}", "{date} 的启动环境"),
+    ("Update put back", "已退回更新"),
+    (
+        "The kernel update did not start three times. Your phone went back to the previous kernel.",
+        "内核更新三次未能启动，手机已退回之前的内核。",
+    ),
+    (
+        "The startup update did not start three times. Your phone went back to the previous startup.",
+        "启动环境更新三次未能启动，手机已退回之前的启动环境。",
+    ),
+    ("Update did not start", "更新未能启动"),
+    (
+        "The update did not start three times, and nothing was kept to go back to. Open Packages.",
+        "更新三次未能启动，且没有可退回的版本。请打开软件包。",
+    ),
 ];
 
 #[proxy(
@@ -109,6 +129,16 @@ pub async fn run() -> zbus::Result<()> {
                     Ok(None) => {}
                     Err(error) => eprintln!("denial-packages notifier: {error}"),
                 }
+                match look_boot(&packages).await {
+                    Ok(notes) => {
+                        for (summary, body) in notes {
+                            if let Ok(id) = notify(&notifications, &summary, &body).await {
+                                ours.insert(id);
+                            }
+                        }
+                    }
+                    Err(error) => eprintln!("denial-packages notifier: boot images: {error}"),
+                }
                 restart(&notifications, &mut restart_told, &mut ours).await;
             }
             Wake::Finished => restart(&notifications, &mut restart_told, &mut ours).await,
@@ -147,6 +177,80 @@ async fn look(packages: &Packages1Proxy<'_>) -> zbus::Result<Option<String>> {
     }
     write_announced(&announced);
     Ok(Some(listed(&new)))
+}
+
+/// What the list of boot images brings that was not said yet: new
+/// releases, and an update the phone put back. Nothing off a phone.
+async fn look_boot(packages: &Packages1Proxy<'_>) -> zbus::Result<Vec<(String, String)>> {
+    let boot = packages.boot_check().await?;
+    let mut announced = read_announced();
+    let notes = boot_notes(&boot, &mut announced);
+    if !notes.is_empty() {
+        write_announced(&announced);
+    }
+    Ok(notes)
+}
+
+/// The notifications `boot` makes, marking what they say in `announced`
+/// (`boot:PART RELEASE` and `put-back:PART RELEASE` lines).
+fn boot_notes(boot: &Boot, announced: &mut HashMap<String, String>) -> Vec<(String, String)> {
+    let mut notes = Vec::new();
+    if boot.device.is_empty() {
+        return notes;
+    }
+    let mut new = Vec::new();
+    for part in boot.updates() {
+        let key = format!("boot:{}", part.name);
+        if announced.get(&key) == Some(&part.update) {
+            continue;
+        }
+        let Some(release) = part.release(&part.update) else {
+            continue;
+        };
+        new.push(if part.name == "boot" {
+            let version = release
+                .version
+                .split('-')
+                .next()
+                .unwrap_or(&release.version);
+            fill("Kernel {version}", &[("version", version)])
+        } else {
+            fill("Startup of {date}", &[("date", &release.date)])
+        });
+        announced.insert(key, part.update.clone());
+    }
+    if !new.is_empty() {
+        notes.push((
+            fill("Updates for {device}", &[("device", &boot.model)]),
+            listed(&new),
+        ));
+    }
+    if !boot.restored.is_empty() {
+        let key = format!("put-back:{}", boot.restored);
+        if announced.get(&key) != Some(&boot.restored_release) {
+            announced.insert(key, boot.restored_release.clone());
+            notes.push(if boot.restore_failed {
+                (
+                    tr("Update did not start").to_owned(),
+                    tr("The update did not start three times, and nothing was kept to go back to. Open Packages.")
+                        .to_owned(),
+                )
+            } else if boot.restored == "boot" {
+                (
+                    tr("Update put back").to_owned(),
+                    tr("The kernel update did not start three times. Your phone went back to the previous kernel.")
+                        .to_owned(),
+                )
+            } else {
+                (
+                    tr("Update put back").to_owned(),
+                    tr("The startup update did not start three times. Your phone went back to the previous startup.")
+                        .to_owned(),
+                )
+            });
+        }
+    }
+    notes
 }
 
 /// Up to three, then how many more.
@@ -289,6 +393,40 @@ mod tests {
         let announced = parse_announced("denial 0.7.3-1\ndroidloom 63-1\nbroken\n");
         assert_eq!(announced.get("denial").map(String::as_str), Some("0.7.3-1"));
         assert_eq!(announced.len(), 2);
+    }
+
+    #[test]
+    fn a_boot_release_is_announced_once() {
+        use denial_packages::{BootPart, BootRelease};
+        let mut boot = Boot {
+            device: "nx809j".into(),
+            model: "Nubia RedMagic 11 Pro".into(),
+            parts: vec![BootPart {
+                name: "boot".into(),
+                installed: "boot-509".into(),
+                update: "boot-578".into(),
+                releases: vec![BootRelease {
+                    id: "boot-578".into(),
+                    date: "2026-12-20".into(),
+                    version: "7.3.7-devices578-nx809j".into(),
+                    ..BootRelease::default()
+                }],
+                ..BootPart::default()
+            }],
+            ..Boot::default()
+        };
+        let mut announced = HashMap::new();
+        let notes = boot_notes(&boot, &mut announced);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].1, "Kernel 7.3.7");
+        assert!(boot_notes(&boot, &mut announced).is_empty());
+        // The phone put one back: said once too.
+        boot.restored = "boot".into();
+        boot.restored_release = "boot-578".into();
+        assert_eq!(boot_notes(&boot, &mut announced).len(), 1);
+        assert!(boot_notes(&boot, &mut announced).is_empty());
+        // Off a phone: nothing.
+        assert!(boot_notes(&Boot::default(), &mut HashMap::new()).is_empty());
     }
 
     #[test]

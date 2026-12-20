@@ -3,7 +3,7 @@
 
 mod types;
 
-pub use types::{Change, Details, Found, Kind, Plan};
+pub use types::{Boot, BootPart, BootRelease, Change, Details, Found, Kind, Plan};
 
 /// The service's name and path on the system bus.
 pub const NAME: &str = "org.denialwm.Packages1";
@@ -34,6 +34,16 @@ pub trait Packages1 {
     /// Answers once Polkit allowed it and the change has begun: give it as
     /// long as the sign-in dialog may stay open.
     fn apply(&self, kind: &str, names: &[&str], approved: &Plan) -> zbus::Result<()>;
+    /// The phone's boot images; an empty `device` where phonewave-boot is
+    /// not installed.
+    fn boot_status(&self) -> zbus::Result<Boot>;
+    /// Downloads the signed list of boot images first.
+    fn boot_check(&self) -> zbus::Result<Boot>;
+    /// Writes `release` of the list to the running slot's `part`, once
+    /// Polkit allows it; Progress and Finished tell the rest, as for Apply.
+    fn boot_flash(&self, part: &str, release: &str) -> zbus::Result<()>;
+    /// Writes back the image the last update of `part` replaced.
+    fn boot_restore(&self, part: &str) -> zbus::Result<()>;
     #[zbus(property)]
     fn busy(&self) -> zbus::Result<bool>;
     #[zbus(signal)]

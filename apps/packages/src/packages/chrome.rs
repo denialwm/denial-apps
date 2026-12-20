@@ -99,6 +99,7 @@ impl Packages {
                         .map(|shelf| tr(shelf.title).to_owned())
                         .unwrap_or_default(),
                     Page::System => tr("System packages").to_owned(),
+                    Page::Device => self.boot.model.clone(),
                     Page::Package(_) => String::new(),
                 };
                 row.child(button(
@@ -183,10 +184,11 @@ impl Packages {
         if down >= 1.0 {
             return None;
         }
-        let waiting = match &self.updates {
-            Updates::Ready(plan) => plan.changes.len(),
-            _ => 0,
-        };
+        let waiting = self.boot_waiting
+            + match &self.updates {
+                Updates::Ready(plan) => plan.changes.len(),
+                _ => 0,
+            };
         let cell = width / TABS.len() as f32;
         let mut tabs = div().relative().h(px(TAB_BAR)).flex().child(
             div()

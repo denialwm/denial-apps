@@ -1071,6 +1071,7 @@ name = "denial-packages"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "zbus 5.19.0",
 ]
 
@@ -3728,6 +3729,8 @@ dependencies = [
  "futures-lite",
  "libc",
  "pacmanconf",
+ "serde",
+ "serde_json",
  "zbus 5.19.0",
 ]
 

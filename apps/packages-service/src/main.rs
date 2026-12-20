@@ -6,6 +6,7 @@
 //! | `denial-packages --session` | The same service on the session bus, as the user, for developing the app: it searches and plans, never changes anything |
 //! | `denial-packages --notifier` | The user's notifier, started with the graphical session |
 
+mod boot;
 mod bus;
 mod notifier;
 mod pacman;

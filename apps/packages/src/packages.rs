@@ -10,7 +10,9 @@
 //! `restock` functions, never while drawing.
 
 mod chrome;
+mod device;
 mod discover;
+mod flash;
 mod page;
 mod parts;
 mod sheet;
@@ -28,7 +30,7 @@ use denial_look::words::{fill, tr};
 use denial_look::{INSET, Look, SettingsWatch, Tween, decelerate, motion};
 use denial_look_gpui::input::TextInput;
 use denial_look_gpui::{Icon, Item, backing, island_list, keep_count, list_state, solid};
-use denial_packages::{Details, Found, Kind, Packages1Proxy, Plan};
+use denial_packages::{Boot, Details, Found, Kind, Packages1Proxy, Plan};
 use futures_lite::StreamExt;
 use gpui::{
     AnyView, App, AsyncApp, Context, Entity, FocusHandle, Focusable, Font, ListState, ScrollHandle,
@@ -38,6 +40,8 @@ use gpui::{
 use crate::catalog::Catalog;
 use crate::service::{self, Event};
 use crate::store::{self, Shelf, UpdateGroups};
+use device::Write;
+use flash::{Flash, Order};
 use parts::{notice, size};
 use sheet::{Closed, Sheet};
 
@@ -77,6 +81,8 @@ enum Page {
     System,
     /// A package's page, by its name.
     Package(String),
+    /// The phone: its kernel and startup, and their updates.
+    Device,
 }
 
 impl Tab {
@@ -155,6 +161,8 @@ enum DiscoverItem {
 #[derive(Clone, Copy)]
 enum UpdateItem {
     Summary,
+    /// The phone's row, which opens its page.
+    Device,
     Denial(usize),
     App(usize),
     System,
@@ -167,6 +175,18 @@ enum PageItem {
     Facts,
     About,
     Rows,
+}
+
+/// What the phone's page lists.
+#[derive(Clone, Copy)]
+enum DeviceItem {
+    Head,
+    /// An update on trial, or one the phone put back.
+    Notice,
+    /// A partition, by its index in the status.
+    Part(usize),
+    /// How to write a kernel from the bootloader.
+    Bootloader,
 }
 
 /// A package's details, as its page reads them.
@@ -207,6 +227,7 @@ struct Lists {
     shelf: ListState,
     system: ListState,
     page: ListState,
+    device: ListState,
 }
 
 pub struct Packages {
@@ -231,6 +252,15 @@ pub struct Packages {
     reading: PageDetails,
     about_open: bool,
     sheet: Option<Entity<Sheet>>,
+    /// The sheet that writes a kernel or a startup.
+    flash: Option<Entity<Flash>>,
+    /// The phone's kernel and startup, as phonewave-boot reports them
+    /// through the service; an empty `device` hides its section.
+    boot: Boot,
+    /// The signed list is being downloaded.
+    boot_checking: bool,
+    /// Why the last download of the list failed.
+    boot_error: Option<String>,
     /// The catalog's icons as GPUI draws them, once looked at; None when
     /// one cannot be read.
     icons: HashMap<PathBuf, Option<PathBuf>>,
@@ -258,6 +288,10 @@ pub struct Packages {
     page_items: Vec<PageItem>,
     /// The apps of the shelf See all shows.
     shelf_rows: Vec<AppRow>,
+    device_items: Vec<DeviceItem>,
+    /// The phone row's line, and how many of its partitions have an update.
+    device_line: String,
+    boot_waiting: usize,
     lists: Lists,
     screens: Entity<Screens>,
     /// The screen arriving, while it moves.
@@ -274,6 +308,7 @@ pub struct Packages {
     _search: Task<()>,
     _details: Task<()>,
     _pick: Task<()>,
+    _boot: Task<()>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -313,6 +348,10 @@ impl Packages {
             reading: PageDetails::Waiting,
             about_open: false,
             sheet: None,
+            flash: None,
+            boot: Boot::default(),
+            boot_checking: false,
+            boot_error: None,
             icons: HashMap::new(),
             wanted: RefCell::new(Vec::new()),
             decoding: false,
@@ -330,6 +369,9 @@ impl Packages {
             installed_others: Vec::new(),
             page_items: Vec::new(),
             shelf_rows: Vec::new(),
+            device_items: Vec::new(),
+            device_line: String::new(),
+            boot_waiting: 0,
             discover_scroll: ScrollHandle::new(),
             status_top,
             moving: None,
@@ -350,6 +392,7 @@ impl Packages {
                 shelf: list_state(0),
                 system: list_state(0),
                 page: list_state(0),
+                device: list_state(0),
             },
             _service: cx.spawn(async move |this, cx| Self::follow(this, cx).await),
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
@@ -369,6 +412,7 @@ impl Packages {
             _search: Task::ready(()),
             _details: Task::ready(()),
             _pick: Task::ready(()),
+            _boot: Task::ready(()),
             _subscriptions: subscriptions,
         };
         packages.restock_discover();
@@ -395,6 +439,13 @@ impl Packages {
                     let look = view.look.clone();
                     sheet.update(cx, |sheet, cx| {
                         sheet.look = look;
+                        cx.notify();
+                    });
+                }
+                if let Some(flash) = &view.flash {
+                    let look = view.look.clone();
+                    flash.update(cx, |flash, cx| {
+                        flash.look = look;
                         cx.notify();
                     });
                 }
@@ -467,6 +518,7 @@ impl Packages {
         let Some(proxy) = self.proxy() else {
             return;
         };
+        self.reload_boot(refresh, cx);
         self.refreshing = refresh;
         if matches!(self.updates, Updates::Failed(_)) {
             self.updates = Updates::Checking;
@@ -495,6 +547,94 @@ impl Packages {
             });
         })
         .detach();
+    }
+
+    /// Reads the phone's kernel and startup; with `check`, downloads the
+    /// signed list after a first answer from the one the phone holds.
+    fn reload_boot(&mut self, check: bool, cx: &mut Context<Self>) {
+        let Some(proxy) = self.proxy() else {
+            return;
+        };
+        if self.boot_checking != check {
+            self.boot_checking = check;
+            cx.notify();
+        }
+        self._boot = cx.spawn(async move |this, cx| {
+            let status = proxy.boot_status().await;
+            let taken = this.update(cx, |view, cx| view.take_boot(status, false, cx));
+            if taken.is_err() || !check {
+                return;
+            }
+            let checked = proxy.boot_check().await;
+            let _ = this.update(cx, |view, cx| {
+                view.boot_checking = false;
+                view.take_boot(checked, true, cx);
+                cx.notify();
+            });
+        });
+    }
+
+    fn take_boot(&mut self, read: zbus::Result<Boot>, checked: bool, cx: &mut Context<Self>) {
+        match read {
+            Ok(boot) => {
+                if checked {
+                    self.boot_error = None;
+                }
+                if boot != self.boot {
+                    self.boot = boot;
+                    self.restock_device();
+                    self.restock_updates();
+                }
+                cx.notify();
+            }
+            // The list could not be downloaded or checked: the page says
+            // why, and keeps what the phone holds.
+            Err(error) if checked => {
+                self.boot_error = Some(service::said(&error));
+                cx.notify();
+            }
+            // A service without boot images, as an older one: no section.
+            Err(error) => eprintln!("packages: boot images: {}", service::said(&error)),
+        }
+    }
+
+    /// Opens the sheet that writes `write` to `part`.
+    fn ask_flash(&mut self, part: &str, write: Write, cx: &mut Context<Self>) {
+        if self.flash.is_some() || self.sheet.is_some() {
+            return;
+        }
+        let Some(proxy) = self.proxy() else {
+            return;
+        };
+        let Some(found) = self.boot.part(part) else {
+            return;
+        };
+        let title = match &write {
+            Write::Release(id) => match found.release(id) {
+                Some(release) => fill(
+                    "Install {release}",
+                    &[("release", &device::release_title(part, release))],
+                ),
+                None => return,
+            },
+            Write::Back => String::new(),
+        };
+        let order = Order {
+            part: part.to_owned(),
+            write,
+            title,
+            bootloader: self.boot.bootloader,
+        };
+        let look = self.look.clone();
+        let busy = self.busy;
+        let flash = cx.new(|_| Flash::new(look, proxy, order, busy));
+        self._subscriptions
+            .push(cx.subscribe(&flash, |this, _, _: &Closed, cx| {
+                this.flash = None;
+                cx.notify();
+            }));
+        self.flash = Some(flash);
+        cx.notify();
     }
 
     fn take_state(
@@ -533,6 +673,9 @@ impl Packages {
     fn take(&mut self, event: Event, cx: &mut Context<Self>) {
         if let Some(sheet) = &self.sheet {
             sheet.update(cx, |sheet, cx| sheet.take(&event, cx));
+        }
+        if let Some(flash) = &self.flash {
+            flash.update(cx, |flash, cx| flash.take(&event, cx));
         }
         match event {
             Event::Busy(busy) => {
@@ -637,6 +780,14 @@ impl Packages {
                 self.lists.shelf.reset(self.shelf_rows.len());
             }
             Page::System => self.lists.system.reset(self.groups.system.len()),
+            Page::Device => {
+                self.lists.device.reset(self.device_items.len());
+                // A trial may have ended since: phonewave-boot-accept keeps
+                // the update a minute after Denial starts.
+                if !self.boot_checking {
+                    self.reload_boot(false, cx);
+                }
+            }
             Page::Package(_) => {}
         }
         let leaving = self.shown();
@@ -756,6 +907,10 @@ impl Packages {
         if let Some(sheet) = self.sheet.clone() {
             if sheet.read(cx).closable() {
                 sheet.update(cx, |sheet, cx| sheet.close(cx));
+            }
+        } else if let Some(flash) = self.flash.clone() {
+            if flash.read(cx).closable() {
+                flash.update(cx, |flash, cx| flash.close(cx));
             }
         } else if !self.pages.is_empty() {
             // The page that leaves keeps what it shows while it slides away.
@@ -903,6 +1058,9 @@ impl Packages {
             )
             .collect();
         let mut items = vec![UpdateItem::Summary];
+        if self.has_device() {
+            items.push(UpdateItem::Device);
+        }
         items.extend((0..self.groups.denial.len()).map(UpdateItem::Denial));
         items.extend((0..self.groups.apps.len()).map(UpdateItem::App));
         if !self.groups.system.is_empty() {
@@ -1100,6 +1258,7 @@ impl Render for Packages {
             .child(self.top_group(now, cx))
             .children(tab_bar)
             .children(self.sheet.clone())
+            .children(self.flash.clone())
     }
 }
 
@@ -1185,6 +1344,7 @@ impl Packages {
                     Page::Shelf(shelf) => self.shelf_list(*shelf, bottom, cx),
                     Page::System => self.system_list(bottom, cx),
                     Page::Package(_) => self.page_list(bottom, cx),
+                    Page::Device => self.device_list(bottom, cx),
                 }
             }
         }

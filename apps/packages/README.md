@@ -16,8 +16,8 @@ Three tabs, a store's:
   Update all; and shelves of apps by what they are for (Create, Watch and
   listen, Play, Talk, Work, Code, Tools), each with See all.
 - **Updates**: how many, the download and the change on disk, Update all;
-  Denial's own packages, the apps, and the system packages behind one
-  row.
+  the phone, behind one row; Denial's own packages, the apps, and the
+  system packages behind one row.
 - **Installed**: the installed apps, then every other package installed on
   its own.
 
@@ -35,6 +35,20 @@ Over the tabs:
   the stage, the package and how far it is. The change runs in the service:
   closing Packages does not stop it. When the repositories moved since the
   plan, the service changes nothing and Packages shows the new plan.
+
+- **The phone**: on a phone with Phonewave's `phonewave-boot`, its model,
+  the Linux it runs and the day it was built, its slot, and per partition
+  (the kernel, and the startup: the init_boot every phone shares) the
+  release it holds, the update, the image kept to go back to and the older
+  releases of Denial's signed list. Nothing is written as a side effect:
+  a sheet says what the update risks and the way back, asks for the
+  password (Polkit's `org.denialwm.packages.flash`), shows the stages, and
+  offers to restart. An update stays once Denial has run a minute on it;
+  one that does not start Denial three times is put back by the phone,
+  and the page says so. A phone whose running system cannot write its boot
+  images (`running = false` in its Phonewave `device.toml`) gets the
+  fastboot command instead. `src/packages/device.rs` and `flash.rs`;
+  phonewave-boot's README says how the list and the trial work.
 
 The pick of the week and the shelves' first apps are chosen in
 `src/store.rs`; a pick the repositories lack passes to the next.

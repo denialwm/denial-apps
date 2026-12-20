@@ -62,6 +62,15 @@ pub struct Sheet {
     /// Another change runs.
     busy: bool,
     changes: ListState,
+    motion: Motion,
+    _task: Task<()>,
+}
+
+/// How a sheet comes and goes: it waits under the window's edge until what
+/// it shows first was laid out, slides up at that height, follows its
+/// contents' height as they change, and slides back down when closed,
+/// `Closed` following. The kernel's sheet moves the same way.
+pub struct Motion {
     /// When it opened.
     opened: Instant,
     /// Sliding up from under the window's edge, once what it shows first
@@ -71,12 +80,11 @@ pub struct Sheet {
     leaving: Option<Tween>,
     closed: bool,
     /// The height its contents took when last laid out, 0 before that, and
-    /// whether they were laid out with the plan.
+    /// whether they were laid out with what it waits for (the plan).
     laid_out: Rc<Cell<(f32, bool)>>,
     /// The island's height going from one to the other, as what it shows
     /// arrives: a plan read after the sheet opened grows it.
     height: Option<(f32, f32, Tween)>,
-    _task: Task<()>,
 }
 
 impl EventEmitter<Closed> for Sheet {}
@@ -106,12 +114,7 @@ impl Sheet {
             lines: Vec::new(),
             busy,
             changes,
-            opened: Instant::now(),
-            rising: None,
-            leaving: None,
-            closed: false,
-            laid_out: Rc::new(Cell::new((0.0, false))),
-            height: None,
+            motion: Motion::new(),
             _task: Task::ready(()),
         };
         match plan {
@@ -265,38 +268,59 @@ impl Sheet {
 
     /// Slides the sheet away; `Closed` follows once it is gone.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        // Still under the window's edge: nothing to slide down.
-        if self.rising.is_none() {
-            if !self.closed {
-                self.closed = true;
-                cx.emit(Closed);
-            }
-            return;
-        }
-        if self.leaving.is_none() {
-            self.leaving = Some(self.look.tween(motion::IN));
+        if self.motion.close(&self.look) {
+            cx.emit(Closed);
+        } else {
             cx.notify();
         }
     }
+}
 
-    /// Starts the slide up once the plan was laid out, so the sheet rises
-    /// at the height it keeps; a plan that takes longer than `PLAN_WAIT`
-    /// arrives while it shows that it works it out.
-    fn rise(&mut self, now: Instant) {
+impl Motion {
+    pub fn new() -> Motion {
+        Motion {
+            opened: Instant::now(),
+            rising: None,
+            leaving: None,
+            closed: false,
+            laid_out: Rc::new(Cell::new((0.0, false))),
+            height: None,
+        }
+    }
+
+    /// Starts sliding away. True when the sheet never rose, so `Closed`
+    /// is due at once.
+    pub fn close(&mut self, look: &Look) -> bool {
+        // Still under the window's edge: nothing to slide down.
+        if self.rising.is_none() {
+            let due = !self.closed;
+            self.closed = true;
+            return due;
+        }
+        if self.leaving.is_none() {
+            self.leaving = Some(look.tween(motion::IN));
+        }
+        false
+    }
+
+    /// Starts the slide up once the contents were laid out, so the sheet
+    /// rises at the height it keeps; contents that take longer than
+    /// `PLAN_WAIT` arrive while it shows that it works them out.
+    fn rise(&mut self, look: &Look, now: Instant) {
         if self.rising.is_some() || self.leaving.is_some() {
             return;
         }
-        let (laid_out, planned) = self.laid_out.get();
+        let (laid_out, ready) = self.laid_out.get();
         let waited = now.duration_since(self.opened) >= PLAN_WAIT;
-        if laid_out > 0.0 && (planned || waited) {
-            self.rising = Some(self.look.tween(motion::SLIDE));
+        if laid_out > 0.0 && (ready || waited) {
+            self.rising = Some(look.tween(motion::SLIDE));
         }
     }
 
     /// The island's height now, None until its contents were laid out:
     /// it follows what they take, growing or shrinking on the decelerate
     /// curve, so contents that arrive late never make it jump.
-    fn height(&mut self, now: Instant) -> Option<f32> {
+    fn height(&mut self, look: &Look, now: Instant) -> Option<f32> {
         let (laid_out, _) = self.laid_out.get();
         if laid_out <= 0.0 {
             return None;
@@ -311,7 +335,7 @@ impl Sheet {
         };
         let target = self.height.as_ref().map(|(_, to, _)| *to);
         if target.is_none_or(|to| (to - laid_out).abs() > 0.5) {
-            let tween = self.look.tween(motion::IN);
+            let tween = look.tween(motion::IN);
             self.height = Some((shown, laid_out, tween));
         }
         Some(shown)
@@ -351,6 +375,53 @@ impl Sheet {
                 .height
                 .as_ref()
                 .is_some_and(|(_, _, tween)| tween.running(now))
+    }
+
+    /// `body` on the sheet's island over the dimmed window, where it is in
+    /// its motion. `ready`: the contents are what it waited for. A tap on
+    /// the dimmed window runs `dismiss` while the sheet is `closable`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn frame<V: EventEmitter<Closed> + 'static>(
+        &mut self,
+        look: &Look,
+        body: Div,
+        ready: bool,
+        closable: bool,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        dismiss: fn(&mut V, &mut Context<V>),
+    ) -> Div {
+        let height = f32::from(window.viewport_size().height);
+        let now = Instant::now();
+        self.rise(look, now);
+        let shown = self.height(look, now);
+        let (down, shade) = self.travel(shown.unwrap_or(0.0), height, now);
+        if self.leaving.is_some_and(|leaving| !leaving.running(now)) && !self.closed {
+            self.closed = true;
+            cx.defer_in(window, |_, _, cx| cx.emit(Closed));
+        }
+        denial_look_gpui::motion::drive(window, self.moving(now));
+        let laid_out = self.laid_out.clone();
+        let island = modal_sheet(look)
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    laid_out.set((f32::from(bounds.size.height), ready));
+                }
+            })
+            .when_some(shown, |island, shown| island.h(px(shown)).overflow_hidden())
+            .relative()
+            .top(px(down))
+            .id("sheet")
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(body);
+        modal_layer(motion::DIM_ALPHA * shade)
+            .flex()
+            .flex_col()
+            .justify_end()
+            .child(div().id("dim").absolute().inset_0().when(closable, |dim| {
+                dim.on_click(cx.listener(move |view, _, _, cx| dismiss(view, cx)))
+            }))
+            .child(island)
     }
 }
 
@@ -562,37 +633,12 @@ impl Render for Sheet {
                     .children(buttons),
             );
         }
-        let now = Instant::now();
-        self.rise(now);
-        let shown = self.height(now);
-        let (down, shade) = self.travel(shown.unwrap_or(0.0), height, now);
-        if self.leaving.is_some_and(|leaving| !leaving.running(now)) && !self.closed {
-            self.closed = true;
-            cx.defer_in(window, |_, _, cx| cx.emit(Closed));
-        }
-        denial_look_gpui::motion::drive(window, self.moving(now));
-        let laid_out = self.laid_out.clone();
         let planned = !matches!(self.state, State::Planning);
-        let island = modal_sheet(&look)
-            .on_children_prepainted(move |bounds, _, _| {
-                if let Some(bounds) = bounds.first() {
-                    laid_out.set((f32::from(bounds.size.height), planned));
-                }
+        let look = self.look.clone();
+        self.motion
+            .frame(&look, body, planned, closable, window, cx, |sheet, cx| {
+                sheet.close(cx)
             })
-            .when_some(shown, |island, shown| island.h(px(shown)).overflow_hidden())
-            .relative()
-            .top(px(down))
-            .id("sheet")
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(body);
-        modal_layer(motion::DIM_ALPHA * shade)
-            .flex()
-            .flex_col()
-            .justify_end()
-            .child(div().id("dim").absolute().inset_0().when(closable, |dim| {
-                dim.on_click(cx.listener(|sheet, _, _, cx| sheet.close(cx)))
-            }))
-            .child(island)
     }
 }
 

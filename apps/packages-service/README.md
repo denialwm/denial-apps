@@ -27,6 +27,10 @@ crate). One program:
 - **Ask without Polkit.** Reading needs no permission. A change needs
   `org.denialwm.packages.change` (`auth_admin`, every time): Denial's
   Polkit agent asks for the password, through Polkit's own PAM stack.
+  Writing a boot image needs `org.denialwm.packages.flash`, the same way.
+- **Write a boot partition on its own.** Kernel and init_boot updates
+  come only when the person asks for one, never with a package change: see
+  "The phone's boot images".
 - **Take a key from a key server.** Keys come with the keyring packages.
 
 A conflict removes the package in the way, as `pacman -S` offers to: the
@@ -48,6 +52,10 @@ installed as it is (`--needed`). A removal is `pacman -Rs`.
 | `Details(s name) → ((sssss)sasasttxsb)` | Plus URL, licenses, dependencies, download, installed size, build date, packager, installed on its own |
 | `Plan(s kind, as names) → (a(sssst)tx)` | What `upgrade`, `install` or `remove` would do: each change (name, repository, old, new, download; `old` empty for an addition, `new` for a removal), the download, the installed size's change |
 | `Apply(s kind, as names, (a(sssst)tx) approved)` | Runs it, once Polkit allows it |
+| `BootStatus() → Boot` | The phone's boot images (below); an empty device where phonewave-boot is not installed |
+| `BootCheck() → Boot` | The same, after downloading Denial's signed list of boot images |
+| `BootFlash(s part, s release)` | Writes a release of the list to the running slot's `boot` or `init_boot`, once Polkit allows it |
+| `BootRestore(s part)` | Writes back the image the last update of `part` replaced, once Polkit allows it |
 
 Apply answers once Polkit allowed it and the change has begun, so a caller
 gives it as long as the dialog may stay open (five minutes) and stays
@@ -55,11 +63,29 @@ connected until then: Polkit asks about the caller.
 
 | Signal | |
 |---|---|
-| `Progress(s stage, s package, u percent, u current, u total)` | `refresh`, `download`, `install`, `remove`, `hooks`, `done`; `current` of `total` counts packages or hooks |
+| `Progress(s stage, s package, u percent, u current, u total)` | `refresh`, `download`, `install`, `remove`, `hooks`, `done`; `current` of `total` counts packages or hooks. A boot image's stages are `download`, `verify`, `save`, `write` and `check`, with the partition as `package` |
 | `Message(s text)` | A scriptlet's output, a warning, a `.pacnew` kept |
 | `Finished(b ok, s text, as changed)` | The end: why it failed, or the packages it changed |
 
-Property `Busy` (b): a change is running.
+Property `Busy` (b): a change is running, of packages or of a boot image.
+
+## The phone's boot images
+
+On a phone, Phonewave's `phonewave-boot` (its README) writes kernel and
+init_boot updates from the list Denial signs on packages.denialwm.org; the
+service runs it for Packages' device section, as root. `Boot` is
+`phonewave-boot status --json`:
+
+| Field | |
+|---|---|
+| `device`, `model`, `slot` | The codename, its name, the running slot |
+| `kernel`, `built` | The running kernel's release and the day it was built |
+| `writes` | `running` (writable from the running system), `bootloader` (only from the bootloader's fastboot), or empty before the phone is in a list |
+| `bootloader` | The bootloader's fastboot writes boot images: the way back from a kernel that never starts |
+| `checked` | When the list the phone holds was signed |
+| `trial`, `trial_release` | The update that has not proved itself yet |
+| `restored`, `restored_release`, `restore_failed` | The update that did not start three times, which the phone put back by itself |
+| `parts` | For `boot` and, where the phone has one, `init_boot`: the installed release, the one kept to go back to, the newer one, and every release of the list (id, day, version, note, download) |
 
 ## The notifier
 
@@ -69,7 +95,10 @@ and plan the upgrade. A package of `[denial]`, `[denial-phone]` or
 notification; the versions announced are in
 `~/.local/state/denial-packages/announced`. After a change, and at that
 daily look, a running `deniald` whose program was replaced on disk makes
-"Restart Denial to finish the update", once for that Denial. Tapping a
+"Restart Denial to finish the update", once for that Denial. On a phone
+with phonewave-boot it also checks the list of boot images, and says once
+of each kernel or init_boot release that it is there, and once when the
+phone put an update back by itself; those are in the same file. Tapping a
 notification opens Packages when it is installed.
 
 ## Types

@@ -78,15 +78,48 @@ pub async fn apply(
     plan: &denial_packages::Plan,
 ) -> zbus::Result<()> {
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    proxy
-        .apply(kind, &names, plan)
-        .or(async {
-            async_io::Timer::after(SIGN_IN).await;
-            Err(zbus::Error::InputOutput(
-                std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
-            ))
-        })
-        .await
+    signed_in(proxy.apply(kind, &names, plan)).await
+}
+
+/// A call that answers once Polkit allowed it, given as long as the
+/// sign-in dialog may stay open.
+async fn signed_in(call: impl Future<Output = zbus::Result<()>>) -> zbus::Result<()> {
+    call.or(async {
+        async_io::Timer::after(SIGN_IN).await;
+        Err(zbus::Error::InputOutput(
+            std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
+        ))
+    })
+    .await
+}
+
+/// Writes `release` of the boot list to `part`, as Apply runs a change.
+pub async fn boot_flash(
+    proxy: &Packages1Proxy<'static>,
+    part: &str,
+    release: &str,
+) -> zbus::Result<()> {
+    signed_in(proxy.boot_flash(part, release)).await
+}
+
+/// Writes back what the last update of `part` replaced.
+pub async fn boot_restore(proxy: &Packages1Proxy<'static>, part: &str) -> zbus::Result<()> {
+    signed_in(proxy.boot_restore(part)).await
+}
+
+/// Restarts the phone through logind, which asks for a password only where
+/// its policy wants one.
+pub async fn restart() -> zbus::Result<()> {
+    let bus = zbus::Connection::system().await?;
+    bus.call_method(
+        Some("org.freedesktop.login1"),
+        "/org/freedesktop/login1",
+        Some("org.freedesktop.login1.Manager"),
+        "Reboot",
+        &(true,),
+    )
+    .await?;
+    Ok(())
 }
 
 /// What a failed call says, for the user.
