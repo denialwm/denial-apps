@@ -370,15 +370,18 @@ impl TextInput {
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.previous_boundary(self.cursor_offset()), cx);
+        self.publish_primary_selection(cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.next_boundary(self.cursor_offset()), cx);
+        self.publish_primary_selection(cx);
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.move_to(0, cx);
-        self.select_to(self.content.len(), cx)
+        self.select_to(self.content.len(), cx);
+        self.publish_primary_selection(cx);
     }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
@@ -391,10 +394,12 @@ impl TextInput {
 
     fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
         self.select_to(0, cx);
+        self.publish_primary_selection(cx);
     }
 
     fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.content.len(), cx);
+        self.publish_primary_selection(cx);
     }
 
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
@@ -407,10 +412,12 @@ impl TextInput {
 
     fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.previous_word_start(self.cursor_offset()), cx);
+        self.publish_primary_selection(cx);
     }
 
     fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.next_word_end(self.cursor_offset()), cx);
+        self.publish_primary_selection(cx);
     }
 
     fn delete_word_left(
@@ -482,8 +489,12 @@ impl TextInput {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let was_selecting = self.is_selecting;
         self.is_selecting = false;
+        if was_selecting {
+            self.publish_primary_selection(cx);
+        }
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -500,6 +511,14 @@ impl TextInput {
                 text.replace('\n', " ")
             };
             self.replace_text_in_range(None, &text, window, cx);
+        }
+    }
+
+    fn publish_primary_selection(&self, cx: &mut Context<Self>) {
+        if !self.secret && !self.selected_range.is_empty() {
+            cx.write_to_primary(ClipboardItem::new_string(
+                self.content[self.selected_range.clone()].to_string(),
+            ));
         }
     }
 
