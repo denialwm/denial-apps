@@ -182,7 +182,11 @@ async fn look(packages: &Packages1Proxy<'_>) -> zbus::Result<Option<String>> {
 /// What the list of boot images brings that was not said yet: new
 /// releases, and an update the phone put back. Nothing off a phone.
 async fn look_boot(packages: &Packages1Proxy<'_>) -> zbus::Result<Vec<(String, String)>> {
-    let boot = packages.boot_check().await?;
+    let boot = match packages.boot_check().await {
+        Ok(boot) => boot,
+        // Without the list, the phone still says what it put back.
+        Err(_) => packages.boot_status().await?,
+    };
     let mut announced = read_announced();
     let notes = boot_notes(&boot, &mut announced);
     if !notes.is_empty() {

@@ -611,10 +611,11 @@ impl Packages {
         };
         let title = match &write {
             Write::Release(id) => match found.release(id) {
-                Some(release) => fill(
+                Some(release) if part == device::BOOT => fill(
                     "Install {release}",
                     &[("release", &device::release_title(part, release))],
                 ),
+                Some(release) => fill("Install the startup of {date}", &[("date", &release.date)]),
                 None => return,
             },
             Write::Back => String::new(),

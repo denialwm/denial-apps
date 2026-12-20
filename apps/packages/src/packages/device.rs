@@ -458,7 +458,7 @@ fn phone_tile(look: &Look, side: f32) -> Div {
         .rounded(px(side * 0.24))
         .bg(control_fill(look))
         .child(icon(
-            Icon::Phone,
+            Icon::Device,
             px(ICON * side / ROW_TILE).min(px(36.)),
             solid(look.palette.foreground),
         ))

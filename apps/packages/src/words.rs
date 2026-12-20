@@ -208,6 +208,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ),
     // Writing them.
     ("Install {release}", "安装 {release}"),
+    ("Install the startup of {date}", "安装 {date} 的启动程序"),
     ("Put back the previous kernel", "还原先前的内核"),
     ("Put back the previous startup", "还原先前的启动程序"),
     (
