@@ -1,9 +1,9 @@
 //! The dialogs, drawn with GPUI: the authentication prompt (`prompt`),
-//! denial-portal's Access request (`access`) and its app chooser
-//! (`chooser`).
+//! denial-portal's Access request (`access`), its app chooser (`chooser`)
+//! and its file chooser (`files`).
 //!
-//! Each is named `dev.denial.Polkit`, `dev.denial.Access` or
-//! `dev.denial.AppChooser` and takes the
+//! Each is named `dev.denial.Polkit`, `dev.denial.Access`,
+//! `dev.denial.AppChooser` or `dev.denial.FileChooser` and takes the
 //! keyboard only when clicked or tapped: typing meant for another window
 //! never lands in it. Its window opens once the other end's first message
 //! is in, so it never shows empty, and takes the card's height.
@@ -19,7 +19,9 @@
 //! the card is a sheet of the mobile materials, as Settings' dialogs are.
 
 mod access;
+mod choice;
 mod chooser;
+mod files;
 mod link;
 mod prompt;
 
@@ -38,7 +40,8 @@ use serde_json::Value;
 
 actions!(polkit_dialog, [Cancel, Confirm]);
 
-/// The desktop window's width, and its height until the card is laid out.
+/// The desktop window's width (the file chooser's is its own), and its
+/// height until the card is laid out.
 const DESKTOP_SIZE: (f32, f32) = (520.0, 320.0);
 /// A window whose first message does not come within this long opens
 /// anyway.
@@ -61,6 +64,8 @@ pub enum Kind {
     Access,
     /// Which app opens a link or file; denial-portal started it.
     AppChooser,
+    /// Which files an app opens or saves; denial-portal started it.
+    FileChooser,
 }
 
 pub fn run(kind: Kind) {
@@ -82,6 +87,12 @@ pub fn run(kind: Kind) {
             "DENIAL_ACCESS_TOKEN",
             "dev.denial.AppChooser",
             "Open with",
+        ),
+        Kind::FileChooser => (
+            "DENIAL_ACCESS_SOCKET",
+            "DENIAL_ACCESS_TOKEN",
+            "dev.denial.FileChooser",
+            "Files",
         ),
     };
     let (link, incoming) = match link::Link::connect(socket, token) {
@@ -111,6 +122,9 @@ pub fn run(kind: Kind) {
                 KeyBinding::new("back", Cancel, None),
                 KeyBinding::new("enter", Confirm, Some("Dialog")),
             ]);
+            if let Kind::FileChooser = kind {
+                files::bind_keys(cx);
+            }
             let names = cx.text_system().all_font_names();
             let font = gpui::font(look.font_family(&names));
             let mono = MONOSPACE
@@ -124,7 +138,11 @@ pub fn run(kind: Kind) {
                 font,
                 mono,
             };
-            let options = frame.window_options(namespace, title);
+            let width = match kind {
+                Kind::FileChooser => files::DESKTOP_WIDTH,
+                _ => DESKTOP_SIZE.0,
+            };
+            let options = frame.window_options(namespace, title, width);
             // The window never asks to be activated: it waits to be clicked.
             match kind {
                 Kind::Prompt => open(
@@ -142,6 +160,12 @@ pub fn run(kind: Kind) {
                 Kind::AppChooser => open(
                     options,
                     |window, cx| chooser::Chooser::new(frame, link, window, cx),
+                    incoming,
+                    cx,
+                ),
+                Kind::FileChooser => open(
+                    options,
+                    |window, cx| files::Files::new(frame, link, window, cx),
                     incoming,
                     cx,
                 ),
@@ -241,7 +265,8 @@ pub struct Frame {
 }
 
 impl Frame {
-    fn window_options(&self, namespace: &str, title: &str) -> WindowOptions {
+    /// `width` is the desktop window's.
+    fn window_options(&self, namespace: &str, title: &str, width: f32) -> WindowOptions {
         // Both take the card's height once it is laid out.
         let (bounds, kind) = if self.phone {
             // A sheet across the whole screen.
@@ -260,10 +285,7 @@ impl Frame {
                 }),
             )
         } else {
-            (
-                size(px(DESKTOP_SIZE.0), px(DESKTOP_SIZE.1)),
-                WindowKind::Normal,
-            )
+            (size(px(width), px(DESKTOP_SIZE.1)), WindowKind::Normal)
         };
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(gpui::Bounds {

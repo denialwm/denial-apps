@@ -47,6 +47,24 @@ pub static CHINESE: &[(&str, &str)] = &[
         "No app on this device opens this.",
         "此设备上没有可打开它的应用。",
     ),
+    ("Files", "文件"),
+    ("Home", "主目录"),
+    ("Name", "名称"),
+    ("Open", "打开"),
+    ("Save", "保存"),
+    ("Choose", "选择"),
+    ("Replace", "替换"),
+    ("Open file", "打开文件"),
+    ("Save file", "保存文件"),
+    ("Save files", "保存多个文件"),
+    ("Choose a folder", "选择文件夹"),
+    (
+        "{name} is already here. Replace it?",
+        "此处已有 {name}，要替换吗？",
+    ),
+    ("This folder cannot be opened.", "无法打开此文件夹。"),
+    ("This folder is empty.", "此文件夹为空。"),
+    ("Nothing here to show.", "此处没有可显示的项目。"),
 ];
 
 #[cfg(test)]

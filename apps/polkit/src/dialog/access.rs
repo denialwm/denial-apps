@@ -2,14 +2,14 @@
 //! caller decides what the answer means and keeps it; this shows the
 //! question and relays the answer.
 
-use denial_look::{CONTROL_FILL, floating};
-use denial_look_gpui::{color, say, solid};
+use denial_look_gpui::{say, solid};
 use gpui::{
     ClickEvent, Context, Div, FocusHandle, Focusable, FontWeight, ObjectFit, SharedString, Window,
     div, img, prelude::*, px,
 };
 use serde_json::{Map, Value, json};
 
+use super::choice::Choice;
 use super::link::Link;
 use super::{Cancel, Confirm, Frame, Receive, monogram};
 use crate::apps;
@@ -17,21 +17,6 @@ use crate::apps;
 /// The choice that makes an answer "always" or "never".
 const REMEMBER: &str = "remember";
 const ICON: f32 = 56.0;
-
-/// One of the caller's choices. Without options it is a boolean, "true" or
-/// "false".
-struct Choice {
-    id: String,
-    label: String,
-    options: Vec<(String, String)>,
-    value: String,
-}
-
-impl Choice {
-    fn boolean(&self) -> bool {
-        self.options.is_empty()
-    }
-}
 
 pub struct Access {
     frame: Frame,
@@ -166,68 +151,6 @@ impl Access {
                 ),
         )
     }
-
-    fn choice(&self, index: usize, choice: &Choice, cx: &mut Context<Self>) -> Div {
-        let look = &self.frame.look;
-        let label = div()
-            .flex_1()
-            .min_w_0()
-            .text_size(px(14.))
-            .child(choice.label.clone());
-        if choice.boolean() {
-            let on = choice.value == "true";
-            let track = div()
-                .id(("switch", index))
-                .flex_none()
-                .w(px(46.))
-                .h(px(28.))
-                .p(px(3.))
-                .rounded_full()
-                .cursor_pointer()
-                .flex()
-                .when(on, |track| track.justify_end())
-                .bg(if on {
-                    solid(look.accent)
-                } else {
-                    color(look.palette.foreground, CONTROL_FILL * 2.)
-                })
-                .border(px(floating::EDGE_WIDTH))
-                .border_color(color(look.palette.foreground, look.palette.edge_alpha))
-                .child(div().size(px(22.)).rounded_full().bg(solid(if on {
-                    look.on_accent
-                } else {
-                    look.palette.foreground
-                })))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.choose(index, (!on).to_string(), cx)
-                }));
-            return div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .child(label)
-                .child(track);
-        }
-        let options = choice
-            .options
-            .iter()
-            .enumerate()
-            .map(|(option, (id, text))| {
-                let picked = *id == choice.value;
-                let id = id.clone();
-                self.frame
-                    .button(("option", index * 64 + option), text.clone(), picked, true)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.choose(index, id.clone(), cx)
-                    }))
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(label)
-            .child(div().flex().flex_wrap().gap(px(8.)).children(options))
-    }
 }
 
 impl Receive for Access {
@@ -243,29 +166,7 @@ impl Receive for Access {
         self.body = text("body");
         self.grant_label = text("grantLabel");
         self.deny_label = text("denyLabel");
-        self.choices = message["choices"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|choice| {
-                Some(Choice {
-                    id: choice["id"].as_str()?.to_owned(),
-                    label: choice["label"].as_str()?.to_owned(),
-                    value: choice["initial"].as_str()?.to_owned(),
-                    options: choice["options"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|option| {
-                            Some((
-                                option["id"].as_str()?.to_owned(),
-                                option["label"].as_str()?.to_owned(),
-                            ))
-                        })
-                        .collect(),
-                })
-            })
-            .collect();
+        self.choices = Choice::parse(&message["choices"]);
         self.asking = true;
         cx.notify();
     }
@@ -304,7 +205,7 @@ impl Render for Access {
             if remembers && choice.id == REMEMBER {
                 continue;
             }
-            content = content.child(self.choice(index, choice, cx));
+            content = content.child(self.frame.choice(index, choice, cx, Self::choose));
         }
         let button =
             |frame: &Frame, id: &'static str, label: SharedString, primary: bool, live: bool| {

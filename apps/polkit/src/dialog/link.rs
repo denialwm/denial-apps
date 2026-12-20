@@ -8,8 +8,9 @@ use serde::Serialize;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-/// The longest line read; the other end's own limit for what it sends.
-const LONGEST: usize = 16_384;
+/// The longest line read: a file chooser's request may name many files to
+/// save.
+const LONGEST: usize = 1 << 20;
 
 pub struct Link {
     stream: UnixStream,
