@@ -1507,6 +1507,14 @@ pub fn find(key: &str) -> Option<&'static Item> {
         .find(|item| item.key == key)
 }
 
+/// The hours night light's set times can start and end on, as Denial keeps
+/// them.
+const HOURS: &[&str] = &[
+    "00:00", "01:00", "02:00", "03:00", "04:00", "05:00", "06:00", "07:00", "08:00", "09:00",
+    "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00", "19:00",
+    "20:00", "21:00", "22:00", "23:00",
+];
+
 /// The Display page's settings under its screen controls, each only on a
 /// device that has what it needs: a light sensor, the home screen, or a panel
 /// that keeps a picture while off. More of the dark screen's options go last.
@@ -1517,6 +1525,27 @@ pub static DISPLAY_SETTINGS: &[Section] = &[
             item("display.autoBrightness", "Follow the light around you", Kind::Toggle(false))
                 .detail("Setting the brightness yourself makes it brighter or darker in every light")
                 .denial("display.automaticBrightness"),
+        ],
+    ),
+    section(
+        "Night light",
+        &[
+            item("display.nightLight", "Warmer screen at night", Kind::Toggle(false))
+                .detail("Takes blue out of the picture. While an app such as wlsunset tints the screen, this shows or hides its tint instead")
+                .denial("display.nightLight.enabled"),
+            measured("display.nightWarmth", "Warmth", "display.nightLight.warmth", 0.4, 0.0, 1.0, SliderUnit::Percent),
+            item(
+                "display.nightSchedule",
+                "When",
+                Kind::Choice(&["Whenever it is on", "Sunset to sunrise", "Set times"], 0),
+            )
+            .from(Source::Words("display.nightLight.schedule", &["always", "sun", "times"])),
+            item("display.nightFrom", "From", Kind::Choice(HOURS, 21))
+                .from(Source::Words("display.nightLight.from", HOURS))
+                .only("display.nightSchedule", &[2]),
+            item("display.nightTo", "Until", Kind::Choice(HOURS, 7))
+                .from(Source::Words("display.nightLight.to", HOURS))
+                .only("display.nightSchedule", &[2]),
         ],
     ),
     section(
