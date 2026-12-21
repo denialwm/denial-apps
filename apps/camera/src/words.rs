@@ -3,6 +3,7 @@
 
 pub static CHINESE: &[(&str, &str)] = &[
     // Taking photos.
+    ("Macro", "微距"),
     ("Timer off", "定时关闭"),
     ("Timer {seconds} s", "定时 {seconds} 秒"),
     ("{seconds} s", "{seconds} 秒"),

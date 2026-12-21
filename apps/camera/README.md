@@ -20,6 +20,7 @@ and each other camera the device places against the main one in braun's
 calibration, such as an ultrawide at .6. Under it: the last photo, with a
 turning arc while photos develop, the shutter and the camera switch, which
 opens the other way's own camera.
+A dedicated macro camera has a Macro button.
 A tap on the preview focuses there, on a camera that can focus.
 
 The gallery (`src/camera/gallery.rs`, `src/library.rs`) shows the photos one
