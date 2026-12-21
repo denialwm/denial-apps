@@ -306,7 +306,7 @@ impl Settings {
                 .form(island)
                 .child(self.dialog_title("Press the shortcut"))
                 .child(self.said(
-                    "Press the keys together, or Super alone. Escape cancels.",
+                    "Press the keys together, or Super alone. The wheel and extra mouse buttons work too. Escape cancels.",
                     false,
                 ))
                 .child(self.answers("Type instead", Fill::Accent, true, cx)),

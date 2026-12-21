@@ -1779,8 +1779,8 @@ pub static CHINESE: &[(&str, &str)] = &[
     ),
     ("Press the shortcut", "请按下快捷键"),
     (
-        "Press the keys together, or Super alone. Escape cancels.",
-        "请同时按下组合键，或单独按 Super 键。按 Escape 取消。",
+        "Press the keys together, or Super alone. The wheel and extra mouse buttons work too. Escape cancels.",
+        "请同时按下组合键，或单独按 Super 键。也可以使用滚轮和鼠标的额外按键。按 Escape 取消。",
     ),
     ("Type instead", "改为输入"),
     ("Action", "操作"),
