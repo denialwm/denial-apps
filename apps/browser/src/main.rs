@@ -1,6 +1,7 @@
 mod browser;
 mod engine;
 mod hero;
+mod home;
 mod instance;
 mod menu;
 mod page;
@@ -10,10 +11,12 @@ mod tabs;
 mod tabs_view;
 mod words;
 
+use std::time::{Duration, Instant};
+
 use futures_lite::future;
 use gpui::{
-    App, Bounds, Focusable, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, prelude::*, px, size,
+    App, Bounds, Focusable, KeyBinding, QuitMode, TitlebarOptions, WindowBackgroundAppearance,
+    WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use gpui_platform::application;
 use zbus::fdo::RequestNameFlags;
@@ -21,20 +24,38 @@ use zbus::fdo::RequestNameFlags;
 use crate::browser::{Back, Browser};
 use crate::instance::{InstanceProxy, Opener};
 
+/// How long a browser that is quitting may hold up the next one.
+const QUITS_WITHIN: Duration = Duration::from_secs(6);
+
 fn main() {
     denial_look::words::register_chinese(words::CHINESE);
     let (opener, opens) = async_channel::unbounded();
+    let start = Instant::now();
     // The bus name is held for as long as this connection lives.
-    let bus = match future::block_on(claim(opener)) {
-        Ok(bus) => Some(bus),
-        Err(zbus::Error::NameTaken) => return forward(),
-        Err(error) => {
-            eprintln!("browser: session bus: {error}");
-            None
+    let _bus = loop {
+        match future::block_on(claim(opener.clone())) {
+            Ok(bus) => break Some(bus),
+            Err(zbus::Error::NameTaken) => match forward() {
+                Ok(()) => return,
+                // It is quitting, and its Firefox still has the profile.
+                Err(_) if start.elapsed() < QUITS_WITHIN => {
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                Err(error) => {
+                    return eprintln!("browser: opening in the running Browser: {error}");
+                }
+            },
+            Err(error) => {
+                eprintln!("browser: session bus: {error}");
+                break None;
+            }
         }
     };
+    drop(opener);
     application()
         .with_assets(denial_look_gpui::Assets)
+        // Firefox leaves after the window: see `Browser::close`.
+        .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             denial_look_gpui::zoom_app(denial_look::Surface::Window);
             // The search field's keys: Backspace, Delete, the arrows, paste.
@@ -61,14 +82,14 @@ fn main() {
                     let browser = cx.new(|cx| Browser::new(window, cx));
                     let closing = browser.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {
-                        let _ = closing.update(cx, |browser, _| browser.close());
+                        let _ = closing.update(cx, |browser, cx| browser.close(cx));
                         true
                     });
                     browser
                 },
             );
+            let quitting = opens.clone();
             cx.spawn(async move |cx| {
-                let _bus = bus;
                 let window = open_window.await.unwrap();
                 window
                     .update(cx, |view, window, cx| {
@@ -89,10 +110,10 @@ fn main() {
                 }
             })
             .detach();
-            // The menu is a window too.
-            cx.on_window_closed(|cx, _| {
+            // The menu is a window too. From here on the browser is quitting.
+            cx.on_window_closed(move |cx, _| {
                 if cx.windows().is_empty() {
-                    cx.quit();
+                    quitting.close();
                 }
             })
             .detach();
@@ -114,13 +135,10 @@ async fn claim(opener: async_channel::Sender<String>) -> zbus::Result<zbus::Conn
 }
 
 /// Hands this start's activation token to the running Browser.
-fn forward() {
+fn forward() -> zbus::Result<()> {
     let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
-    let opened = future::block_on(async {
+    future::block_on(async {
         let bus = zbus::Connection::session().await?;
         InstanceProxy::new(&bus).await?.open(&token).await
-    });
-    if let Err(error) = opened {
-        eprintln!("browser: opening in the running Browser: {error}");
-    }
+    })
 }

@@ -20,16 +20,17 @@ use denial_look_gpui::{
     Icon, backing, color, control_fill, control_radius, glass_group, icon, island, say, solid,
 };
 use denial_look_gpui::{grid_rows, list_state, motion};
+use futures_lite::future;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, Context, Div, FocusHandle, Focusable, Font,
-    FontWeight, Image, ImageFormat, ListState, RenderImage, SharedString, Stateful, Subscription,
-    Task, TouchDragEvent, TouchPhase, Transformation, WeakEntity, Window, actions, canvas, div,
-    img, prelude::*, px,
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, Div, FocusHandle, Focusable, Font, FontWeight,
+    ListState, RenderImage, SharedString, Stateful, Subscription, Task, TouchDragEvent, TouchPhase,
+    Transformation, WeakEntity, Window, actions, canvas, div, prelude::*, px,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::engine::{Engine, Event, Settings, Sockets};
 use crate::hero::{CardPlace, Hero};
+use crate::home::{self, COLUMN, Site, sites};
 use crate::menu::{self, Choice, Menu};
 use crate::page::{Page, Rect};
 use crate::preview;
@@ -39,68 +40,9 @@ actions!(browser, [Back]);
 
 /// An icon in the bar.
 const ICON: f32 = 22.0;
-/// A suggestion's tile.
-const TILE: f32 = 56.0;
-const COLUMNS: u16 = 4;
-/// The home's widest, for a window turned to landscape.
-const COLUMN: f32 = 560.0;
 /// Denial draws a phone at 225 logical pixels an inch, and a page made for
 /// phones expects 160 CSS pixels an inch.
 const PAGE_DENSITY: f32 = 225.0 / 160.0;
-
-pub(crate) struct Site {
-    name: &'static str,
-    url: &'static str,
-    pub icon: Arc<Image>,
-    /// The icon is a shape of its own, not a whole tile.
-    pub inset: bool,
-}
-
-fn sites() -> Vec<Site> {
-    macro_rules! site {
-        ($name:literal, $url:literal, $file:literal, $inset:literal) => {
-            Site {
-                name: $name,
-                url: $url,
-                icon: Arc::new(Image::from_bytes(
-                    ImageFormat::Png,
-                    include_bytes!(concat!("../sites/", $file, ".png")).to_vec(),
-                )),
-                inset: $inset,
-            }
-        };
-    }
-    vec![
-        site!("Google", "https://www.google.com/", "google", false),
-        site!("YouTube", "https://m.youtube.com/", "youtube", false),
-        site!(
-            "Wikipedia",
-            "https://www.wikipedia.org/",
-            "wikipedia",
-            false
-        ),
-        site!("Reddit", "https://www.reddit.com/", "reddit", true),
-        site!("DuckDuckGo", "https://duckduckgo.com/", "duckduckgo", true),
-        site!("Amazon", "https://www.amazon.com/", "amazon", false),
-        site!("Facebook", "https://m.facebook.com/", "facebook", true),
-        site!("eBay", "https://www.ebay.com/", "ebay", false),
-    ]
-}
-
-impl Site {
-    /// Whether a tab at `host` is at this site.
-    pub fn is_at(&self, host: &str) -> bool {
-        let own = |host: &str| {
-            let host = host.strip_prefix("m.").unwrap_or(host);
-            host.strip_prefix("www.").unwrap_or(host).to_owned()
-        };
-        let site = self
-            .url
-            .trim_start_matches("https://")
-            .trim_end_matches('/');
-        own(host) == own(site)
-    }
-}
 
 /// How long the zoom to the tabs waits for a fresh picture of the page.
 const PICTURE_WAIT: Duration = Duration::from_millis(160);
@@ -109,6 +51,8 @@ const FRESH: Duration = Duration::from_millis(1000);
 /// How long the zoom's picture stays under the page that takes its place.
 const HANDOVER: Duration = Duration::from_millis(120);
 
+/// How long Firefox may take to leave.
+const LEAVE_WITHIN: Duration = Duration::from_secs(5);
 /// How long the tabs may change before they are written down.
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 
@@ -136,7 +80,7 @@ pub struct Browser {
     font: Font,
     focus_handle: FocusHandle,
     search: gpui::Entity<TextInput>,
-    pub(crate) sites: Vec<Site>,
+    pub(crate) sites: Rc<[Site]>,
     pub(crate) view: View,
     pub(crate) tabs: Vec<Tab>,
     /// The tab on screen; there is always one.
@@ -332,12 +276,25 @@ impl Browser {
         PAGE_DENSITY / gpui::app_zoom()
     }
 
-    /// Takes the page out of the window, and with it Firefox.
-    pub fn close(&mut self) {
+    /// Takes the page out of the window, which closes, and quits once Firefox
+    /// has left: without the page's display it would crash.
+    pub fn close(&mut self, cx: &mut App) {
         self.saving = Task::ready(());
         tabs::save(&tabs::saved(&self.tabs));
-        self.engine = None;
-        self.page = None;
+        let engine = self.engine.take();
+        let mut page = self.page.take();
+        if let Some(page) = &mut page {
+            page.show(false);
+        }
+        cx.spawn(async move |cx| {
+            if let Some(engine) = engine {
+                let late = cx.background_executor().timer(LEAVE_WITHIN);
+                future::or(engine.leave(), late).await;
+            }
+            drop(page);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
     }
 
     /// Takes Denial's look afresh whenever its settings change.
@@ -549,13 +506,15 @@ impl Browser {
         let Some(tab) = self.tab(id) else {
             return;
         };
-        let picture = self.picture(tab);
+        let (picture, home) = (self.picture(tab), tab.at_home);
         let mut hero = match self.hero.take() {
             // Back to the page it is still leaving.
             Some(hero) if hero.tab == id => hero,
             _ => Hero::new(id, picture, &self.look, true),
         };
         hero.starting = false;
+        hero.under_home = false;
+        hero.home = home;
         hero.head_for(false);
         self.hero = Some(hero);
         self.select(id, window, cx);
@@ -588,15 +547,16 @@ impl Browser {
     fn zoom_out(&mut self, cx: &mut Context<Self>) {
         self.opening_tabs = false;
         let from_page = self.view == View::Page;
-        let picture = if from_page {
-            self.current_tab().and_then(|tab| self.picture(tab))
-        } else {
-            None
-        };
+        let tab = self.current_tab();
+        let picture = tab.and_then(|tab| self.picture(tab));
+        let home = tab.is_some_and(|tab| tab.at_home);
         let mut hero = match self.hero.take() {
             Some(hero) if hero.tab == self.current => hero,
             _ => Hero::new(self.current, picture, &self.look, false),
         };
+        hero.home = home;
+        // Its home was over the page, to change the address.
+        hero.under_home = !home && self.view == View::Home;
         if from_page && self.wait == Wait::Nothing && !hero.moving() {
             // The page goes once a frame with its picture is on screen; see
             // `render`.
@@ -789,6 +749,7 @@ impl Browser {
 
     /// The page's address, to change it.
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_picture();
         let url = self.current_tab().map(|tab| tab.url.clone());
         self.editing = true;
         self.go(View::Home, cx);
@@ -815,7 +776,7 @@ impl Browser {
             View::Tabs => self.zoom_in(self.current, window, cx),
             View::Home if self.editing => self.select(self.current, window, cx),
             View::Home => {
-                self.close();
+                self.close(cx);
                 window.remove_window();
             }
         }
@@ -1110,10 +1071,10 @@ impl Browser {
         let (view, faded) = match &self.hero {
             Some(hero) if hero.at() > 0.5 => (View::Tabs, 2.0 * hero.at() - 1.0),
             Some(hero) if self.view == View::Tabs => (
-                if hero.picture.is_some() {
-                    View::Page
-                } else {
+                if hero.home || hero.under_home {
                     View::Home
+                } else {
+                    View::Page
                 },
                 1.0 - 2.0 * hero.at(),
             ),
@@ -1184,65 +1145,18 @@ impl Browser {
         self.status_top + INSET + GROUP_HEIGHT + ISLAND_GAP
     }
 
-    fn suggestion(&self, index: usize, site: &Site, cx: &mut Context<Self>) -> AnyElement {
-        let url = site.url;
+    fn home(&self, cx: &mut Context<Self>) -> Div {
         let radius = control_radius(&self.look);
         let pressed = color(self.look.palette.foreground, PRESSED_FILL);
-        let side = if site.inset { TILE - 18.0 } else { TILE };
-        div()
-            .id(("site", index))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(6.))
-            .py(px(8.))
-            .rounded(radius)
-            .cursor_pointer()
-            .active(move |style| style.bg(pressed))
-            .on_click(cx.listener(move |this, _, window, cx| this.open(url, window, cx)))
-            .child(
-                div()
-                    .size(px(TILE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(radius)
-                    .bg(gpui::white())
-                    .child(img(site.icon.clone()).size(px(side)).rounded(radius)),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .text_center()
-                    .truncate()
-                    .text_size(px(12.))
-                    .child(site.name),
-            )
-            .into_any_element()
-    }
-
-    fn home(&self, cx: &mut Context<Self>) -> Div {
-        let tiles: Vec<_> = self
-            .sites
-            .iter()
-            .enumerate()
-            .map(|(index, site)| self.suggestion(index, site, cx))
-            .collect();
-        let suggestions = island(&self.look)
-            .w_full()
-            .p(px(16.))
-            .pb(px(10.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(solid(self.look.accent_text))
-                    .child(say("Suggestions").to_uppercase()),
-            )
-            .child(div().grid().grid_cols(COLUMNS).gap(px(4.)).children(tiles));
+        let suggestions = home::suggestions(&self.look, &self.sites, 1.0, 1.0, |tile, index| {
+            let url = self.sites[index].url;
+            tile.id(("site", index))
+                .rounded(radius)
+                .cursor_pointer()
+                .active(move |style| style.bg(pressed))
+                .on_click(cx.listener(move |this, _, window, cx| this.open(url, window, cx)))
+                .into_any_element()
+        });
         div()
             .size_full()
             .pt(px(self.screen_top()))
@@ -1317,31 +1231,23 @@ impl Render for Browser {
                     self.card_place.clone(),
                     self.picture_radius(),
                     self.pane(),
+                    self.look.clone(),
+                    self.sites.clone(),
                 )
             }))
-            .children(
-                match self.view {
-                    // The home leaves and comes in the zoom's last third.
-                    View::Home => Some((self.home(cx).into_any_element(), tabs)),
-                    View::Tabs
-                        if self
-                            .hero
-                            .as_ref()
-                            .is_some_and(|hero| hero.picture.is_none()) =>
-                    {
-                        Some((self.home(cx).into_any_element(), tabs))
-                    }
-                    View::Settings => Some((self.settings_screen(cx), 0.0)),
-                    View::Page | View::Tabs => None,
-                }
-                .map(|(screen, tabs)| {
-                    div()
-                        .absolute()
-                        .inset_0()
+            .children(match self.view {
+                // The zoom draws it.
+                View::Home if self.hero.is_some() => None,
+                View::Home => Some(self.home(cx).into_any_element()),
+                // It was over the page: it goes as the page's picture comes.
+                View::Tabs if self.hero.as_ref().is_some_and(|hero| hero.under_home) => Some(
+                    self.home(cx)
                         .opacity((1.0 - 3.0 * tabs).max(0.0))
-                        .child(screen)
-                }),
-            )
+                        .into_any_element(),
+                ),
+                View::Settings => Some(self.settings_screen(cx)),
+                View::Page | View::Tabs => None,
+            })
             .child(self.bar(cx))
             .children(
                 (self.view == View::Settings && self.clearing == Clearing::Asked)
@@ -1352,7 +1258,7 @@ impl Render for Browser {
 
 #[cfg(test)]
 mod tests {
-    use super::sites;
+    use crate::home::sites;
 
     #[test]
     fn a_tab_has_its_sites_icon() {

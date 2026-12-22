@@ -14,9 +14,12 @@ pub struct Opener(pub Sender<String>);
 
 #[zbus::interface(name = "org.denialwm.Browser1")]
 impl Opener {
-    async fn open(&self, activation_token: String) {
-        // Closed only once the app is quitting.
-        let _ = self.0.send(activation_token).await;
+    /// Fails while the app is quitting.
+    async fn open(&self, activation_token: String) -> zbus::fdo::Result<()> {
+        self.0
+            .send(activation_token)
+            .await
+            .map_err(|_| zbus::fdo::Error::Failed("quitting".into()))
     }
 }
 

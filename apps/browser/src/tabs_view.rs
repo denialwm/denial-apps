@@ -15,6 +15,7 @@ use gpui::{
 
 use crate::browser::Browser;
 use crate::hero;
+use crate::home;
 use crate::tabs::Tab;
 
 /// The narrowest card.
@@ -44,7 +45,7 @@ impl Browser {
             self.screen_top(),
             GESTURE_INSET + ISLAND_GAP,
             cx,
-            move |this, row, _, cx| {
+            move |this, row, window, cx| {
                 let first = row * columns;
                 let last = (first + columns).min(this.tabs.len());
                 if first >= last {
@@ -52,7 +53,7 @@ impl Browser {
                 }
                 let cards: Vec<_> = this.tabs[first..last]
                     .iter()
-                    .map(|tab| this.card(tab, height, cx))
+                    .map(|tab| this.card(tab, height, window, cx))
                     .collect();
                 Item::apart(grid_row(columns, ISLAND_GAP, cards))
             },
@@ -81,7 +82,7 @@ impl Browser {
         control_fill(&self.look)
     }
 
-    fn card(&self, tab: &Tab, height: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn card(&self, tab: &Tab, height: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let id = tab.id;
         let current = self.current == id;
         let pressed = color(self.look.palette.foreground, PRESSED_FILL);
@@ -101,23 +102,39 @@ impl Browser {
                 hero::still(picture, radius).into_any_element()
             }
         } else {
-            div()
+            let pane = div()
                 .size_full()
-                .rounded(radius)
-                .when(!zooming, |pane| pane.bg(self.pane()))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(
-                    if tab.at_home {
-                        Icon::Search
-                    } else {
-                        Icon::Language
-                    },
-                    px(30.),
-                    solid(self.look.palette.secondary),
-                ))
-                .into_any_element()
+                .relative()
+                .overflow_hidden()
+                .rounded(radius);
+            match (tab.at_home, zooming) {
+                // The zoom draws all of it.
+                (true, true) => pane.into_any_element(),
+                (true, false) => pane
+                    .bg(self.pane())
+                    .child(
+                        home::small(
+                            self.look.clone(),
+                            self.sites.clone(),
+                            window.viewport_size(),
+                            0.0,
+                            |card| card,
+                        )
+                        .into_any_element(),
+                    )
+                    .into_any_element(),
+                (false, _) => pane
+                    .when(!zooming, |pane| pane.bg(self.pane()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(
+                        Icon::Language,
+                        px(30.),
+                        solid(self.look.palette.secondary),
+                    ))
+                    .into_any_element(),
+            }
         };
         island(&self.look)
             .id(("tab", id as u64))

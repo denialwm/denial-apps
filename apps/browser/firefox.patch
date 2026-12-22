@@ -66,12 +66,28 @@ index 0000000000..2632b8c900
 +        'categories': {'command-line-handler': 'c-denial'},
 +    },
 +]
+diff --git a/browser/denial/content/window.css b/browser/denial/content/window.css
+new file mode 100644
+index 0000000000..ab09500798
+--- /dev/null
++++ b/browser/denial/content/window.css
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/* As the tabs of Firefox's own window: one that is not shown keeps its size,
++   but is not drawn and takes no input. Only a style sheet may say so: a style
++   attribute with it is ignored. */
++#tabs > browser:not(.shown) {
++  -moz-subtree-hidden-only-visually: 1;
++}
 diff --git a/browser/denial/content/window.js b/browser/denial/content/window.js
 new file mode 100644
-index 0000000000..f6188c9200
+index 0000000000..d537586f63
 --- /dev/null
 +++ b/browser/denial/content/window.js
-@@ -0,0 +1,405 @@
+@@ -0,0 +1,407 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -304,12 +320,12 @@ index 0000000000..f6188c9200
 +/** Shows a tab, and says so once there is something of it to see. */
 +function show(tab) {
 +  shown = tab;
++  // A field in a page keeps its place there, but the keyboard comes up for a
++  // finger on it, not for its tab being shown again.
++  Services.focus.clearFocus(window);
 +  for (const [other, browser] of tabs) {
 +    const selected = other === tab;
-+    browser.style.setProperty(
-+      "-moz-subtree-hidden-only-visually",
-+      selected ? "0" : "1"
-+    );
++    browser.classList.toggle("shown", selected);
 +    browser.setAttribute("primary", selected);
 +    browser.docShellIsActive = selected;
 +  }
@@ -400,6 +416,8 @@ index 0000000000..f6188c9200
 +          control.send({ event: "loading", tab, on: true });
 +        } else if (flags & listener.STATE_STOP) {
 +          control.send({ event: "loading", tab, on: false });
++          // A page that Back brings back whole does not say its title again.
++          control.send({ event: "title", tab, title: browser.contentTitle });
 +        }
 +      }
 +    },
@@ -479,14 +497,16 @@ index 0000000000..f6188c9200
 +);
 diff --git a/browser/denial/content/window.xhtml b/browser/denial/content/window.xhtml
 new file mode 100644
-index 0000000000..5d13e51cb0
+index 0000000000..42c43f61f3
 --- /dev/null
 +++ b/browser/denial/content/window.xhtml
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,16 @@
 +<?xml version="1.0"?>
 +<!-- This Source Code Form is subject to the terms of the Mozilla Public
 +   - License, v. 2.0. If a copy of the MPL was not distributed with this
 +   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
++
++<?xml-stylesheet href="chrome://denial/content/window.css"?>
 +
 +<window
 +  id="main-window"
@@ -499,10 +519,10 @@ index 0000000000..5d13e51cb0
 +</window>
 diff --git a/browser/denial/denial.js b/browser/denial/denial.js
 new file mode 100644
-index 0000000000..ba7bb8a6da
+index 0000000000..3cd4d803dc
 --- /dev/null
 +++ b/browser/denial/denial.js
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,46 @@
 +#filter substitution
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -534,6 +554,16 @@ index 0000000000..ba7bb8a6da
 +pref("apz.touch_move_tolerance", "0.03");
 +pref("apz.touch_start_tolerance", "0.06");
 +
++// Firefox for Android's handles on selected text. Denial shows what can be
++// done with it.
++pref("layout.accessiblecaret.always_tilt", true);
++pref("layout.accessiblecaret.caret_shown_when_long_tapping_on_empty_content", true);
++pref("layout.accessiblecaret.extend_selection_for_phone_number", true);
++pref("layout.accessiblecaret.height", "22.0");
++pref("layout.accessiblecaret.margin-left", "-11.5");
++pref("layout.accessiblecaret.width", "22.0");
++pref("layout.accessiblecaret.script_change_update_mode", 1);
++
 +// Denial's browser is the window: Firefox opens none of its own.
 +pref("browser.link.open_newwindow.restriction", 0);
 +pref("browser.startup.blankWindow", false);
@@ -541,16 +571,17 @@ index 0000000000..ba7bb8a6da
 +pref("datareporting.policy.dataSubmissionEnabled", false);
 diff --git a/browser/denial/jar.mn b/browser/denial/jar.mn
 new file mode 100644
-index 0000000000..4d8527e9a6
+index 0000000000..80cc166a27
 --- /dev/null
 +++ b/browser/denial/jar.mn
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,9 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
 +
 +browser.jar:
 +%   content denial %content/denial/
++    content/denial/window.css     (content/window.css)
 +    content/denial/window.xhtml   (content/window.xhtml)
 +    content/denial/window.js      (content/window.js)
 diff --git a/browser/denial/moz.build b/browser/denial/moz.build

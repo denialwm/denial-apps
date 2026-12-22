@@ -71,6 +71,8 @@ pub struct Engine {
     directory: PathBuf,
     /// How many previews were asked for: each has a file of its own.
     previews: Cell<u64>,
+    /// Closed once Firefox is gone.
+    running: async_channel::Receiver<()>,
 }
 
 /// The sockets of this browser, in the session's runtime directory, which is
@@ -114,6 +116,7 @@ impl Engine {
         let listener = UnixListener::bind(sockets.control())?;
         let firefox = launch(sockets, density)?;
         let (requests, wanted) = channel();
+        let (gone, running) = async_channel::bounded(1);
         std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
@@ -121,12 +124,24 @@ impl Engine {
                     eprintln!("browser: Firefox: {error}");
                 }
                 let _ = events.send_blocking(Event::Stopped);
+                drop(gone);
             })?;
         Ok(Self {
             requests,
             directory: sockets.directory.clone(),
             previews: Cell::new(0),
+            running,
         })
+    }
+
+    /// Has Firefox leave, and waits until it has: it writes its profile down.
+    pub async fn leave(self) {
+        let Self {
+            requests, running, ..
+        } = self;
+        // It leaves as the socket closes, which this does.
+        drop(requests);
+        let _ = running.recv().await;
     }
 
     /// Opens an address in a tab, or looks the words up. Makes the tab if it

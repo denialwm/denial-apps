@@ -20,6 +20,9 @@ A web browser for phones: our own window over Firefox's engine.
 - **Settings**: the search engine, strict tracking protection, only secure
   pages, and clearing the browsing data. Firefox keeps them; the screen asks
   it and shows what it answers.
+- **Selecting**: a finger that rests on a word selects it, in a page or in
+  the address. Denial sees the primary selection and shows its own pill over
+  it: copy, and in a field also cut, paste and select all.
 - Back goes to the page before, then to the tab that opened this one, then
   to the tab's home, then closes the window. Forward goes back from the home
   to the page.
@@ -47,6 +50,13 @@ the page and its picture change places under each other, a frame apart, so
 nothing blinks. Where Firefox waits for an answer of Denial's,
 such as which GPU to draw with, the answer goes on before Firefox's sync is
 answered: without that it draws on the CPU.
+
+The keyboard comes up for a finger on a field, never for a tab being shown
+again: showing a tab takes the focus out of its page.
+
+As the window closes the display stays until Firefox has written its profile
+down and left (`Browser::close`), since Firefox crashes without one. A browser
+opened in that moment waits for it.
 
 Not there yet: menus such as a `<select>`'s, permission questions,
 downloads, history and bookmarks.

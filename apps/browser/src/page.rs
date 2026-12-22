@@ -38,6 +38,7 @@ use wayland_protocols::wp::{
     idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
     linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
     presentation_time::client::wp_presentation::WpPresentation,
+    primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
     text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     viewporter::client::wp_viewporter::WpViewporter,
 };
@@ -55,6 +56,8 @@ fn passed_on(name: &str) -> Option<&'static Interface> {
         WlSeat::interface(),
         WlOutput::interface(),
         WlDataDeviceManager::interface(),
+        // Denial offers to copy what is selected.
+        ZwpPrimarySelectionDeviceManagerV1::interface(),
         ZwpLinuxDmabufV1::interface(),
         WpViewporter::interface(),
         WpFractionalScaleManagerV1::interface(),

@@ -8,20 +8,26 @@ use std::time::Instant;
 
 use denial_look::{Look, Spring, lerp, springs};
 use gpui::{
-    AnyElement, Bounds, Corners, Hsla, Pixels, RenderImage, Window, canvas, fill, point,
-    prelude::*, px, size,
+    Bounds, Corners, Div, Hsla, Pixels, RenderImage, Window, canvas, div, fill, point, prelude::*,
+    px, size,
 };
+
+use crate::home::{self, Site};
 
 /// Where the card's picture is, as the grid laid it out in this frame.
 pub type CardPlace = Rc<Cell<Option<Bounds<Pixels>>>>;
 
 pub struct Hero {
     pub tab: i64,
-    /// None for a tab at its home, which has no picture: a pane that grows
-    /// into the window.
+    /// None for a tab at its home, which is drawn itself, and for a page no
+    /// picture was made of yet: a pane that grows into the window.
     pub picture: Option<Arc<RenderImage>>,
     /// 0 is the page, 1 the card.
     at: Spring,
+    /// The tab is at its home.
+    pub home: bool,
+    /// The home was over the page as it left: the picture comes as that goes.
+    pub under_home: bool,
     /// The page is still over its picture, which no frame has shown yet.
     pub starting: bool,
 }
@@ -32,6 +38,8 @@ impl Hero {
             tab,
             picture,
             at: look.spring(springs::GENTLE, if card { 1.0 } else { 0.0 }),
+            home: false,
+            under_home: false,
             starting: false,
         }
     }
@@ -59,20 +67,24 @@ impl Hero {
         !self.moving() && self.at.target() == 0.0
     }
 
-    /// Paints it over the window, between `page` and the card.
+    /// Draws it over the window, between `page` and the card.
     pub fn element(
         &self,
         page: Bounds<Pixels>,
         card: CardPlace,
         radius: Pixels,
         pane: Hsla,
-    ) -> AnyElement {
+        look: Rc<Look>,
+        sites: Rc<[Site]>,
+    ) -> Div {
         let at = self.at();
+        let shown = at.clamp(0.0, 1.0);
+        let corners = Corners::all(radius * shown);
         let picture = self.picture.clone();
-        canvas(
-            |_, _, _| {},
-            move |_, _, window, _| {
-                // A card out of sight: the page shrinks where it is.
+        let place = {
+            let card = card.clone();
+            // A card out of sight: the page shrinks where it is.
+            move || {
                 let card = card.get().unwrap_or_else(|| {
                     let small = page.size.map(|side| side * 0.5);
                     Bounds::new(
@@ -80,21 +92,45 @@ impl Hero {
                         small,
                     )
                 });
-                let bounds = between(page, card, at);
-                let corners = Corners::all(radius * at.clamp(0.0, 1.0));
-                match &picture {
-                    Some(picture) => paint(window, picture, bounds, corners),
-                    None => {
+                between(page, card, at)
+            }
+        };
+        let layer = div().absolute().inset_0();
+        if !self.home
+            && let Some(picture) = picture
+        {
+            let opacity = if self.under_home {
+                (3.0 * shown).min(1.0)
+            } else {
+                1.0
+            };
+            return layer.opacity(opacity).child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| paint(window, &picture, place(), corners),
+                )
+                .size_full(),
+            );
+        }
+        let labels = (1.0 - 3.0 * shown).max(0.0);
+        let home = self.home.then(|| {
+            let place = place.clone();
+            home::small(look, sites, page.size, labels, move |_| place())
+        });
+        layer
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
                         let mut pane = pane;
-                        pane.a *= at.clamp(0.0, 1.0);
-                        window.paint_quad(fill(bounds, pane).corner_radii(corners));
-                    }
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
-        .into_any_element()
+                        pane.a *= shown;
+                        window.paint_quad(fill(place(), pane).corner_radii(corners));
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .children(home)
     }
 }
 
