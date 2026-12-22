@@ -2,6 +2,9 @@ mod browser;
 mod engine;
 mod instance;
 mod page;
+mod settings_view;
+mod tabs;
+mod tabs_view;
 mod words;
 
 use futures_lite::future;

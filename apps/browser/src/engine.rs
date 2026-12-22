@@ -8,17 +8,52 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use gpui::SharedString;
 use serde_json::{Value, json};
 
-/// What Firefox says of its page.
+use crate::tabs::data_directory;
+
+/// What Firefox says of its tabs.
 pub enum Event {
     Location {
+        tab: i64,
         url: String,
         back: bool,
     },
-    Loading(bool),
+    Title {
+        tab: i64,
+        title: String,
+    },
+    Loading {
+        tab: i64,
+        on: bool,
+    },
+    /// The selected tab can be seen.
+    Shown(i64),
+    /// A page opened a tab of its own.
+    Opened {
+        tab: i64,
+        from: Option<i64>,
+    },
+    /// A page closed its tab.
+    Closed(i64),
+    /// A tab's process died: its page has to load again.
+    Gone(i64),
+    Settings(Settings),
+    /// The browsing data is deleted.
+    Cleared,
     /// Firefox is gone.
-    Closed,
+    Stopped,
+}
+
+/// The settings, which Firefox keeps.
+pub struct Settings {
+    pub engines: Vec<SharedString>,
+    pub engine: SharedString,
+    /// Strict tracking protection.
+    pub strict: bool,
+    pub https_only: bool,
+    pub version: SharedString,
 }
 
 /// Closing it closes Firefox: it leaves when its socket does.
@@ -73,31 +108,51 @@ impl Engine {
                 if let Err(error) = talk(listener, wanted, &events, firefox) {
                     eprintln!("browser: Firefox: {error}");
                 }
-                let _ = events.send_blocking(Event::Closed);
+                let _ = events.send_blocking(Event::Stopped);
             })?;
         Ok(Self { requests })
     }
 
-    /// Opens an address, or looks the words up.
-    pub fn load(&self, text: &str) {
-        self.send(json!({ "cmd": "load", "text": text }));
+    /// Opens an address in a tab, or looks the words up. Makes the tab if it
+    /// is new.
+    pub fn load(&self, tab: i64, text: &str) {
+        self.send(json!({ "cmd": "load", "tab": tab, "text": text }));
     }
 
-    pub fn back(&self) {
-        self.send(json!({ "cmd": "back" }));
+    /// The tab on screen, or none; the others rest.
+    pub fn select(&self, tab: Option<i64>) {
+        self.send(json!({ "cmd": "select", "tab": tab }));
     }
 
-    pub fn reload(&self) {
-        self.send(json!({ "cmd": "reload" }));
+    pub fn close(&self, tab: i64) {
+        self.send(json!({ "cmd": "close", "tab": tab }));
     }
 
-    pub fn stop(&self) {
-        self.send(json!({ "cmd": "stop" }));
+    pub fn back(&self, tab: i64) {
+        self.send(json!({ "cmd": "back", "tab": tab }));
     }
 
-    /// Whether the page is on screen; one that is not rests.
-    pub fn active(&self, on: bool) {
-        self.send(json!({ "cmd": "active", "on": on }));
+    pub fn reload(&self, tab: i64) {
+        self.send(json!({ "cmd": "reload", "tab": tab }));
+    }
+
+    pub fn stop(&self, tab: i64) {
+        self.send(json!({ "cmd": "stop", "tab": tab }));
+    }
+
+    /// Asks for `Event::Settings`.
+    pub fn ask_settings(&self) {
+        self.send(json!({ "cmd": "settings" }));
+    }
+
+    /// Changes a setting; the settings come back as they are then.
+    pub fn set(&self, name: &str, value: impl Into<Value>) {
+        self.send(json!({ "cmd": "set", "name": name, "value": value.into() }));
+    }
+
+    /// Deletes cookies, site data, caches and history.
+    pub fn clear(&self) {
+        self.send(json!({ "cmd": "clear" }));
     }
 
     fn send(&self, request: Value) {
@@ -117,11 +172,7 @@ fn program() -> io::Result<PathBuf> {
 }
 
 fn launch(sockets: &Sockets, density: Option<f32>) -> io::Result<Child> {
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))
-        .ok_or_else(|| io::Error::other("HOME is not set"))?;
-    let profile = data.join("denial-browser/profile");
+    let profile = data_directory()?.join("profile");
     std::fs::create_dir_all(&profile)?;
     let program = program()?;
     let mut command = Command::new(&program);
@@ -202,14 +253,44 @@ fn talk(
 
 fn parse(line: &str) -> Option<Event> {
     let value: Value = serde_json::from_str(line).ok()?;
-    match value["event"].as_str()? {
-        "location" => Some(Event::Location {
-            url: value["url"].as_str()?.to_owned(),
-            back: value["back"].as_bool()?,
+    let tab = || value["tab"].as_i64();
+    let text = |name: &str| Some(value[name].as_str()?.to_owned());
+    let on = |name: &str| value[name].as_bool();
+    Some(match value["event"].as_str()? {
+        "location" => Event::Location {
+            tab: tab()?,
+            url: text("url")?,
+            back: on("back")?,
+        },
+        "title" => Event::Title {
+            tab: tab()?,
+            title: text("title")?,
+        },
+        "loading" => Event::Loading {
+            tab: tab()?,
+            on: on("on")?,
+        },
+        "shown" => Event::Shown(tab()?),
+        "opened" => Event::Opened {
+            tab: tab()?,
+            from: value["from"].as_i64(),
+        },
+        "closed" => Event::Closed(tab()?),
+        "gone" => Event::Gone(tab()?),
+        "settings" => Event::Settings(Settings {
+            engines: value["engines"]
+                .as_array()?
+                .iter()
+                .filter_map(|engine| Some(engine.as_str()?.to_owned().into()))
+                .collect(),
+            engine: text("engine")?.into(),
+            strict: on("strict")?,
+            https_only: on("httpsOnly")?,
+            version: text("version")?.into(),
         }),
-        "loading" => Some(Event::Loading(value["on"].as_bool()?)),
-        _ => None,
-    }
+        "cleared" => Event::Cleared,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -219,14 +300,25 @@ mod tests {
     #[test]
     fn reads_what_firefox_says() {
         assert!(matches!(
-            parse(r#"{"event":"location","url":"https://a.b/","back":true}"#),
-            Some(Event::Location { url, back: true }) if url == "https://a.b/"
+            parse(r#"{"event":"location","tab":1,"url":"https://a.b/","back":true}"#),
+            Some(Event::Location { tab: 1, url, back: true }) if url == "https://a.b/"
         ));
         assert!(matches!(
-            parse(r#"{"event":"loading","on":false}"#),
-            Some(Event::Loading(false))
+            parse(r#"{"event":"opened","tab":-1,"from":null}"#),
+            Some(Event::Opened {
+                tab: -1,
+                from: None
+            })
         ));
-        assert!(parse(r#"{"event":"title","title":"x"}"#).is_none());
+        assert!(matches!(
+            parse(
+                r#"{"event":"settings","engines":["A","B"],"engine":"B","strict":false,
+                "httpsOnly":true,"version":"1.0"}"#
+            ),
+            Some(Event::Settings(Settings { engines, engine, https_only: true, .. }))
+                if engines.len() == 2 && engine == "B"
+        ));
+        assert!(parse(r#"{"event":"loading","on":false}"#).is_none());
         assert!(parse("nonsense").is_none());
     }
 }

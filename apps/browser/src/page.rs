@@ -223,7 +223,7 @@ impl server::ObjectData<Display> for Role {
         message: ServerMessage,
     ) -> Option<Arc<dyn server::ObjectData<Display>>> {
         let role = match *self {
-            Role::Passed => display.pass_on(message),
+            Role::Passed => display.pass_on(handle, message),
             Role::WmBase => wm_base(message),
             Role::XdgSurface(ref surface) => display.xdg_surface(handle, surface, message),
             _ => None,
@@ -261,7 +261,11 @@ impl server::GlobalHandler<Display> for Global {
             .object_info(id.clone())
             .map_or(1, |info| info.version);
         let bound = display.bind(name, id.interface(), version);
+        let speaks = !id.interface().events.is_empty();
         display.pair(id, bound);
+        if speaks {
+            display.answered(handle);
+        }
         Arc::new(Role::Passed)
     }
 }
@@ -407,7 +411,7 @@ impl Display {
     }
 
     /// A request of Firefox's to Denial.
-    fn pass_on(&mut self, request: ServerMessage) -> Option<Role> {
+    fn pass_on(&mut self, handle: &Handle, request: ServerMessage) -> Option<Role> {
         let interface = request.sender_id.interface();
         let created = new_id(&request);
         if !self.shown && interface.name == "wl_surface" && request.opcode == 3 {
@@ -431,8 +435,26 @@ impl Display {
         }
         let made = self.request(&host, request.opcode, args);
         let created = created?;
+        let answered = matches!(
+            created.interface().name,
+            "zwp_linux_dmabuf_feedback_v1" | "zxdg_output_v1"
+        );
         self.pair(created, made);
+        if answered {
+            self.answered(handle);
+        }
         Some(Role::Passed)
+    }
+
+    /// Hands on Denial's answer to what was just asked, before the sync that
+    /// waits for it: that one is answered by our own end of the connection,
+    /// at once. Without this Mesa hears of no GPU and Firefox draws on the
+    /// CPU.
+    fn answered(&mut self, handle: &Handle) {
+        if let Err(error) = round_trip(&self.host) {
+            eprintln!("browser: waiting for Denial: {error}");
+        }
+        self.drain(handle);
     }
 
     fn xdg_surface(
@@ -780,8 +802,8 @@ fn leave(handle: &Handle, id: &server::ObjectId, serial: u32, surface: &server::
     };
 }
 
-/// Denial's globals, found before Firefox may ask for them.
-fn known_globals(host: &Host, inbox: &Inbox) -> io::Result<Vec<HostMessage>> {
+/// Waits until Denial has answered everything asked so far.
+fn round_trip(host: &Host) -> io::Result<()> {
     let done = Arc::new(Inbox::default());
     host.send_request(
         message(
@@ -793,7 +815,7 @@ fn known_globals(host: &Host, inbox: &Inbox) -> io::Result<Vec<HostMessage>> {
         Some((WlCallback::interface(), 1)),
     )
     .map_err(io::Error::other)?;
-    loop {
+    while done.next().is_none() {
         host.flush().map_err(io::Error::other)?;
         match host.prepare_read() {
             Some(guard) => {
@@ -805,10 +827,8 @@ fn known_globals(host: &Host, inbox: &Inbox) -> io::Result<Vec<HostMessage>> {
                 host.dispatch_inner_queue().map_err(io::Error::other)?;
             }
         }
-        if done.next().is_some() {
-            return Ok(std::iter::from_fn(|| inbox.next()).collect());
-        }
     }
+    Ok(())
 }
 
 fn read(guard: client::ReadEventsGuard) -> io::Result<()> {
@@ -896,7 +916,9 @@ fn run(
             Some((WlRegistry::interface(), 1)),
         )
         .map_err(io::Error::other)?;
-    let globals = known_globals(&host, &inbox)?;
+    // Denial's globals, found before Firefox may ask for them.
+    round_trip(&host)?;
+    let globals: Vec<_> = std::iter::from_fn(|| inbox.next()).collect();
     let names = globals
         .iter()
         .filter_map(|event| match &event.args[..] {

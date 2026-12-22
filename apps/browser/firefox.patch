@@ -68,21 +68,30 @@ index 0000000000..2632b8c900
 +]
 diff --git a/browser/denial/content/window.js b/browser/denial/content/window.js
 new file mode 100644
-index 0000000000..32bba2560d
+index 0000000000..f1b5c0003d
 --- /dev/null
 +++ b/browser/denial/content/window.js
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,375 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +/**
-+ * One web page, driven by Denial's browser over a Unix socket: one JSON
-+ * object per line each way.
++ * Web pages in tabs, one of them shown, driven by Denial's browser over a
++ * Unix socket: one JSON object per line each way. A tab is a number: Denial's
++ * browser gives those it opens positive ones, and those a page opens get
++ * negative ones here.
 + *
-+ * In:  {cmd: "load", text}, "back", "reload", "stop", {cmd: "active", on}
-+ * Out: {event: "ready"}, {event: "location", url, back}, {event: "title",
-+ *      title}, {event: "loading", on}
++ * In:  {cmd: "load", tab, text} (makes the tab if there is none),
++ *      {cmd: "select", tab} (null: none is on screen), {cmd: "close", tab},
++ *      {cmd: "back" | "reload" | "stop", tab},
++ *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"}
++ * Out: {event: "location", tab, url, back}, {event: "title", tab, title},
++ *      {event: "loading", tab, on}, {event: "shown", tab},
++ *      {event: "opened", tab, from}, {event: "closed", tab},
++ *      {event: "gone", tab} (its process died: its page has to load again),
++ *      {event: "settings", engines, engine, strict, httpsOnly, version},
++ *      {event: "cleared"}
 + */
 +
 +"use strict";
@@ -90,9 +99,17 @@ index 0000000000..32bba2560d
 +const { SearchService } = ChromeUtils.importESModule(
 +  "moz-src:///toolkit/components/search/SearchService.sys.mjs"
 +);
++const lazy = {};
++ChromeUtils.defineESModuleGetters(lazy, {
++  ContentBlockingPrefs:
++    "moz-src:///browser/components/protections/ContentBlockingPrefs.sys.mjs",
++});
 +const nav = Ci.nsIWebNavigation;
 +
-+let browser;
++/** Each tab's <browser>, by its number. */
++const tabs = new Map();
++let shown = null;
++let opened = 0;
 +let control;
 +
 +class Control {
@@ -153,70 +170,236 @@ index 0000000000..32bba2560d
 +  }
 +}
 +
-+async function command({ cmd, text, on }) {
++async function command({ cmd, tab, text, name, value }) {
++  const browser = tabs.get(tab);
 +  switch (cmd) {
 +    case "load":
 +      if (!URL.canParse(text)) {
 +        // Words are looked up with the default search engine.
 +        await SearchService.init();
 +      }
-+      browser.fixupAndLoadURIString(text, {
++      (tabs.get(tab) ?? addTab(tab)).fixupAndLoadURIString(text, {
 +        loadFlags:
 +          nav.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP |
 +          nav.LOAD_FLAGS_FIXUP_SCHEME_TYPOS,
 +        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
 +      });
++      if (tab === shown) {
++        show(tab);
++      }
++      break;
++    case "select":
++      show(tab);
++      break;
++    case "close":
++      removeTab(tab);
 +      break;
 +    case "back":
-+      browser.goBack();
++      browser?.goBack();
 +      break;
 +    case "reload":
-+      browser.reload();
++      browser?.reload();
 +      break;
 +    case "stop":
-+      browser.stop();
++      browser?.stop();
 +      break;
-+    case "active":
-+      browser.docShellIsActive = on;
++    case "settings":
++      await sendSettings();
++      break;
++    case "set":
++      await set(name, value);
++      await sendSettings();
++      break;
++    case "clear":
++      Services.clearData.deleteData(
++        Ci.nsIClearDataService.CLEAR_COOKIES_AND_SITE_DATA |
++          Ci.nsIClearDataService.CLEAR_ALL_CACHES |
++          Ci.nsIClearDataService.CLEAR_HISTORY,
++        () => control.send({ event: "cleared" })
++      );
 +      break;
 +  }
 +}
 +
-+const progress = {
-+  QueryInterface: ChromeUtils.generateQI([
-+    "nsIWebProgressListener",
-+    "nsISupportsWeakReference",
-+  ]),
-+
-+  onLocationChange(webProgress, request, location) {
-+    if (webProgress.isTopLevel && location.spec != "about:blank") {
-+      control.send({
-+        event: "location",
-+        url: location.spec,
-+        back: browser.canGoBack,
-+      });
++function addTab(tab, openWindowInfo = null) {
++  const browser = document.createXULElement("browser");
++  for (const [name, value] of Object.entries({
++    type: "content",
++    nodefaultsrc: "true",
++    maychangeremoteness: "true",
++    remote: "true",
++    remoteType: ChromeUtils.predictRemoteTypeForURI(null, { window }),
++  })) {
++    browser.setAttribute(name, value);
++  }
++  if (openWindowInfo) {
++    browser.openWindowInfo = openWindowInfo;
++  }
++  tabs.set(tab, browser);
++  document.getElementById("tabs").appendChild(browser);
++  // The browser holds it weakly.
++  browser.denialProgress = progress(tab, browser);
++  browser.addProgressListener(
++    browser.denialProgress,
++    Ci.nsIWebProgress.NOTIFY_ALL
++  );
++  browser.addEventListener("pagetitlechanged", () =>
++    control.send({ event: "title", tab, title: browser.contentTitle })
++  );
++  // Its page has closed itself.
++  browser.addEventListener("DOMWindowClose", event => {
++    event.preventDefault();
++    removeTab(tab);
++    control.send({ event: "closed", tab });
++  });
++  browser.addEventListener("oop-browser-crashed", event => {
++    if (event.isTopFrame) {
++      removeTab(tab);
++      control.send({ event: "gone", tab });
 +    }
-+  },
++  });
++  browser.docShellIsActive = false;
++  return browser;
++}
 +
-+  onStateChange(webProgress, request, flags) {
-+    const listener = Ci.nsIWebProgressListener;
-+    if (webProgress.isTopLevel && flags & listener.STATE_IS_NETWORK) {
-+      if (flags & listener.STATE_START) {
-+        control.send({ event: "loading", on: true });
-+      } else if (flags & listener.STATE_STOP) {
-+        control.send({ event: "loading", on: false });
-+      }
++function removeTab(tab) {
++  const browser = tabs.get(tab);
++  if (!browser) {
++    return;
++  }
++  tabs.delete(tab);
++  browser.removeProgressListener(browser.denialProgress);
++  browser.remove();
++}
++
++/** Shows a tab, and says so once there is something of it to see. */
++function show(tab) {
++  shown = tab;
++  for (const [other, browser] of tabs) {
++    const selected = other === tab;
++    browser.style.setProperty(
++      "-moz-subtree-hidden-only-visually",
++      selected ? "0" : "1"
++    );
++    browser.setAttribute("primary", selected);
++    browser.docShellIsActive = selected;
++  }
++  const browser = tabs.get(tab);
++  if (!browser) {
++    return;
++  }
++  const say = () => {
++    if (shown === tab) {
++      control.send({ event: "shown", tab });
 +    }
-+  },
++  };
++  if (browser.hasLayers) {
++    say();
++  } else {
++    browser.addEventListener("MozLayerTreeReady", say, { once: true });
++  }
++}
++
++const SETTINGS = {
++  strict: "browser.contentblocking.category",
++  httpsOnly: "dom.security.https_only_mode",
 +};
 +
-+/** There is one page: what would open in a new tab or window opens in it. */
++async function sendSettings() {
++  await SearchService.init();
++  const engines = await SearchService.getVisibleEngines();
++  control.send({
++    event: "settings",
++    engines: engines.map(engine => engine.name),
++    engine: SearchService.defaultEngine.name,
++    strict: Services.prefs.getStringPref(SETTINGS.strict, "") == "strict",
++    httpsOnly: Services.prefs.getBoolPref(SETTINGS.httpsOnly),
++    version: Services.appinfo.version,
++  });
++}
++
++async function set(name, value) {
++  switch (name) {
++    case "engine": {
++      const engines = await SearchService.getVisibleEngines();
++      const engine = engines.find(one => one.name == value);
++      if (engine) {
++        await SearchService.setDefault(
++          engine,
++          SearchService.CHANGE_REASON.USER
++        );
++      }
++      break;
++    }
++    case "strict": {
++      Services.prefs.setStringPref(
++        SETTINGS.strict,
++        value ? "strict" : "standard"
++      );
++      lazy.ContentBlockingPrefs.setPrefExpectationsAndUpdate();
++      break;
++    }
++    case "httpsOnly":
++      Services.prefs.setBoolPref(SETTINGS.httpsOnly, value);
++      break;
++  }
++}
++
++function progress(tab, browser) {
++  return {
++    QueryInterface: ChromeUtils.generateQI([
++      "nsIWebProgressListener",
++      "nsISupportsWeakReference",
++    ]),
++
++    onLocationChange(webProgress, request, location) {
++      if (webProgress.isTopLevel && location.spec != "about:blank") {
++        control.send({
++          event: "location",
++          tab,
++          url: location.spec,
++          back: browser.canGoBack,
++        });
++      }
++    },
++
++    onStateChange(webProgress, request, flags) {
++      const listener = Ci.nsIWebProgressListener;
++      if (webProgress.isTopLevel && flags & listener.STATE_IS_NETWORK) {
++        if (flags & listener.STATE_START) {
++          control.send({ event: "loading", tab, on: true });
++        } else if (flags & listener.STATE_STOP) {
++          control.send({ event: "loading", tab, on: false });
++        }
++      }
++    },
++  };
++}
++
++/** Where a page's new tabs and windows open: in a tab, which is shown. */
 +const pageOpener = {
 +  QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
 +
-+  tabCount: 1,
++  get tabCount() {
++    return tabs.size;
++  },
 +
-+  load(uri, principal, policyContainer, referrerInfo) {
++  open(where, openWindowInfo) {
++    const from = shown;
++    if (where == Ci.nsIBrowserDOMWindow.OPEN_CURRENTWINDOW && tabs.has(from)) {
++      return tabs.get(from);
++    }
++    if (where == Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER) {
++      // Without an error Firefox opens a window of its own.
++      throw Components.Exception("No printing", Cr.NS_ERROR_ABORT);
++    }
++    const tab = --opened;
++    const browser = addTab(tab, openWindowInfo);
++    control.send({ event: "opened", tab, from });
++    return browser;
++  },
++
++  load(browser, uri, principal, policyContainer, referrerInfo) {
 +    if (uri) {
 +      browser.loadURI(uri, {
 +        triggeringPrincipal: principal,
@@ -224,36 +407,31 @@ index 0000000000..32bba2560d
 +        referrerInfo,
 +      });
 +    }
++    return browser;
 +  },
 +
-+  /** No window for the caller: without this Firefox opens one of its own. */
-+  refuse() {
-+    throw Components.Exception("There is one page", Cr.NS_ERROR_ABORT);
++  // Firefox loads the page itself in what these two make.
++  createContentWindow(uri, info, where) {
++    return this.open(where, info).browsingContext;
 +  },
 +
-+  createContentWindow(uri, info, where, flags, principal, policyContainer) {
-+    this.load(uri, principal, policyContainer);
-+    this.refuse();
-+  },
-+
-+  createContentWindowInFrame(uri, params) {
-+    this.openURIInFrame(uri, params);
-+    this.refuse();
++  createContentWindowInFrame(uri, params, where) {
++    return this.open(where, params.openWindowInfo);
 +  },
 +
 +  openURI(uri, info, where, flags, principal, policyContainer) {
-+    this.load(uri, principal, policyContainer);
-+    return browser.browsingContext;
++    const browser = this.open(where, info);
++    return this.load(browser, uri, principal, policyContainer).browsingContext;
 +  },
 +
-+  openURIInFrame(uri, params) {
-+    this.load(
++  openURIInFrame(uri, params, where) {
++    return this.load(
++      this.open(where, params.openWindowInfo),
 +      uri,
 +      params.triggeringPrincipal,
 +      params.policyContainer,
 +      params.referrerInfo
 +    );
-+    return browser;
 +  },
 +
 +  canClose() {
@@ -264,35 +442,17 @@ index 0000000000..32bba2560d
 +window.addEventListener(
 +  "load",
 +  () => {
-+    browser = document.createXULElement("browser");
-+    for (const [name, value] of Object.entries({
-+      type: "content",
-+      primary: "true",
-+      flex: "1",
-+      nodefaultsrc: "true",
-+      maychangeremoteness: "true",
-+      remote: "true",
-+      remoteType: ChromeUtils.predictRemoteTypeForURI(null, { window }),
-+    })) {
-+      browser.setAttribute(name, value);
-+    }
-+    document.documentElement.appendChild(browser);
 +    window.browserDOMWindow = pageOpener;
-+    browser.addProgressListener(progress, Ci.nsIWebProgress.NOTIFY_ALL);
-+    browser.addEventListener("pagetitlechanged", () =>
-+      control.send({ event: "title", title: browser.contentTitle })
-+    );
 +    control = new Control(window.arguments[0]);
-+    control.send({ event: "ready" });
 +  },
 +  { once: true }
 +);
 diff --git a/browser/denial/content/window.xhtml b/browser/denial/content/window.xhtml
 new file mode 100644
-index 0000000000..459a046372
+index 0000000000..5d13e51cb0
 --- /dev/null
 +++ b/browser/denial/content/window.xhtml
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,14 @@
 +<?xml version="1.0"?>
 +<!-- This Source Code Form is subject to the terms of the Mozilla Public
 +   - License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -305,6 +465,7 @@ index 0000000000..459a046372
 +  xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
 +>
 +  <script src="chrome://denial/content/window.js" />
++  <stack id="tabs" flex="1" />
 +</window>
 diff --git a/browser/denial/denial.js b/browser/denial/denial.js
 new file mode 100644
