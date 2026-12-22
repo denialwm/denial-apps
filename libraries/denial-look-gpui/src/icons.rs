@@ -97,9 +97,12 @@ pub enum Icon {
     List,
     Private,
     Extension,
+    MoreVertical,
+    ChevronUp,
+    ChevronDown,
 }
 
-const ALL: [Icon; 90] = [
+const ALL: [Icon; 93] = [
     Icon::Accessibility,
     Icon::Airplane,
     Icon::Alert,
@@ -190,6 +193,9 @@ const ALL: [Icon; 90] = [
     Icon::List,
     Icon::Private,
     Icon::Extension,
+    Icon::MoreVertical,
+    Icon::ChevronUp,
+    Icon::ChevronDown,
 ];
 
 impl Icon {
@@ -285,6 +291,9 @@ impl Icon {
             Icon::List => "list",
             Icon::Private => "private",
             Icon::Extension => "extension",
+            Icon::MoreVertical => "more-vertical",
+            Icon::ChevronUp => "chevron-up",
+            Icon::ChevronDown => "chevron-down",
         }
     }
 
@@ -489,6 +498,11 @@ impl Icon {
                 r#"<rect x="8" y="3" width="8" height="4" rx="1"/><path d="M16 5h2a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h2"/>"#
             }
             Icon::List => r#"<path d="M8 6h12M8 12h12M8 18h12M4 6h.5M4 12h.5M4 18h.5"/>"#,
+            Icon::MoreVertical => {
+                r#"<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>"#
+            }
+            Icon::ChevronUp => r#"<path d="M5 15l7-7 7 7"/>"#,
+            Icon::ChevronDown => r#"<path d="M5 9l7 7 7-7"/>"#,
         }
     }
 
