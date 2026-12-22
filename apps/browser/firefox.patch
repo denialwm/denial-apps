@@ -3108,10 +3108,10 @@ index 0000000000..ae53da43e2
 +</window>
 diff --git a/browser/denial/denial.js b/browser/denial/denial.js
 new file mode 100644
-index 0000000000..665c9138b4
+index 0000000000..64538f0260
 --- /dev/null
 +++ b/browser/denial/denial.js
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,65 @@
 +#filter substitution
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -3171,6 +3171,12 @@ index 0000000000..665c9138b4
 +pref("signon.showAutoCompleteFooter", false);
 +pref("signon.showAutoCompleteImport", "");
 +pref("signon.firefoxRelay.feature", "disabled");
++
++#ifdef MOZ_ENABLE_V4L2
++// VP9 and AV1 on the phone's own decoder: the system's FFmpeg knows it, and
++// comes first only when Firefox's does nothing in hardware.
++pref("media.ffvpx-hw.enabled", false);
++#endif
 diff --git a/browser/denial/jar.mn b/browser/denial/jar.mn
 new file mode 100644
 index 0000000000..367680dd69
@@ -3201,10 +3207,10 @@ index 0000000000..367680dd69
 +    content/denial/window.js      (content/window.js)
 diff --git a/browser/denial/moz.build b/browser/denial/moz.build
 new file mode 100644
-index 0000000000..5d1d60a57d
+index 0000000000..c1a2a257d0
 --- /dev/null
 +++ b/browser/denial/moz.build
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,16 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -3216,6 +3222,9 @@ index 0000000000..5d1d60a57d
 +XPCOM_MANIFESTS += ["components.conf"]
 +
 +DEFINES["VERSION_MAJOR"] = CONFIG["MOZ_APP_VERSION"].split(".")[0]
++
++if CONFIG["MOZ_ENABLE_V4L2"]:
++    DEFINES["MOZ_ENABLE_V4L2"] = True
 +
 +JS_PREFERENCE_PP_FILES += ["denial.js"]
 diff --git a/browser/installer/package-manifest.in b/browser/installer/package-manifest.in
@@ -3242,3 +3251,26 @@ index ea741e3785..358feef597 100644
      "fonts",
      "locales",
      "modules",
+diff --git a/dom/media/platforms/PDMFactory.cpp b/dom/media/platforms/PDMFactory.cpp
+index 105d478007..d9fa220f01 100644
+--- a/dom/media/platforms/PDMFactory.cpp
++++ b/dom/media/platforms/PDMFactory.cpp
+@@ -679,14 +679,16 @@ void PDMFactory::CreateRddPDMs() {
+       StaticPrefs::media_rdd_ffmpeg_enabled()) {
+     // Prefer system FFmpeg first only when Vulkan is wanted and
+     // media.hardware-video-decoding-vulkan.prefer-system-ffmpeg is true;
+-    // otherwise leave ffvpx first.
++    // otherwise leave ffvpx first, unless its hardware decoding is off: then
++    // only the system FFmpeg can decode in hardware.
+     const bool preferSystemForVulkan =
+         gfx::gfxVars::CanUseVulkanHardwareVideoDecoding() &&
+         FFmpegRuntimeLinker::PreferSystemFFmpegForVulkan();
+     PDM_INIT_LOG("Insert system FFmpeg before ffvpx: {}",
+                  preferSystemForVulkan);
+     if (!StartupPDM(FFmpegRuntimeLinker::CreateDecoder(),
+-                    preferSystemForVulkan)) {
++                    preferSystemForVulkan ||
++                        !StaticPrefs::media_ffvpx_hw_enabled())) {
+       mFailureFlags += GetFailureFlagBasedOnFFmpegStatus(
+           FFmpegRuntimeLinker::LinkStatusCode());
+     }
