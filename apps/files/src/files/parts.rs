@@ -120,26 +120,13 @@ pub fn secondary(look: &Look) -> Hsla {
     solid(look.palette.secondary)
 }
 
-/// Section caption: uppercase accent caption in wide windows, or a chip on
-/// phones (`MOBILE_APP_MATERIALS.md`, Wide windows).
-pub fn section_heading(look: &Look, wide: bool, label: &'static str) -> Div {
-    let text = tr(label);
-    if wide {
-        div()
-            .px(px(ROW_PAD))
-            .pt(px(8.))
-            .pb(px(2.))
-            .text_size(px(12.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(solid(look.accent_text))
-            .child(text.to_uppercase())
-    } else {
-        div()
-            .pt(px(4.))
-            .pb(px(2.))
-            .flex()
-            .child(chip(look).child(text))
-    }
+/// Section chip on mobile Browse screens (`MOBILE_APP_MATERIALS.md`).
+pub fn section_heading(look: &Look, label: &'static str) -> Div {
+    div()
+        .pt(px(4.))
+        .pb(px(2.))
+        .flex()
+        .child(chip(look).child(tr(label)))
 }
 
 /// A blocking or empty state island with icon, title, message and optional action.
@@ -200,17 +187,23 @@ pub fn capacity_bar(look: &Look, ratio: f32) -> Div {
         )
 }
 
-/// File or folder icon badge (or thumbnail if decoded).
+/// File or folder icon badge (or tightly clipped thumbnail if decoded).
 impl Files {
     pub(super) fn entry_tile(&self, entry: &Entry, side: f32, icon_size: f32) -> Div {
         let look = &self.look;
-        let radius = px((side * 0.24).clamp(6.0, 14.0));
-        let frame = div().flex_none().size(px(side)).relative();
+        let radius = px((side * 0.22).clamp(6.0, 14.0));
+        let frame = div()
+            .flex_none()
+            .size(px(side))
+            .rounded(radius)
+            .overflow_hidden()
+            .relative();
         if entry.can_thumbnail() {
             if let Some(thumb) = self.thumbnails.get(&entry.path) {
                 return frame.child(
                     img(thumb.clone())
-                        .size_full()
+                        .absolute()
+                        .inset_0()
                         .rounded(radius)
                         .object_fit(ObjectFit::Cover),
                 );
@@ -246,7 +239,6 @@ impl Files {
                 ))
         });
         frame
-            .rounded(radius)
             .bg(bg)
             .flex()
             .items_center()
@@ -256,7 +248,8 @@ impl Files {
     }
 
     /// Wraps an entry element so right-click (desktop) or touch long-press
-    /// (mobile) opens its action sheet.
+    /// (mobile) opens its action sheet, and records its window-space bounds
+    /// for desktop marquee drag-selection.
     pub(super) fn holdable(
         &self,
         element: Stateful<Div>,
@@ -265,6 +258,8 @@ impl Files {
     ) -> Stateful<Div> {
         let view = cx.weak_entity();
         let right_entry = entry.clone();
+        let bounds_map = self.item_bounds.clone();
+        let bounds_path = entry.path.clone();
         element
             .relative()
             .on_mouse_down(
@@ -276,7 +271,10 @@ impl Files {
             )
             .child(
                 canvas(
-                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, window, _| {
+                        bounds_map.borrow_mut().insert(bounds_path.clone(), bounds);
+                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                    },
                     move |_, hitbox, window, _| {
                         window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
                             if phase.bubble()

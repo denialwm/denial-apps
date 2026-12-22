@@ -1,10 +1,10 @@
 //! Places, Bookmarks and Storage volumes: drawn as the left sidebar pane in
-//! wide desktop windows, and as the Browse tab on mobile phones. Both share
-//! the same data and bounded replaying scroll views.
+//! wide desktop windows (aligned flush with the file area without section
+//! titles), and as the Browse tab on mobile phones (with section chips).
 
 use std::path::PathBuf;
 
-use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
+use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP, TOUCH};
 use denial_look::words::tr;
 use denial_look::{HOVER_FILL, INSET, PRESSED_FILL};
 use denial_look_gpui::{Icon, color, control_fill, control_radius, icon, island, solid};
@@ -14,12 +14,13 @@ use super::Files;
 use super::parts::{capacity_bar, secondary, section_heading};
 use crate::model::Location;
 
-pub const SIDEBAR_WIDTH: f32 = 256.0;
+/// Width of the desktop sidebar including its left `CONTENT_EDGE` padding.
+pub const SIDEBAR_WIDTH: f32 = 252.0;
 
 impl Files {
-    /// Desktop left sidebar pane on the frosted window backing.
+    /// Desktop left sidebar pane aligned flush with the top bar's left edge
+    /// (`CONTENT_EDGE`) and top-aligned with the file list/grid island.
     pub(super) fn desktop_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let look = &self.look;
         let sections = self.navigation_sections(true, cx);
         div()
             .w(px(SIDEBAR_WIDTH))
@@ -30,23 +31,6 @@ impl Files {
             .overflow_hidden()
             .child(
                 div()
-                    .flex_none()
-                    .h(px(GROUP_HEIGHT + INSET))
-                    .px(px(CONTENT_EDGE + 4.))
-                    .pt(px(INSET))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(icon(Icon::Folder, px(22.), solid(look.accent_text)))
-                    .child(
-                        div()
-                            .text_size(px(19.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(tr("Files")),
-                    ),
-            )
-            .child(
-                div()
                     .cull_offscreen()
                     .replay_scroll(|_, _, _| false)
                     .id("desktop-sidebar-scroll")
@@ -55,9 +39,10 @@ impl Files {
                     .overflow_y_scroll()
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.sidebar_scroll)
-                    .px(px(INSET))
-                    .pt(px(INSET))
-                    .pb(px(18.))
+                    .pl(px(CONTENT_EDGE))
+                    .pr_0()
+                    .pt_0()
+                    .pb(px(12.))
                     .flex()
                     .flex_col()
                     .gap(px(ISLAND_GAP))
@@ -136,14 +121,19 @@ impl Files {
             |this, cx| this.open_from_sidebar(Location::Trash, cx),
         ));
 
-        sections.push(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(INSET))
-                .child(section_heading(look, wide, "Places"))
-                .child(build_nav_island(look, sep, places_rows)),
-        );
+        let places_card = build_nav_island(look, sep, places_rows);
+        if wide {
+            sections.push(places_card);
+        } else {
+            sections.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(INSET))
+                    .child(section_heading(look, "Places"))
+                    .child(places_card),
+            );
+        }
 
         // 2. Bookmarks island (if any).
         if !self.prefs.bookmarks.is_empty() {
@@ -189,14 +179,19 @@ impl Files {
                     );
                 rows.push(row);
             }
-            sections.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(INSET))
-                    .child(section_heading(look, wide, "Bookmarks"))
-                    .child(build_nav_island(look, sep, rows)),
-            );
+            let bm_card = build_nav_island(look, sep, rows);
+            if wide {
+                sections.push(bm_card);
+            } else {
+                sections.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(INSET))
+                        .child(section_heading(look, "Bookmarks"))
+                        .child(bm_card),
+                );
+            }
         }
 
         // 3. Storage / Mounted volumes island.
@@ -281,14 +276,18 @@ impl Files {
                     );
                 mount_island = mount_island.child(row);
             }
-            sections.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(INSET))
-                    .child(section_heading(look, wide, "Storage"))
-                    .child(mount_island),
-            );
+            if wide {
+                sections.push(mount_island);
+            } else {
+                sections.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(INSET))
+                        .child(section_heading(look, "Storage"))
+                        .child(mount_island),
+                );
+            }
         }
 
         sections

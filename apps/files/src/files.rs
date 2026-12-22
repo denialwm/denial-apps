@@ -10,7 +10,7 @@ mod preview;
 mod sheet;
 mod sidebar;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -18,15 +18,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use denial_look::mobile::{TAB_BAR, content_bottom};
+use denial_look::mobile::{ISLAND_GAP, TAB_BAR, content_bottom};
 use denial_look::words::{fill, tr};
 use denial_look::{Look, SettingsWatch, Tween, decelerate, ease_out_cubic, motion};
 use denial_look_gpui::input::{Submitted, TextInput};
-use denial_look_gpui::{backing, grid_rows, keep_count, list_state, solid};
+use denial_look_gpui::{backing, color, grid_rows, keep_count, list_state, solid};
 use gpui::{
-    AnyElement, AnyView, App, AsyncApp, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, Font, KeyboardInset, ListState, RenderImage, ScrollHandle, SharedString,
-    StyleRefinement, Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
+    AnyElement, AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Entity,
+    FocusHandle, Focusable, Font, KeyboardInset, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollHandle, SharedString,
+    StyleRefinement, Subscription, Task, WeakEntity, Window, actions, canvas, div, point,
+    prelude::*, px,
 };
 
 use crate::model::{
@@ -143,6 +145,32 @@ impl TabMove {
     }
 }
 
+/// Active desktop rubber-band drag selection.
+struct Marquee {
+    origin: Point<Pixels>,
+    current: Point<Pixels>,
+    active: bool,
+    base: HashSet<PathBuf>,
+    additive: bool,
+}
+
+impl Marquee {
+    fn rect(&self, clip: Bounds<Pixels>) -> Bounds<Pixels> {
+        let min_x = self.origin.x.min(self.current.x).max(clip.left());
+        let min_y = self.origin.y.min(self.current.y).max(clip.top());
+        let max_x = self.origin.x.max(self.current.x).min(clip.right());
+        let max_y = self.origin.y.max(self.current.y).min(clip.bottom());
+        Bounds::from_corners(
+            point(min_x, min_y),
+            point(max_x.max(min_x), max_y.max(min_y)),
+        )
+    }
+}
+
+fn bounds_intersect(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    a.left() < b.right() && a.right() > b.left() && a.top() < b.bottom() && a.bottom() > b.top()
+}
+
 pub struct Files {
     look: Rc<Look>,
     font: Font,
@@ -176,6 +204,10 @@ pub struct Files {
     focused_index: Option<usize>,
     selection_mode: bool,
     pending_select: Option<PathBuf>,
+    item_bounds: Rc<RefCell<HashMap<PathBuf, Bounds<Pixels>>>>,
+    viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
+    marquee: Option<Marquee>,
+    suppress_click: bool,
 
     searching: bool,
     search_input: Entity<TextInput>,
@@ -335,6 +367,10 @@ impl Files {
             focused_index: None,
             selection_mode: false,
             pending_select,
+            item_bounds: Rc::new(RefCell::new(HashMap::new())),
+            viewport_bounds: Rc::new(Cell::new(Bounds::default())),
+            marquee: None,
+            suppress_click: false,
 
             searching: false,
             search_input,
@@ -910,6 +946,16 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.marquee.as_ref().is_some_and(|m| m.active) {
+            self.marquee = None;
+            self.suppress_click = false;
+            cx.notify();
+            return;
+        }
+        if std::mem::take(&mut self.suppress_click) {
+            return;
+        }
+        self.marquee = None;
         window.focus(&self.focus_handle, cx);
         let touch = matches!(event, ClickEvent::Touch(_));
         if self.wide && !touch && !self.selection_mode {
@@ -1116,9 +1162,7 @@ impl Files {
     }
 
     pub(super) fn start_edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = self.location.folder() else {
-            return;
-        };
+        let folder = self.location.folder().unwrap_or(&self.home);
         if !self.wide {
             return self.open_go_to_path(window, cx);
         }
@@ -1676,11 +1720,121 @@ impl gpui::Render for Screens {
 }
 
 impl Files {
+    fn on_viewport_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.wide || self.sheet.is_some() || self.transfer.is_some() {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        self.suppress_click = false;
+        self.item_bounds.borrow_mut().clear();
+        self.screens.update(cx, |_, cx| cx.notify());
+        self.marquee = Some(Marquee {
+            origin: event.position,
+            current: event.position,
+            active: false,
+            base: self.selected.clone(),
+            additive: event.modifiers.control,
+        });
+    }
+
+    fn on_window_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            if let Some(marquee) = self.marquee.take()
+                && marquee.active
+            {
+                cx.notify();
+            }
+            return;
+        }
+        let Some(marquee) = self.marquee.as_mut() else {
+            return;
+        };
+        marquee.current = event.position;
+        if !marquee.active {
+            let dx = f32::from(event.position.x - marquee.origin.x);
+            let dy = f32::from(event.position.y - marquee.origin.y);
+            if dx * dx + dy * dy < 36.0 {
+                return;
+            }
+            marquee.active = true;
+        }
+        let rect = marquee.rect(self.viewport_bounds.get());
+        let additive = marquee.additive;
+        let base = marquee.base.clone();
+
+        let mut next = if additive { base } else { HashSet::new() };
+        for (path, bounds) in self.item_bounds.borrow().iter() {
+            if bounds_intersect(rect, *bounds) {
+                if additive {
+                    if !next.remove(path) {
+                        next.insert(path.clone());
+                    }
+                } else {
+                    next.insert(path.clone());
+                }
+            }
+        }
+        let changed = next != self.selected;
+        if changed {
+            self.selected = next;
+            self.restock_status();
+        }
+        cx.notify();
+    }
+
+    fn on_window_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(marquee) = self.marquee.take() else {
+            return;
+        };
+        if marquee.active {
+            self.suppress_click = true;
+            cx.notify();
+        }
+    }
+
+    fn marquee_overlay(&self) -> Option<gpui::Div> {
+        let marquee = self.marquee.as_ref().filter(|m| m.active)?;
+        let rect = marquee.rect(self.viewport_bounds.get());
+        if rect.size.width <= px(1.) && rect.size.height <= px(1.) {
+            return None;
+        }
+        let look = &self.look;
+        Some(
+            div()
+                .absolute()
+                .left(rect.left())
+                .top(rect.top())
+                .w(rect.size.width)
+                .h(rect.size.height)
+                .rounded(px(4.))
+                .bg(color(look.accent, 0.16))
+                .border_1()
+                .border_color(color(look.accent, 0.78)),
+        )
+    }
+
     fn render_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let width = f32::from(window.viewport_size().width);
         let now = Instant::now();
+        self.item_bounds.borrow_mut().clear();
 
         if self.wide {
+            let vp_bounds = self.viewport_bounds.clone();
             let content_pane = div()
                 .id("desktop-content")
                 .flex_1()
@@ -1688,27 +1842,50 @@ impl Files {
                 .h_full()
                 .flex()
                 .flex_col()
-                .on_click(cx.listener(|this, _, window, cx| {
-                    window.focus(&this.focus_handle, cx);
-                    if !this.selected.is_empty() {
-                        this.clear_selection(cx);
-                    }
-                }))
-                .child(self.desktop_top_bar(cx))
                 .child(
                     div()
+                        .id("file-viewport")
                         .flex_1()
                         .min_h_0()
                         .w_full()
                         .relative()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(Self::on_viewport_mouse_down),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.marquee.as_ref().is_some_and(|m| m.active) {
+                                this.marquee = None;
+                                this.suppress_click = false;
+                                cx.notify();
+                                return;
+                            }
+                            if std::mem::take(&mut this.suppress_click) {
+                                return;
+                            }
+                            this.marquee = None;
+                            window.focus(&this.focus_handle, cx);
+                            if !this.selected.is_empty() {
+                                this.clear_selection(cx);
+                            }
+                        }))
+                        .child(
+                            canvas(
+                                move |bounds, _, _| vp_bounds.set(bounds),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0()
+                            .size_full(),
+                        )
                         .child(self.file_view(
                             self.desktop_content_top(),
                             if self.clipboard.is_some()
                                 || (self.location == Location::Trash && !self.entries.is_empty())
                             {
-                                84.0
+                                80.0
                             } else {
-                                16.0
+                                12.0
                             },
                             cx,
                         )),
@@ -1718,9 +1895,19 @@ impl Files {
             return div()
                 .size_full()
                 .flex()
-                .child(self.desktop_sidebar(cx))
-                .child(content_pane)
-                .children(self.desktop_inspector(cx));
+                .flex_col()
+                .child(self.desktop_top_bar(cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .pt(px(ISLAND_GAP))
+                        .flex()
+                        .child(self.desktop_sidebar(cx))
+                        .child(content_pane)
+                        .children(self.desktop_inspector(cx)),
+                );
         }
 
         // Mobile single-pane layout with sliding tabs.
@@ -1869,9 +2056,13 @@ impl gpui::Render for Files {
             .bg(backing(&look))
             .font(self.font.clone())
             .text_color(solid(look.palette.foreground))
+            .on_mouse_move(cx.listener(Self::on_window_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_window_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_window_mouse_up))
             .child(
                 AnyView::from(self.screens.clone()).cached(StyleRefinement::default().size_full()),
             )
+            .children(self.marquee_overlay())
             .when(!self.wide, |root| root.child(self.mobile_top_group(cx)))
             .children(self.action_banner(cx))
             .children(self.mobile_tab_bar(width, now, cx))

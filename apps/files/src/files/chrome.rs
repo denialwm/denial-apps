@@ -1,7 +1,7 @@
-//! Floating glass chrome: the top toolbar on wide desktop and mobile narrow
-//! windows, clickable breadcrumbs, inline path and search fields, the mobile
-//! anchored bottom tab bar, the floating clipboard/selection action bar, and
-//! the desktop status strip.
+//! Floating glass chrome: the full-width top toolbar on wide desktop windows,
+//! clickable breadcrumbs (empty space switches to path editing), inline search,
+//! mobile top group and anchored bottom tab bar, floating clipboard/selection
+//! action bar, and the desktop status strip aligned to the content edges.
 
 use std::time::Instant;
 
@@ -29,9 +29,8 @@ const MOBILE_TABS: [(MobileTab, Icon, &str); 3] = [
 ];
 
 impl Files {
-    /// Wide desktop toolbar over the main content pane: history, up,
-    /// breadcrumbs (or inline path/search field), view mode, sort, new folder,
-    /// preview toggle, and more menu.
+    /// Full-width desktop glass toolbar spanning the whole window top, aligned
+    /// with the `CONTENT_EDGE` outer grid.
     pub(super) fn desktop_top_bar(&self, cx: &mut Context<Self>) -> Div {
         let look = self.look.clone();
         let can_back = !self.history_back.is_empty();
@@ -168,11 +167,13 @@ impl Files {
 
         div()
             .flex_none()
-            .px(px(INSET))
-            .pt(px(INSET))
+            .px(px(CONTENT_EDGE))
+            .pt(px(10.))
             .child(bar)
     }
 
+    /// Breadcrumb bar: clicking any segment navigates there; clicking any
+    /// empty space in the bar switches to direct path editing.
     fn desktop_breadcrumbs(&self, cx: &mut Context<Self>) -> Div {
         let look = &self.look;
         let foreground = look.palette.foreground;
@@ -180,43 +181,52 @@ impl Files {
         let pressed = color(foreground, PRESSED_FILL);
 
         if !matches!(self.location, Location::Folder(_)) {
-            return div()
-                .h(px(40.))
-                .px(px(12.))
-                .rounded(control_radius(look))
-                .bg(control_fill(look))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(icon(
-                    match self.location {
-                        Location::Recent => Icon::Recent,
-                        Location::Trash => Icon::Delete,
-                        Location::Folder(_) => Icon::Folder,
-                    },
-                    px(18.),
-                    solid(look.accent_text),
-                ))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(14.))
-                        .child(self.location.title(&self.home)),
-                );
+            return div().w_full().child(
+                div()
+                    .id("special-location-bar")
+                    .h(px(40.))
+                    .w_full()
+                    .px(px(12.))
+                    .rounded(control_radius(look))
+                    .bg(control_fill(look))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_text()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.start_edit_path(window, cx);
+                    }))
+                    .child(icon(
+                        match self.location {
+                            Location::Recent => Icon::Recent,
+                            Location::Trash => Icon::Delete,
+                            Location::Folder(_) => Icon::Folder,
+                        },
+                        px(18.),
+                        solid(look.accent_text),
+                    ))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(14.))
+                            .child(self.location.title(&self.home)),
+                    ),
+            );
         }
 
         let last = self.breadcrumbs.len().saturating_sub(1);
         let mut row = div()
             .id("desktop-crumbs")
-            .flex_1()
-            .min_w_0()
+            .flex_none()
+            .max_w_full()
             .h(px(40.))
             .flex()
             .items_center()
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.breadcrumb_scroll)
-            .px(px(6.))
+            .pl(px(6.))
             .gap(px(2.));
 
         for (ix, (label, path)) in self.breadcrumbs.iter().enumerate() {
@@ -256,6 +266,19 @@ impl Files {
             );
         }
 
+        // Clicking any empty space to the right of (or around) the breadcrumbs
+        // switches to editable path mode without needing an edit icon.
+        let empty_spacer = div()
+            .id("crumbs-empty-edit")
+            .flex_1()
+            .min_w(px(24.))
+            .h_full()
+            .cursor_text()
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.start_edit_path(window, cx);
+            }));
+
         div()
             .h(px(40.))
             .w_full()
@@ -263,26 +286,9 @@ impl Files {
             .bg(control_fill(look))
             .flex()
             .items_center()
+            .overflow_hidden()
             .child(row)
-            .child(
-                div()
-                    .id("edit-path-btn")
-                    .flex_none()
-                    .size(px(34.))
-                    .mr(px(3.))
-                    .rounded(control_radius(look))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .active(move |s| s.bg(pressed))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.start_edit_path(window, cx);
-                    }))
-                    .child(icon(Icon::New, px(15.), secondary(look))),
-            )
+            .child(empty_spacer)
     }
 
     fn path_box(&self, cx: &mut Context<Self>) -> Div {
@@ -469,7 +475,7 @@ impl Files {
     pub(super) fn action_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         let look = self.look.clone();
 
-        // 1. Mobile multi-select action bar (floats above tab bar / gesture zone).
+        // 1. Mobile multi-select action bar.
         if !self.wide && self.selection_mode {
             let has_sel = !self.selected.is_empty();
             let in_trash = self.location == Location::Trash;
@@ -611,10 +617,15 @@ impl Files {
             } else {
                 TAB_BAR + GESTURE_INSET + INSET
             };
+            let left = if self.wide {
+                super::SIDEBAR_WIDTH + CONTENT_EDGE
+            } else {
+                CONTENT_EDGE
+            };
             return Some(
                 div()
                     .absolute()
-                    .left(px(CONTENT_EDGE))
+                    .left(px(left))
                     .right(px(CONTENT_EDGE))
                     .bottom(px(bottom))
                     .child(bar),
@@ -659,10 +670,15 @@ impl Files {
             } else {
                 TAB_BAR + GESTURE_INSET + INSET
             };
+            let left = if self.wide {
+                super::SIDEBAR_WIDTH + CONTENT_EDGE
+            } else {
+                CONTENT_EDGE
+            };
             return Some(
                 div()
                     .absolute()
-                    .left(px(CONTENT_EDGE))
+                    .left(px(left))
                     .right(px(CONTENT_EDGE))
                     .bottom(px(bottom))
                     .child(bar),
@@ -672,7 +688,7 @@ impl Files {
         None
     }
 
-    /// Mobile anchored bottom tab bar with sliding accent pill (`Packages` style).
+    /// Mobile anchored bottom tab bar with sliding accent pill.
     pub(super) fn mobile_tab_bar(
         &self,
         width: f32,
@@ -761,8 +777,9 @@ impl Files {
         )
     }
 
-    /// Subtle desktop status footer showing item/selection counts, quick
-    /// selection actions, and free volume space.
+    /// Desktop footer aligned cleanly to the content island's exact left and
+    /// right edges (`CONTENT_EDGE`): item/selection pill on the left, free
+    /// space pill on the right.
     pub(super) fn desktop_status_bar(&self, cx: &mut Context<Self>) -> Div {
         let look = &self.look;
         let has_sel = !self.selected.is_empty();
@@ -772,30 +789,52 @@ impl Files {
         if has_sel {
             if in_trash {
                 actions = actions
-                    .child(self.status_action("st-restore", Icon::Retry, tr("Restore"), cx, |this, _, cx| {
-                        this.restore_selected(cx);
-                    }))
-                    .child(self.status_action("st-del", Icon::Delete, tr("Delete"), cx, |this, _, cx| {
-                        this.confirm_delete_selected(cx);
-                    }));
+                    .child(self.status_action(
+                        "st-restore",
+                        Icon::Retry,
+                        tr("Restore"),
+                        cx,
+                        |this, _, cx| this.restore_selected(cx),
+                    ))
+                    .child(self.status_action(
+                        "st-del",
+                        Icon::Delete,
+                        tr("Delete"),
+                        cx,
+                        |this, _, cx| this.confirm_delete_selected(cx),
+                    ));
             } else {
                 actions = actions
-                    .child(self.status_action("st-copy", Icon::Copy, tr("Copy"), cx, |this, _, cx| {
-                        this.copy_selected(cx);
-                    }))
-                    .child(self.status_action("st-cut", Icon::Cut, tr("Cut"), cx, |this, _, cx| {
-                        this.cut_selected(cx);
-                    }))
-                    .child(self.status_action("st-trash", Icon::Delete, tr("Trash"), cx, |this, _, cx| {
-                        this.trash_selected(cx);
-                    }));
+                    .child(self.status_action(
+                        "st-copy",
+                        Icon::Copy,
+                        tr("Copy"),
+                        cx,
+                        |this, _, cx| this.copy_selected(cx),
+                    ))
+                    .child(self.status_action(
+                        "st-cut",
+                        Icon::Cut,
+                        tr("Cut"),
+                        cx,
+                        |this, _, cx| this.cut_selected(cx),
+                    ))
+                    .child(self.status_action(
+                        "st-trash",
+                        Icon::Delete,
+                        tr("Trash"),
+                        cx,
+                        |this, _, cx| this.trash_selected(cx),
+                    ));
             }
         }
 
         div()
             .flex_none()
-            .h(px(34.))
+            .h(px(38.))
             .px(px(CONTENT_EDGE))
+            .pb(px(8.))
+            .pt(px(4.))
             .flex()
             .items_center()
             .justify_between()

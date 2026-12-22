@@ -1,24 +1,30 @@
-//! Virtual file views: List mode (`island_list`) and Grid mode (virtual rows
-//! of `grid_row` cards), plus empty, loading and unreadable notices. Every
-//! directory, search result, Recent list and Trash view goes through virtual
-//! GPUI lists so thousands of files scroll smoothly at 120 Hz.
+//! Virtual file views: List mode (`island_list`) and Grid mode (bare previews
+//! and centered filenames inside one unified virtual island, with no cards
+//! around individual files and no redundant Folder or size subtitles), plus
+//! empty, loading and unreadable notices.
 
 use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP, TOUCH};
 use denial_look::words::{fill, tr};
 use denial_look::{HOVER_FILL, INSET, PRESSED_FILL};
 use denial_look_gpui::{
-    Icon, Item, Segment, chip, color, control_fill, grid_row, icon, island_list, island_run, solid,
+    Icon, Item, Segment, chip, color, control_radius, grid_row, grid_rows, icon, island_list,
+    shadow, solid,
 };
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, FontWeight, ObjectFit, Stateful, Window, div, img,
+    prelude::*, px,
+};
 
 use super::Files;
-use super::parts::{Face, Fill, ROW_GAP, ROW_ICON, ROW_PAD, ROW_TEXT, button, notice_island, secondary};
-use crate::model::{Entry, Location, ViewMode};
+use super::parts::{
+    Face, Fill, ROW_GAP, ROW_ICON, ROW_PAD, ROW_TEXT, button, notice_island, secondary,
+};
+use crate::model::{Entry, FileKind, Location, ViewMode};
 
-/// Horizontal gap between grid tiles.
-const GRID_GAP: f32 = 10.0;
-/// Preferred minimum tile width in Grid view.
-pub const GRID_CELL_MIN: f32 = 136.0;
+/// Horizontal gap between bare grid items.
+const GRID_GAP: f32 = 8.0;
+/// Preferred minimum item width in Grid view.
+pub const GRID_CELL_MIN: f32 = 122.0;
 
 impl Files {
     /// Renders the active virtual file listing (List or Grid) for the current
@@ -185,7 +191,7 @@ impl Files {
 
     /// Mobile scrollable breadcrumb chip strip rendered as virtual item 0 so it
     /// scrolls smoothly with the list.
-    fn mobile_breadcrumbs_strip(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn mobile_breadcrumbs_strip(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let look = &self.look;
         let last = self.breadcrumbs.len().saturating_sub(1);
         let mut strip = div()
@@ -265,6 +271,8 @@ impl Files {
         if start >= shown.len() {
             return Item::None;
         }
+        let total_rows = grid_rows(shown.len(), cols);
+        let segment = Segment::at(row_ix, total_rows);
         let end = (start + cols).min(shown.len());
         let mut cells: Vec<AnyElement> = Vec::with_capacity(cols);
         for (shown_ix, &entry_ix) in shown.iter().enumerate().take(end).skip(start) {
@@ -272,7 +280,12 @@ impl Files {
                 cells.push(self.file_grid_tile(shown_ix, entry, cx).into_any_element());
             }
         }
-        Item::apart(grid_row(cols, GRID_GAP, cells))
+        let row = div()
+            .px(px(10.))
+            .pt(px(if segment.first { 12.0 } else { 4.0 }))
+            .pb(px(if segment.last { 12.0 } else { 4.0 }))
+            .child(grid_row(cols, GRID_GAP, cells));
+        Item::row(segment, None, row)
     }
 
     fn file_list_row(
@@ -281,7 +294,7 @@ impl Files {
         entry: Entry,
         segment: Segment,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> Stateful<Div> {
         let look = self.look.clone();
         let selected = self.selected.contains(&entry.path);
         let focused = self.focused_index == Some(shown_ix);
@@ -392,11 +405,7 @@ impl Files {
                         .truncate()
                         .text_size(px(12.5))
                         .text_color(secondary(&look))
-                        .child(if entry.is_dir {
-                            tr("Folder").into()
-                        } else {
-                            entry.size_text.clone()
-                        }),
+                        .child(entry.size_text.clone()),
                 )
                 .child(
                     div()
@@ -469,12 +478,14 @@ impl Files {
         self.holdable(row, hold_entry, cx)
     }
 
+    /// Bare grid item: aspect-fitted thumbnail or clean icon floating with no
+    /// card frame, and only the filename underneath.
     fn file_grid_tile(
         &self,
         shown_ix: usize,
         entry: Entry,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> Stateful<Div> {
         let look = self.look.clone();
         let selected = self.selected.contains(&entry.path);
         let is_cut = self.is_cut(&entry.path);
@@ -484,46 +495,59 @@ impl Files {
         let click_entry = entry.clone();
         let hold_entry = entry.clone();
 
-        let thumb_h = if self.wide { 104.0 } else { 112.0 };
-        let preview_box = div()
-            .w_full()
-            .h(px(thumb_h))
-            .rounded(px((look.group_radius() - 6.0).max(8.0)))
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(control_fill(&look))
-            .child(if entry.can_thumbnail() {
-                if let Some(thumb) = self.thumbnails.get(&entry.path) {
-                    gpui::img(thumb.clone())
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Cover)
-                        .into_any_element()
-                } else {
-                    if !self.thumb_failed.contains(&entry.path)
-                        && !self.thumb_pending.contains(&entry.path)
-                    {
-                        self.thumb_wanted.borrow_mut().push(entry.path.clone());
-                    }
-                    self.entry_tile(&entry, 52.0, 26.0).into_any_element()
-                }
-            } else {
-                self.entry_tile(&entry, 54.0, 28.0).into_any_element()
-            });
+        let max_w: f32 = if self.wide { 96.0 } else { 104.0 };
+        let max_h: f32 = if self.wide { 88.0 } else { 96.0 };
 
-        let tile = island_run(&look)
+        let visual: AnyElement = if entry.can_thumbnail() {
+            if let Some(thumb) = self.thumbnails.get(&entry.path) {
+                let raw = thumb.size(0);
+                let (rw, rh) = (raw.width.0.max(1) as f32, raw.height.0.max(1) as f32);
+                let scale = (max_w / rw).min(max_h / rh);
+                let fit_w = (rw * scale).round().clamp(24.0, max_w);
+                let fit_h = (rh * scale).round().clamp(24.0, max_h);
+                div()
+                    .w(px(fit_w))
+                    .h(px(fit_h))
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .shadow(shadow(&look))
+                    .relative()
+                    .child(
+                        img(thumb.clone())
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(8.))
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .into_any_element()
+            } else {
+                if !self.thumb_failed.contains(&entry.path)
+                    && !self.thumb_pending.contains(&entry.path)
+                {
+                    self.thumb_wanted.borrow_mut().push(entry.path.clone());
+                }
+                self.bare_grid_icon(&entry).into_any_element()
+            }
+        } else {
+            self.bare_grid_icon(&entry).into_any_element()
+        };
+
+        let tile = div()
             .id(("file-tile", shown_ix))
-            .p(px(8.))
+            .w_full()
+            .px(px(6.))
+            .py(px(10.))
+            .rounded(control_radius(&look))
             .flex()
             .flex_col()
+            .items_center()
             .gap(px(8.))
             .cursor_pointer()
             .when(is_cut, |t| t.opacity(0.5))
             .when(selected, |t| {
                 t.bg(color(look.accent, 0.22))
-                    .border(px(1.5))
-                    .border_color(solid(look.accent))
+                    .border(px(1.))
+                    .border_color(color(look.accent, 0.7))
             })
             .when(self.wide && !selected, |t| t.hover(move |s| s.bg(hover)))
             .active(move |s| s.bg(pressed))
@@ -531,58 +555,87 @@ impl Files {
                 cx.stop_propagation();
                 this.click_entry(shown_ix, click_entry.clone(), event, window, cx);
             }))
-            .child(preview_box)
             .child(
                 div()
-                    .px(px(4.))
+                    .w_full()
+                    .h(px(max_h))
                     .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis_middle()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(solid(if selected {
-                                look.accent_text
-                            } else {
-                                look.palette.foreground
-                            }))
-                            .child(entry.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(11.5))
-                            .text_color(secondary(&look))
-                            .child(if entry.is_dir {
-                                tr("Folder").into()
-                            } else if !entry.size_text.is_empty() {
-                                entry.size_text.clone()
-                            } else {
-                                entry.date_text.clone()
-                            }),
-                    ),
+                    .items_center()
+                    .justify_center()
+                    .child(visual),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_middle()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(solid(if selected {
+                        look.accent_text
+                    } else {
+                        look.palette.foreground
+                    }))
+                    .child(entry.name.clone()),
             );
 
         self.holdable(tile, hold_entry, cx)
     }
 
+    fn bare_grid_icon(&self, entry: &Entry) -> Div {
+        let look = &self.look;
+        let tint = match entry.kind {
+            FileKind::Folder => solid(look.accent_text),
+            FileKind::BrokenLink => solid(look.palette.error),
+            other => match other.tint() {
+                Some(rgb) => solid(rgb),
+                None => secondary(look),
+            },
+        };
+        let symlink_dot = entry.is_symlink.then(|| {
+            div()
+                .absolute()
+                .right(px(0.))
+                .bottom(px(0.))
+                .size(px(16.))
+                .rounded_full()
+                .bg(solid(look.palette.raised))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(
+                    Icon::ExternalLink,
+                    px(10.),
+                    solid(look.palette.foreground),
+                ))
+        });
+        div()
+            .relative()
+            .size(px(58.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(entry.kind.icon(), px(50.), tint))
+            .children(symlink_dot)
+    }
+
     pub(super) fn grid_columns_for(content_width: f32) -> usize {
-        let usable = (content_width - 2.0 * CONTENT_EDGE).max(200.0);
+        let usable = (content_width - 2.0 * CONTENT_EDGE - 20.0).max(200.0);
         ((usable + GRID_GAP) / (GRID_CELL_MIN + GRID_GAP))
             .floor()
-            .clamp(2.0, 8.0) as usize
+            .clamp(2.0, 9.0) as usize
     }
 
     pub(super) fn mobile_screen_top(&self) -> f32 {
         self.status_top + INSET + denial_look::mobile::content_top()
     }
 
+    /// Top padding inside the desktop virtual list: zero so the file list/grid
+    /// aligns pixel-for-pixel with the left sidebar below the full-width bar.
     pub(super) fn desktop_content_top(&self) -> f32 {
-        ISLAND_GAP
+        0.0
     }
 
     pub(super) fn mobile_list_bottom(&self) -> f32 {

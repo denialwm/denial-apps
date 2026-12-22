@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use denial_look::mobile::{GESTURE_INSET, ISLAND_GAP};
 use denial_look::words::{fill, tr};
-use denial_look::{INSET, motion};
+use denial_look::motion;
 use denial_look_gpui::{
     Icon, control_fill, control_radius, icon, island, modal_layer, modal_sheet, solid,
 };
@@ -83,9 +83,9 @@ impl Files {
                 .w(px(INSPECTOR_WIDTH))
                 .flex_none()
                 .h_full()
-                .pr(px(INSET))
-                .pt(px(INSET))
-                .pb(px(34.))
+                .pr(px(denial_look::mobile::CONTENT_EDGE))
+                .pt_0()
+                .pb(px(38.))
                 .child(
                     island(&look)
                         .size_full()
@@ -223,13 +223,12 @@ impl Files {
                         .h(px(if compact { 188.0 } else { 240.0 }))
                         .rounded(control_radius(&look))
                         .overflow_hidden()
+                        .relative()
                         .bg(control_fill(&look))
-                        .flex()
-                        .items_center()
-                        .justify_center()
                         .child(
                             img(image.clone())
-                                .size_full()
+                                .absolute()
+                                .inset_0()
                                 .object_fit(ObjectFit::Contain),
                         ),
                 )
