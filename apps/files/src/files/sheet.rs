@@ -16,14 +16,27 @@ use denial_look_gpui::{
     Icon, color, control_fill, control_radius, icon, modal_island, modal_layer, modal_sheet, solid,
 };
 use gpui::{
-    ClipboardItem, Context, Div, EventEmitter, FontWeight, SharedString, Stateful, Task, Window,
-    div, prelude::*, px, relative,
+    AnyElement, ClipboardItem, Context, Div, EventEmitter, FontWeight, MouseButton, Pixels, Point,
+    SharedString, Stateful, Task, Window, div, prelude::*, px, relative,
 };
 
-use super::Files;
 use super::parts::{Face, Fill, ICON, button, secondary};
+use super::{FileClipboard, Files};
 use crate::model::{Entry, Location, SortField, ViewMode, format_size};
 use crate::ops::{TransferKind, TransferOutcome, TransferProgress};
+
+/// Cursor-anchored desktop right-click menu.
+#[derive(Clone)]
+pub struct ContextMenu {
+    pub position: Point<Pixels>,
+    pub target: ContextTarget,
+}
+
+#[derive(Clone)]
+pub enum ContextTarget {
+    Item(Box<Entry>),
+    EmptySpace,
+}
 
 /// Every sheet or dialog Files can open over its screens.
 #[derive(Clone)]
@@ -52,6 +65,522 @@ impl Sheet {
 }
 
 impl Files {
+    /// Cursor-anchored desktop right-click context menu: tailored differently
+    /// for files, folders, multi-selections, Trash items, and empty space.
+    pub(super) fn context_menu_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let menu = self.context_menu.as_ref()?.clone();
+        let look = self.look.clone();
+        let sep = color(look.palette.separator, look.palette.separator_alpha);
+        let divider = || {
+            div()
+                .my(px(4.))
+                .mx(px(8.))
+                .h(px(1.))
+                .bg(sep)
+                .into_any_element()
+        };
+
+        let mut items: Vec<AnyElement> = Vec::new();
+        let mut row_count = 0usize;
+
+        match &menu.target {
+            ContextTarget::Item(entry) => {
+                let entry = entry.as_ref();
+                let in_trash = self.location == Location::Trash;
+                let multi = self.selected.len() > 1 && self.selected.contains(&entry.path);
+                let targets: Vec<PathBuf> = if multi {
+                    self.selected_paths()
+                } else {
+                    vec![entry.path.clone()]
+                };
+
+                if multi {
+                    items.push(
+                        div()
+                            .px(px(12.))
+                            .py(px(6.))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(secondary(&look))
+                            .child(fill(
+                                "{count} items selected",
+                                &[("count", &targets.len().to_string())],
+                            ))
+                            .into_any_element(),
+                    );
+                    row_count += 1;
+                }
+
+                if in_trash {
+                    let restore_targets = targets.clone();
+                    items.push(
+                        self.ctx_row("ctx-restore", Icon::Retry, tr("Restore"), false, cx, move |this, _, cx| {
+                            this.close_context_menu(cx);
+                            this.start_transfer(TransferKind::Restore, restore_targets.clone(), None, cx);
+                        })
+                        .into_any_element(),
+                    );
+                    row_count += 1;
+                    if !multi {
+                        let info_entry = entry.clone();
+                        items.push(
+                            self.ctx_row("ctx-props", Icon::Info, tr("Properties"), false, cx, move |this, _, cx| {
+                                this.close_context_menu(cx);
+                                this.inspect_entry(info_entry.clone(), cx);
+                            })
+                            .into_any_element(),
+                        );
+                        row_count += 1;
+                    }
+                    items.push(divider());
+                    let del_targets = targets;
+                    items.push(
+                        self.ctx_row(
+                            "ctx-del-perm",
+                            Icon::Delete,
+                            tr("Delete permanently"),
+                            true,
+                            cx,
+                            move |this, _, cx| {
+                                this.close_context_menu(cx);
+                                this.open_sheet(Sheet::ConfirmDelete(del_targets.clone()), cx);
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    row_count += 1;
+                } else {
+                    if !multi {
+                        let open_entry = entry.clone();
+                        items.push(
+                            self.ctx_row(
+                                "ctx-open",
+                                if entry.is_dir {
+                                    Icon::Folder
+                                } else {
+                                    Icon::ExternalLink
+                                },
+                                tr("Open"),
+                                false,
+                                cx,
+                                move |this, _, cx| {
+                                    this.close_context_menu(cx);
+                                    this.open_entry(open_entry.clone(), cx);
+                                },
+                            )
+                            .into_any_element(),
+                        );
+                        row_count += 1;
+
+                        let info_entry = entry.clone();
+                        items.push(
+                            self.ctx_row(
+                                "ctx-preview",
+                                Icon::Info,
+                                if entry.is_dir {
+                                    tr("Properties")
+                                } else {
+                                    tr("Preview")
+                                },
+                                false,
+                                cx,
+                                move |this, _, cx| {
+                                    this.close_context_menu(cx);
+                                    this.inspect_entry(info_entry.clone(), cx);
+                                },
+                            )
+                            .into_any_element(),
+                        );
+                        row_count += 1;
+                        items.push(divider());
+                    }
+
+                    let copy_targets = targets.clone();
+                    items.push(
+                        self.ctx_row("ctx-copy", Icon::Copy, tr("Copy"), false, cx, move |this, _, cx| {
+                            this.close_context_menu(cx);
+                            this.set_clipboard(FileClipboard::Copy(copy_targets.clone()), cx);
+                        })
+                        .into_any_element(),
+                    );
+                    let cut_targets = targets.clone();
+                    items.push(
+                        self.ctx_row("ctx-cut", Icon::Cut, tr("Cut"), false, cx, move |this, _, cx| {
+                            this.close_context_menu(cx);
+                            this.set_clipboard(FileClipboard::Cut(cut_targets.clone()), cx);
+                        })
+                        .into_any_element(),
+                    );
+                    row_count += 2;
+
+                    if !multi {
+                        let rename_entry = entry.clone();
+                        items.push(
+                            self.ctx_row("ctx-rename", Icon::New, tr("Rename"), false, cx, move |this, window, cx| {
+                                this.close_context_menu(cx);
+                                this.open_rename(rename_entry.clone(), window, cx);
+                            })
+                            .into_any_element(),
+                        );
+                        row_count += 1;
+
+                        if entry.is_dir {
+                            let bookmarked = self.prefs.bookmarks.contains(&entry.path);
+                            let bm_path = entry.path.clone();
+                            items.push(
+                                self.ctx_row(
+                                    "ctx-bm",
+                                    if bookmarked { Icon::Starred } else { Icon::Star },
+                                    if bookmarked {
+                                        tr("Remove bookmark")
+                                    } else {
+                                        tr("Add to bookmarks")
+                                    },
+                                    false,
+                                    cx,
+                                    move |this, _, cx| {
+                                        this.close_context_menu(cx);
+                                        if bookmarked {
+                                            this.remove_bookmark(&bm_path, cx);
+                                        } else {
+                                            this.add_bookmark(bm_path.clone(), cx);
+                                        }
+                                    },
+                                )
+                                .into_any_element(),
+                            );
+                            let term_dir = entry.path.clone();
+                            items.push(
+                                self.ctx_row(
+                                    "ctx-dir-term",
+                                    Icon::Code,
+                                    tr("Open in terminal"),
+                                    false,
+                                    cx,
+                                    move |this, _, cx| {
+                                        this.close_context_menu(cx);
+                                        this.open_in_terminal(term_dir.clone(), cx);
+                                    },
+                                )
+                                .into_any_element(),
+                            );
+                            row_count += 2;
+                        }
+
+                        let path_str = entry.path.display().to_string();
+                        items.push(
+                            self.ctx_row("ctx-copy-path", Icon::File, tr("Copy path"), false, cx, move |this, _, cx| {
+                                this.close_context_menu(cx);
+                                cx.write_to_clipboard(ClipboardItem::new_string(path_str.clone()));
+                                this.show_notice(tr("Path copied"), false, cx);
+                            })
+                            .into_any_element(),
+                        );
+                        row_count += 1;
+                    }
+
+                    items.push(divider());
+                    let trash_targets = targets.clone();
+                    items.push(
+                        self.ctx_row(
+                            "ctx-trash",
+                            Icon::Delete,
+                            tr("Move to Trash"),
+                            false,
+                            cx,
+                            move |this, _, cx| {
+                                this.close_context_menu(cx);
+                                this.start_transfer(TransferKind::Trash, trash_targets.clone(), None, cx);
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    let del_targets = targets;
+                    items.push(
+                        self.ctx_row(
+                            "ctx-del-perm",
+                            Icon::Delete,
+                            tr("Delete permanently"),
+                            true,
+                            cx,
+                            move |this, _, cx| {
+                                this.close_context_menu(cx);
+                                this.open_sheet(Sheet::ConfirmDelete(del_targets.clone()), cx);
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    row_count += 2;
+                }
+            }
+            ContextTarget::EmptySpace => match &self.location {
+                Location::Folder(folder) => {
+                    let term_folder = folder.clone();
+                    items.push(
+                        self.ctx_row("ctx-new-folder", Icon::FolderPlus, tr("New folder"), false, cx, |this, window, cx| {
+                            this.close_context_menu(cx);
+                            this.open_new_folder(window, cx);
+                        })
+                        .into_any_element(),
+                    );
+                    items.push(
+                        self.ctx_row("ctx-new-file", Icon::File, tr("New file"), false, cx, |this, window, cx| {
+                            this.close_context_menu(cx);
+                            this.open_new_file(window, cx);
+                        })
+                        .into_any_element(),
+                    );
+                    row_count += 2;
+
+                    if let Some(clip) = &self.clipboard {
+                        let paste_label = match clip {
+                            FileClipboard::Copy(_) => tr("Paste"),
+                            FileClipboard::Cut(_) => tr("Move here"),
+                        };
+                        items.push(
+                            self.ctx_row("ctx-paste", Icon::Paste, paste_label, false, cx, |this, _, cx| {
+                                this.close_context_menu(cx);
+                                this.paste_clipboard(cx);
+                            })
+                            .into_any_element(),
+                        );
+                        row_count += 1;
+                    }
+
+                    items.push(divider());
+                    if !self.active_shown().is_empty() {
+                        items.push(
+                            self.ctx_row("ctx-sel-all", Icon::Delivered, tr("Select all"), false, cx, |this, _, cx| {
+                                this.close_context_menu(cx);
+                                this.select_all(cx);
+                            })
+                            .into_any_element(),
+                        );
+                        row_count += 1;
+                    }
+                    items.push(
+                        self.ctx_row("ctx-sort", Icon::Sort, tr("Sort by"), false, cx, |this, _, cx| {
+                            this.close_context_menu(cx);
+                            this.open_sheet(Sheet::SortMenu, cx);
+                        })
+                        .into_any_element(),
+                    );
+                    items.push(
+                        self.ctx_row(
+                            "ctx-view",
+                            match self.prefs.view_mode {
+                                ViewMode::List => Icon::Photos,
+                                ViewMode::Grid => Icon::List,
+                            },
+                            match self.prefs.view_mode {
+                                ViewMode::List => tr("Grid view"),
+                                ViewMode::Grid => tr("List view"),
+                            },
+                            false,
+                            cx,
+                            |this, _, cx| {
+                                this.close_context_menu(cx);
+                                this.toggle_view_mode(cx);
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items.push(
+                        self.ctx_row(
+                            "ctx-hidden",
+                            if self.prefs.show_hidden {
+                                Icon::EyeOff
+                            } else {
+                                Icon::Eye
+                            },
+                            if self.prefs.show_hidden {
+                                tr("Hide hidden files")
+                            } else {
+                                tr("Show hidden files")
+                            },
+                            false,
+                            cx,
+                            |this, _, cx| {
+                                this.close_context_menu(cx);
+                                this.toggle_hidden(cx);
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    row_count += 3;
+
+                    items.push(divider());
+                    items.push(
+                        self.ctx_row("ctx-term", Icon::Code, tr("Open in terminal"), false, cx, move |this, _, cx| {
+                            this.close_context_menu(cx);
+                            this.open_in_terminal(term_folder.clone(), cx);
+                        })
+                        .into_any_element(),
+                    );
+                    items.push(
+                        self.ctx_row("ctx-refresh", Icon::Retry, tr("Refresh"), false, cx, |this, _, cx| {
+                            this.close_context_menu(cx);
+                            this.reload(cx);
+                        })
+                        .into_any_element(),
+                    );
+                    row_count += 2;
+                }
+                Location::Trash => {
+                    if !self.entries.is_empty() {
+                        items.push(
+                            self.ctx_row("ctx-empty-trash", Icon::Delete, tr("Empty Trash"), true, cx, |this, _, cx| {
+                                this.close_context_menu(cx);
+                                this.open_sheet(Sheet::ConfirmEmptyTrash, cx);
+                            })
+                            .into_any_element(),
+                        );
+                        items.push(
+                            self.ctx_row("ctx-sel-all", Icon::Delivered, tr("Select all"), false, cx, |this, _, cx| {
+                                this.close_context_menu(cx);
+                                this.select_all(cx);
+                            })
+                            .into_any_element(),
+                        );
+                        row_count += 2;
+                    }
+                    items.push(
+                        self.ctx_row("ctx-refresh", Icon::Retry, tr("Refresh"), false, cx, |this, _, cx| {
+                            this.close_context_menu(cx);
+                            this.reload(cx);
+                        })
+                        .into_any_element(),
+                    );
+                    row_count += 1;
+                }
+                Location::Recent => {
+                    items.push(
+                        self.ctx_row(
+                            "ctx-view",
+                            match self.prefs.view_mode {
+                                ViewMode::List => Icon::Photos,
+                                ViewMode::Grid => Icon::List,
+                            },
+                            match self.prefs.view_mode {
+                                ViewMode::List => tr("Grid view"),
+                                ViewMode::Grid => tr("List view"),
+                            },
+                            false,
+                            cx,
+                            |this, _, cx| {
+                                this.close_context_menu(cx);
+                                this.toggle_view_mode(cx);
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items.push(
+                        self.ctx_row("ctx-refresh", Icon::Retry, tr("Refresh"), false, cx, |this, _, cx| {
+                            this.close_context_menu(cx);
+                            this.reload(cx);
+                        })
+                        .into_any_element(),
+                    );
+                    row_count += 2;
+                }
+            },
+        }
+
+        const MENU_W: f32 = 224.0;
+        let est_h = (row_count as f32 * 34.0 + 36.0).min(self.viewport_height - 16.0);
+        let x = f32::from(menu.position.x)
+            .min((self.viewport_width - MENU_W - 8.0).max(8.0))
+            .max(8.0);
+        let y = f32::from(menu.position.y)
+            .min((self.viewport_height - est_h - 8.0).max(8.0))
+            .max(8.0);
+
+        let card = modal_island(&look)
+            .id("context-menu-card")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(MENU_W))
+            .p(px(5.))
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .children(items);
+
+        Some(
+            modal_layer(0.0)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.close_context_menu(cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| this.close_context_menu(cx)),
+                )
+                .child(card),
+        )
+    }
+
+    fn ctx_row(
+        &self,
+        id: &'static str,
+        glyph: Icon,
+        label: &'static str,
+        danger: bool,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let look = &self.look;
+        let ink = if danger {
+            look.palette.error
+        } else {
+            look.palette.foreground
+        };
+        let hover = color(
+            if danger {
+                look.palette.error
+            } else {
+                look.palette.foreground
+            },
+            if danger { 0.12 } else { HOVER_FILL },
+        );
+        let pressed = color(
+            if danger {
+                look.palette.error
+            } else {
+                look.palette.foreground
+            },
+            PRESSED_FILL,
+        );
+        div()
+            .id(id)
+            .h(px(34.))
+            .px(px(10.))
+            .rounded(px((look.group_radius() - 6.0).max(6.0)))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(pressed))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                action(this, window, cx);
+            }))
+            .child(icon(glyph, px(16.), solid(ink)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(solid(ink))
+                    .child(label),
+            )
+    }
+
     /// Renders the active modal sheet (if any) on `modal_layer`, positioned as
     /// a bottom sheet on phones (riding on the keyboard when typing) and as a
     /// centered `modal_island` (or bottom confirmation sheet) on wide desktop.

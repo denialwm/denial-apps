@@ -248,8 +248,9 @@ impl Files {
     }
 
     /// Wraps an entry element so right-click (desktop) or touch long-press
-    /// (mobile) opens its action sheet, and records its window-space bounds
-    /// for desktop marquee drag-selection.
+    /// (mobile) opens its menu, left mouse down starts a drag-to-move on
+    /// desktop, and prepaint records window-space bounds for marquee selection
+    /// and folder drop targeting.
     pub(super) fn holdable(
         &self,
         element: Stateful<Div>,
@@ -258,21 +259,38 @@ impl Files {
     ) -> Stateful<Div> {
         let view = cx.weak_entity();
         let right_entry = entry.clone();
+        let drag_entry = entry.clone();
         let bounds_map = self.item_bounds.clone();
+        let drop_targets = self.drop_targets.clone();
         let bounds_path = entry.path.clone();
+        let is_folder_drop = entry.is_dir && self.location != crate::model::Location::Trash;
         element
             .relative()
             .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    if this.wide {
+                        cx.stop_propagation();
+                        this.on_item_mouse_down(drag_entry.clone(), event, window, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, window, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_item_menu(right_entry.clone(), window, cx);
+                    this.open_item_menu(right_entry.clone(), Some(event.position), window, cx);
                 }),
             )
             .child(
                 canvas(
                     move |bounds, window, _| {
                         bounds_map.borrow_mut().insert(bounds_path.clone(), bounds);
+                        if is_folder_drop {
+                            drop_targets
+                                .borrow_mut()
+                                .push((super::DropTarget::Folder(bounds_path.clone()), bounds));
+                        }
                         window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     },
                     move |_, hitbox, window, _| {
@@ -285,7 +303,7 @@ impl Files {
                                 cx.stop_propagation();
                                 let entry = entry.clone();
                                 let _ = view.update(cx, |this, cx| {
-                                    this.open_item_menu(entry, window, cx);
+                                    this.open_item_menu(entry, None, window, cx);
                                 });
                             }
                         });

@@ -15,7 +15,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::Files;
+use super::{DropTarget, Files};
 use super::parts::{
     Face, Fill, ROW_GAP, ROW_ICON, ROW_PAD, ROW_TEXT, button, notice_island, secondary,
 };
@@ -285,7 +285,8 @@ impl Files {
         let look = self.look.clone();
         let selected = self.selected.contains(&entry.path);
         let focused = self.focused_index == Some(shown_ix);
-        let is_cut = self.is_cut(&entry.path);
+        let is_cut = self.is_cut(&entry.path) || self.is_dragging(&entry.path);
+        let drop_hot = entry.is_dir && self.is_drop_hover(&DropTarget::Folder(entry.path.clone()));
         let hover = color(look.palette.foreground, HOVER_FILL);
         let pressed = color(look.palette.foreground, PRESSED_FILL);
 
@@ -305,12 +306,19 @@ impl Files {
             .items_center()
             .gap(px(ROW_GAP))
             .cursor_pointer()
-            .when(is_cut, |r| r.opacity(0.5))
-            .when(selected, |r| r.bg(color(look.accent, 0.18)))
-            .when(focused && !selected && self.wide, |r| {
+            .when(is_cut, |r| r.opacity(0.45))
+            .when(drop_hot, |r| {
+                r.bg(color(look.accent, 0.28))
+                    .border(px(1.5))
+                    .border_color(solid(look.accent))
+            })
+            .when(!drop_hot && selected, |r| r.bg(color(look.accent, 0.18)))
+            .when(!drop_hot && focused && !selected && self.wide, |r| {
                 r.bg(color(look.palette.foreground, 0.04))
             })
-            .when(self.wide && !selected, |r| r.hover(move |s| s.bg(hover)))
+            .when(self.wide && !selected && !drop_hot, |r| {
+                r.hover(move |s| s.bg(hover))
+            })
             .active(move |s| s.bg(pressed))
             .when(segment.first, |r| r.rounded_t(px(look.group_radius())))
             .when(segment.last, |r| r.rounded_b(px(look.group_radius())))
@@ -489,7 +497,7 @@ impl Files {
                             .active(move |s| s.bg(pressed))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.open_item_menu(menu_entry.clone(), window, cx);
+                                this.open_item_menu(menu_entry.clone(), None, window, cx);
                             }))
                             .child(icon(Icon::More, px(18.), secondary(&look))),
                     )
@@ -509,7 +517,8 @@ impl Files {
     ) -> Stateful<Div> {
         let look = self.look.clone();
         let selected = self.selected.contains(&entry.path);
-        let is_cut = self.is_cut(&entry.path);
+        let is_cut = self.is_cut(&entry.path) || self.is_dragging(&entry.path);
+        let drop_hot = entry.is_dir && self.is_drop_hover(&DropTarget::Folder(entry.path.clone()));
         let hover = color(look.palette.foreground, HOVER_FILL);
         let pressed = color(look.palette.foreground, PRESSED_FILL);
 
@@ -553,7 +562,8 @@ impl Files {
             self.bare_grid_icon(&entry).into_any_element()
         };
 
-        // Always reserve the 1 px border so selecting never shifts tile height.
+        // Always reserve the 1 px border so selecting or drag-hovering never
+        // shifts tile height.
         let tile = div()
             .id(("file-tile", shown_ix))
             .w_full()
@@ -563,7 +573,9 @@ impl Files {
             .py(px(10.))
             .rounded(control_radius(&look))
             .border(px(1.))
-            .border_color(if selected {
+            .border_color(if drop_hot {
+                solid(look.accent)
+            } else if selected {
                 color(look.accent, 0.7)
             } else {
                 gpui::transparent_black()
@@ -573,9 +585,12 @@ impl Files {
             .items_center()
             .gap(px(8.))
             .cursor_pointer()
-            .when(is_cut, |t| t.opacity(0.5))
-            .when(selected, |t| t.bg(color(look.accent, 0.22)))
-            .when(self.wide && !selected, |t| t.hover(move |s| s.bg(hover)))
+            .when(is_cut, |t| t.opacity(0.45))
+            .when(drop_hot, |t| t.bg(color(look.accent, 0.28)))
+            .when(!drop_hot && selected, |t| t.bg(color(look.accent, 0.22)))
+            .when(self.wide && !selected && !drop_hot, |t| {
+                t.hover(move |s| s.bg(hover))
+            })
             .active(move |s| s.bg(pressed))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();

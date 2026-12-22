@@ -12,10 +12,13 @@ use denial_look::{HOVER_FILL, INSET, PRESSED_FILL, lerp_rgb};
 use denial_look_gpui::{
     Icon, bar_fill, chip, color, control_fill, control_radius, glass_group, icon, solid,
 };
-use gpui::{Context, Div, FontWeight, Transformation, Window, div, prelude::*, px, radians, relative};
+use gpui::{
+    Context, Div, FontWeight, Transformation, Window, canvas, div, prelude::*, px, radians,
+    relative,
+};
 
 use super::parts::{Face, Fill, button, secondary};
-use super::{FileClipboard, Files, MobileTab, Sheet};
+use super::{DropTarget, FileClipboard, Files, MobileTab, Sheet};
 use crate::model::{Location, ViewMode};
 
 const PILL_WIDTH: f32 = 56.0;
@@ -269,9 +272,13 @@ impl Files {
             }
             let target = path.clone();
             let current = ix == last;
+            let drop_target = DropTarget::Folder(path.clone());
+            let drop_hot = !current && self.is_drop_hover(&drop_target);
+            let drop_targets = self.drop_targets.clone();
             row = row.child(
                 div()
                     .id(("crumb", ix))
+                    .relative()
                     .flex_none()
                     .h(px(32.))
                     .px(px(10.))
@@ -279,23 +286,45 @@ impl Files {
                     .flex()
                     .items_center()
                     .text_size(px(14.))
-                    .font_weight(if current {
+                    .font_weight(if current || drop_hot {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_color(solid(if current {
+                    .text_color(solid(if drop_hot {
+                        look.accent_text
+                    } else if current {
                         foreground
                     } else {
                         look.palette.secondary
                     }))
+                    .when(drop_hot, |c| {
+                        c.bg(color(look.accent, 0.26))
+                            .border(px(1.))
+                            .border_color(solid(look.accent))
+                    })
                     .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
+                    .when(!drop_hot, |c| c.hover(move |s| s.bg(hover)))
                     .active(move |s| s.bg(pressed))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.navigate(Location::Folder(target.clone()), cx);
                     }))
+                    .when(!current, |c| {
+                        c.child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    drop_targets
+                                        .borrow_mut()
+                                        .push((drop_target.clone(), bounds));
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0()
+                            .size_full(),
+                        )
+                    })
                     .child(label.clone()),
             );
         }

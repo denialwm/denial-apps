@@ -22,13 +22,13 @@ use denial_look::mobile::{ISLAND_GAP, TAB_BAR, content_bottom};
 use denial_look::words::{fill, tr};
 use denial_look::{Look, SettingsWatch, Tween, decelerate, ease_out_cubic, motion};
 use denial_look_gpui::input::{Submitted, TextInput};
-use denial_look_gpui::{backing, color, grid_rows, keep_count, list_state, solid};
+use denial_look_gpui::{Icon, backing, color, glass_group, grid_rows, icon, keep_count, list_state, solid};
 use gpui::{
     AnyElement, AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Entity,
-    FocusHandle, Focusable, Font, KeyboardInset, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, RenderImage, ScrollHandle,
-    SharedString, StyleRefinement, Subscription, Task, WeakEntity, Window, actions, canvas, div,
-    point, prelude::*, px,
+    FocusHandle, Focusable, Font, FontWeight, KeyboardInset, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, RenderImage,
+    ScrollHandle, SharedString, StyleRefinement, Subscription, Task, WeakEntity, Window, actions,
+    canvas, div, point, prelude::*, px,
 };
 
 use crate::model::{
@@ -39,7 +39,7 @@ use crate::ops::{self, TransferKind};
 use crate::thumbs::{self, Loaded as ThumbLoaded, Request as ThumbRequest};
 use crate::watch::FolderWatch;
 use preview::PreviewState;
-pub use sheet::Sheet;
+pub use sheet::{ContextMenu, ContextTarget, Sheet};
 use sheet::{Transfer, TransferDone};
 use sidebar::SIDEBAR_WIDTH;
 
@@ -167,6 +167,49 @@ impl Marquee {
     }
 }
 
+/// A drop destination for desktop drag-and-drop moving.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropTarget {
+    Folder(PathBuf),
+    Trash,
+}
+
+impl DropTarget {
+    fn label(&self, home: &Path) -> SharedString {
+        match self {
+            DropTarget::Trash => tr("Trash").into(),
+            DropTarget::Folder(path) => Location::Folder(path.clone()).title(home),
+        }
+    }
+}
+
+/// Active desktop drag of one or more files/folders to move into a drop target.
+struct FileDrag {
+    origin: Point<Pixels>,
+    current: Point<Pixels>,
+    active: bool,
+    paths: Vec<PathBuf>,
+    label: SharedString,
+    glyph: Icon,
+    hover: Option<DropTarget>,
+}
+
+/// Active desktop pointer drag: either rubber-band selection on empty space or
+/// dragging items to move them into a folder, breadcrumb, sidebar place or Trash.
+enum PointerDrag {
+    Marquee(Marquee),
+    Move(FileDrag),
+}
+
+type DropTargets = Rc<RefCell<Vec<(DropTarget, Bounds<Pixels>)>>>;
+
+fn bounds_contains(bounds: Bounds<Pixels>, pt: Point<Pixels>) -> bool {
+    pt.x >= bounds.left()
+        && pt.x <= bounds.right()
+        && pt.y >= bounds.top()
+        && pt.y <= bounds.bottom()
+}
+
 fn bounds_intersect(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
     a.left() < b.right() && a.right() > b.left() && a.top() < b.bottom() && a.bottom() > b.top()
 }
@@ -210,8 +253,9 @@ pub struct Files {
     selection_mode: bool,
     pending_select: Option<PathBuf>,
     item_bounds: Rc<RefCell<HashMap<PathBuf, Bounds<Pixels>>>>,
+    drop_targets: DropTargets,
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
-    marquee: Option<Marquee>,
+    drag: Option<PointerDrag>,
     suppress_click: bool,
 
     searching: bool,
@@ -246,6 +290,7 @@ pub struct Files {
     breadcrumb_scroll: ScrollHandle,
     screens: Entity<Screens>,
 
+    context_menu: Option<ContextMenu>,
     sheet: Option<Sheet>,
     sheet_motion: Option<Tween>,
     sheet_input: Entity<TextInput>,
@@ -378,8 +423,9 @@ impl Files {
             selection_mode: false,
             pending_select,
             item_bounds: Rc::new(RefCell::new(HashMap::new())),
+            drop_targets: Rc::new(RefCell::new(Vec::new())),
             viewport_bounds: Rc::new(Cell::new(Bounds::default())),
-            marquee: None,
+            drag: None,
             suppress_click: false,
 
             searching: false,
@@ -422,6 +468,7 @@ impl Files {
                 })
             },
 
+            context_menu: None,
             sheet: None,
             sheet_motion: None,
             sheet_input,
@@ -873,6 +920,20 @@ impl Files {
         matches!(&self.clipboard, Some(FileClipboard::Cut(paths)) if paths.iter().any(|p| p == path))
     }
 
+    pub(super) fn is_dragging(&self, path: &Path) -> bool {
+        matches!(
+            &self.drag,
+            Some(PointerDrag::Move(drag)) if drag.active && drag.paths.iter().any(|p| p == path)
+        )
+    }
+
+    pub(super) fn is_drop_hover(&self, target: &DropTarget) -> bool {
+        matches!(
+            &self.drag,
+            Some(PointerDrag::Move(drag)) if drag.active && drag.hover.as_ref() == Some(target)
+        )
+    }
+
     pub(super) fn selected_paths(&self) -> Vec<PathBuf> {
         let entries = self.active_entries();
         self.active_shown()
@@ -961,16 +1022,14 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.marquee.as_ref().is_some_and(|m| m.active) {
-            self.marquee = None;
-            self.suppress_click = false;
-            cx.notify();
+        if self.finish_active_drag(cx) {
             return;
         }
         if std::mem::take(&mut self.suppress_click) {
             return;
         }
-        self.marquee = None;
+        self.drag = None;
+        self.context_menu = None;
         window.focus(&self.focus_handle, cx);
         let touch = matches!(event, ClickEvent::Touch(_));
         if self.wide && !touch && !self.selection_mode {
@@ -1055,16 +1114,54 @@ impl Files {
     pub(super) fn open_item_menu(
         &mut self,
         entry: Entry,
+        position: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        self.drag = None;
         if !self.selected.contains(&entry.path) {
             self.selected.clear();
             self.selected.insert(entry.path.clone());
             self.restock_status();
         }
-        self.open_sheet(Sheet::Actions(entry), cx);
+        if self.wide
+            && let Some(pos) = position
+        {
+            self.sheet = None;
+            self.context_menu = Some(ContextMenu {
+                position: pos,
+                target: ContextTarget::Item(Box::new(entry)),
+            });
+            cx.notify();
+        } else {
+            self.context_menu = None;
+            self.open_sheet(Sheet::Actions(entry), cx);
+        }
+    }
+
+    pub(super) fn open_empty_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.wide || self.sheet.is_some() || self.transfer.is_some() {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        self.drag = None;
+        self.context_menu = Some(ContextMenu {
+            position,
+            target: ContextTarget::EmptySpace,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub(super) fn enter_selection_mode(&mut self, initial: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -1370,16 +1467,13 @@ impl Files {
         let Some(dest) = self.location.folder().map(PathBuf::from) else {
             return;
         };
-        let Some(clip) = self.clipboard.clone() else {
+        let Some(clip) = self.clipboard.take() else {
             return;
         };
         let (kind, sources) = match clip {
             FileClipboard::Copy(paths) => (TransferKind::Copy, paths),
             FileClipboard::Cut(paths) => (TransferKind::Move, paths),
         };
-        if kind == TransferKind::Move {
-            self.clipboard = None;
-        }
         self.start_transfer(kind, sources, Some(dest), cx);
     }
 
@@ -1622,6 +1716,9 @@ impl Files {
             transfer.update(cx, |t, cx| t.request_cancel(cx));
             return;
         }
+        if self.context_menu.is_some() {
+            return self.close_context_menu(cx);
+        }
         if self.sheet.is_some() {
             return self.close_sheet(window, cx);
         }
@@ -1736,6 +1833,48 @@ impl gpui::Render for Screens {
 }
 
 impl Files {
+    pub(super) fn on_item_mouse_down(
+        &mut self,
+        entry: Entry,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.wide
+            || self.sheet.is_some()
+            || self.transfer.is_some()
+            || self.location == Location::Trash
+        {
+            return;
+        }
+        self.context_menu = None;
+        window.focus(&self.focus_handle, cx);
+        self.suppress_click = false;
+        self.item_bounds.borrow_mut().clear();
+        self.drop_targets.borrow_mut().clear();
+        self.screens.update(cx, |_, cx| cx.notify());
+
+        let paths = if self.selected.contains(&entry.path) && !self.selected.is_empty() {
+            self.selected_paths()
+        } else {
+            vec![entry.path.clone()]
+        };
+        let label: SharedString = if paths.len() == 1 {
+            entry.name.clone()
+        } else {
+            fill("{count} items", &[("count", &paths.len().to_string())]).into()
+        };
+        self.drag = Some(PointerDrag::Move(FileDrag {
+            origin: event.position,
+            current: event.position,
+            active: false,
+            paths,
+            label,
+            glyph: entry.kind.icon(),
+            hover: None,
+        }));
+    }
+
     fn on_viewport_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -1745,17 +1884,41 @@ impl Files {
         if !self.wide || self.sheet.is_some() || self.transfer.is_some() {
             return;
         }
+        self.context_menu = None;
         window.focus(&self.focus_handle, cx);
         self.suppress_click = false;
         self.item_bounds.borrow_mut().clear();
+        self.drop_targets.borrow_mut().clear();
         self.screens.update(cx, |_, cx| cx.notify());
-        self.marquee = Some(Marquee {
+        self.drag = Some(PointerDrag::Marquee(Marquee {
             origin: event.position,
             current: event.position,
             active: false,
             base: self.selected.clone(),
             additive: event.modifiers.control,
-        });
+        }));
+    }
+
+    fn valid_drop_target(&self, target: &DropTarget, paths: &[PathBuf]) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
+        match target {
+            DropTarget::Trash => self.location != Location::Trash,
+            DropTarget::Folder(dest) => {
+                // Reject dropping all items into the exact folder they already sit in,
+                // or dropping any folder into itself or one of its own descendants.
+                if paths.iter().all(|p| p.parent() == Some(dest.as_path())) {
+                    return false;
+                }
+                for p in paths {
+                    if dest == p || dest.starts_with(p) {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
     }
 
     fn on_window_mouse_move(
@@ -1765,47 +1928,113 @@ impl Files {
         cx: &mut Context<Self>,
     ) {
         if event.pressed_button != Some(MouseButton::Left) {
-            if let Some(marquee) = self.marquee.take()
-                && marquee.active
-            {
-                cx.notify();
-            }
+            self.finish_active_drag(cx);
+            self.drag = None;
             return;
         }
-        let Some(marquee) = self.marquee.as_mut() else {
+        let Some(drag) = self.drag.as_mut() else {
             return;
         };
-        marquee.current = event.position;
-        if !marquee.active {
-            let dx = f32::from(event.position.x - marquee.origin.x);
-            let dy = f32::from(event.position.y - marquee.origin.y);
-            if dx * dx + dy * dy < 36.0 {
-                return;
-            }
-            marquee.active = true;
-        }
-        let rect = marquee.rect(self.viewport_bounds.get());
-        let additive = marquee.additive;
-        let base = marquee.base.clone();
-
-        let mut next = if additive { base } else { HashSet::new() };
-        for (path, bounds) in self.item_bounds.borrow().iter() {
-            if bounds_intersect(rect, *bounds) {
-                if additive {
-                    if !next.remove(path) {
-                        next.insert(path.clone());
+        match drag {
+            PointerDrag::Marquee(marquee) => {
+                marquee.current = event.position;
+                if !marquee.active {
+                    let dx = f32::from(event.position.x - marquee.origin.x);
+                    let dy = f32::from(event.position.y - marquee.origin.y);
+                    if dx * dx + dy * dy < 36.0 {
+                        return;
                     }
+                    marquee.active = true;
+                }
+                let rect = marquee.rect(self.viewport_bounds.get());
+                let additive = marquee.additive;
+                let base = marquee.base.clone();
+
+                let mut next = if additive { base } else { HashSet::new() };
+                for (path, bounds) in self.item_bounds.borrow().iter() {
+                    if bounds_intersect(rect, *bounds) {
+                        if additive {
+                            if !next.remove(path) {
+                                next.insert(path.clone());
+                            }
+                        } else {
+                            next.insert(path.clone());
+                        }
+                    }
+                }
+                if next != self.selected {
+                    self.selected = next;
+                    self.restock_status();
+                }
+                cx.notify();
+            }
+            PointerDrag::Move(file_drag) => {
+                file_drag.current = event.position;
+                if !file_drag.active {
+                    let dx = f32::from(event.position.x - file_drag.origin.x);
+                    let dy = f32::from(event.position.y - file_drag.origin.y);
+                    if dx * dx + dy * dy < 36.0 {
+                        return;
+                    }
+                    file_drag.active = true;
+                }
+                let paths = file_drag.paths.clone();
+                let hit = self
+                    .drop_targets
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .find(|(_, bounds)| bounds_contains(*bounds, event.position))
+                    .map(|(target, _)| target.clone());
+                let valid = hit.filter(|t| self.valid_drop_target(t, &paths));
+                if let Some(PointerDrag::Move(file_drag)) = self.drag.as_mut() {
+                    file_drag.hover = valid;
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Completes an active drag (committing any drop transfer) and returns
+    /// whether an active drag was ended.
+    fn finish_active_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        match drag {
+            PointerDrag::Marquee(marquee) => {
+                if marquee.active {
+                    self.suppress_click = true;
+                    cx.notify();
+                    true
                 } else {
-                    next.insert(path.clone());
+                    false
                 }
             }
+            PointerDrag::Move(file_drag) => {
+                if !file_drag.active {
+                    return false;
+                }
+                self.suppress_click = true;
+                if let Some(target) = file_drag.hover {
+                    match target {
+                        DropTarget::Folder(dest) => {
+                            self.start_transfer(
+                                TransferKind::Move,
+                                file_drag.paths,
+                                Some(dest),
+                                cx,
+                            );
+                        }
+                        DropTarget::Trash => {
+                            self.start_transfer(TransferKind::Trash, file_drag.paths, None, cx);
+                        }
+                    }
+                }
+                cx.notify();
+                true
+            }
         }
-        let changed = next != self.selected;
-        if changed {
-            self.selected = next;
-            self.restock_status();
-        }
-        cx.notify();
     }
 
     fn on_window_mouse_up(
@@ -1814,40 +2043,88 @@ impl Files {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(marquee) = self.marquee.take() else {
-            return;
-        };
-        if marquee.active {
-            self.suppress_click = true;
-            cx.notify();
-        }
+        self.finish_active_drag(cx);
     }
 
-    fn marquee_overlay(&self) -> Option<gpui::Div> {
-        let marquee = self.marquee.as_ref().filter(|m| m.active)?;
-        let rect = marquee.rect(self.viewport_bounds.get());
-        if rect.size.width <= px(1.) && rect.size.height <= px(1.) {
-            return None;
-        }
+    fn drag_overlay(&self) -> Option<gpui::Div> {
+        let drag = self.drag.as_ref()?;
         let look = &self.look;
-        Some(
-            div()
-                .absolute()
-                .left(rect.left())
-                .top(rect.top())
-                .w(rect.size.width)
-                .h(rect.size.height)
-                .rounded(px(4.))
-                .bg(color(look.accent, 0.16))
-                .border_1()
-                .border_color(color(look.accent, 0.78)),
-        )
+        match drag {
+            PointerDrag::Marquee(marquee) if marquee.active => {
+                let rect = marquee.rect(self.viewport_bounds.get());
+                if rect.size.width <= px(1.) && rect.size.height <= px(1.) {
+                    return None;
+                }
+                Some(
+                    div()
+                        .absolute()
+                        .left(rect.left())
+                        .top(rect.top())
+                        .w(rect.size.width)
+                        .h(rect.size.height)
+                        .rounded(px(4.))
+                        .bg(color(look.accent, 0.16))
+                        .border_1()
+                        .border_color(color(look.accent, 0.78)),
+                )
+            }
+            PointerDrag::Move(file_drag) if file_drag.active => {
+                let x = (f32::from(file_drag.current.x) + 14.0)
+                    .min((self.viewport_width - 220.0).max(8.0));
+                let y = (f32::from(file_drag.current.y) + 14.0)
+                    .min((self.viewport_height - 54.0).max(8.0));
+                let dest = file_drag.hover.as_ref().map(|target| {
+                    let name = target.label(&self.home);
+                    fill("Move to {name}", &[("name", name.as_ref())])
+                });
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .child(
+                            glass_group(look)
+                                .px(px(12.))
+                                .py(px(8.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(icon(
+                                    file_drag.glyph,
+                                    px(16.),
+                                    solid(look.accent_text),
+                                ))
+                                .child(
+                                    div()
+                                        .max_w(px(180.))
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(file_drag.label.clone()),
+                                )
+                                .children(dest.map(|text| {
+                                    div()
+                                        .px(px(8.))
+                                        .py(px(2.))
+                                        .rounded_full()
+                                        .bg(solid(look.accent))
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(solid(look.on_accent))
+                                        .child(text)
+                                })),
+                        ),
+                )
+            }
+            _ => None,
+        }
     }
 
     fn render_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let width = f32::from(window.viewport_size().width);
         let now = Instant::now();
         self.item_bounds.borrow_mut().clear();
+        self.drop_targets.borrow_mut().clear();
 
         if self.wide {
             let vp_bounds = self.viewport_bounds.clone();
@@ -1869,17 +2146,22 @@ impl Files {
                             MouseButton::Left,
                             cx.listener(Self::on_viewport_mouse_down),
                         )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_empty_menu(event.position, window, cx);
+                            }),
+                        )
                         .on_click(cx.listener(|this, _, window, cx| {
-                            if this.marquee.as_ref().is_some_and(|m| m.active) {
-                                this.marquee = None;
-                                this.suppress_click = false;
-                                cx.notify();
+                            if this.finish_active_drag(cx) {
                                 return;
                             }
                             if std::mem::take(&mut this.suppress_click) {
                                 return;
                             }
-                            this.marquee = None;
+                            this.drag = None;
+                            this.context_menu = None;
                             window.focus(&this.focus_handle, cx);
                             if !this.selected.is_empty() {
                                 this.clear_selection(cx);
@@ -2103,12 +2385,13 @@ impl gpui::Render for Files {
             .child(
                 AnyView::from(self.screens.clone()).cached(StyleRefinement::default().size_full()),
             )
-            .children(self.marquee_overlay())
+            .children(self.drag_overlay())
             .when(!self.wide, |root| root.child(self.mobile_top_group(now, cx)))
             .children(self.action_banner(cx))
             .children(self.mobile_tab_bar(width, now, cx))
             .children(self.toast())
             .children(self.mobile_preview_sheet(cx))
+            .children(self.context_menu_overlay(cx))
             .children(self.modal_sheet_overlay(now, cx))
             .children(self.transfer.clone())
     }

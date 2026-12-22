@@ -8,9 +8,9 @@ use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP, TOUCH};
 use denial_look::words::tr;
 use denial_look::{HOVER_FILL, INSET, PRESSED_FILL};
 use denial_look_gpui::{Icon, color, control_fill, control_radius, icon, island, solid};
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, canvas, div, prelude::*, px};
 
-use super::Files;
+use super::{DropTarget, Files};
 use super::parts::{capacity_bar, secondary, section_heading};
 use crate::model::Location;
 
@@ -82,12 +82,14 @@ impl Files {
         for (ix, place) in self.places.iter().enumerate() {
             let loc = Location::Folder(place.path.clone());
             let active = wide && self.location == loc;
+            let drop = wide.then(|| DropTarget::Folder(place.path.clone()));
             places_rows.push(self.nav_row(
                 ("place", ix),
                 place.icon,
                 place.label.clone(),
                 None,
                 active,
+                drop,
                 ix == 0,
                 ix + 1 == total_places,
                 wide,
@@ -101,6 +103,7 @@ impl Files {
             tr("Recent").into(),
             None,
             wide && self.location == Location::Recent,
+            None,
             false,
             false,
             wide,
@@ -114,6 +117,7 @@ impl Files {
             tr("Trash").into(),
             trash_badge,
             wide && self.location == Location::Trash,
+            wide.then_some(DropTarget::Trash),
             false,
             true,
             wide,
@@ -147,6 +151,7 @@ impl Files {
                     .into();
                 let loc = Location::Folder(bookmark.clone());
                 let active = wide && self.location == loc;
+                let drop = wide.then(|| DropTarget::Folder(bookmark.clone()));
                 let remove_path = bookmark.clone();
                 let row = self
                     .nav_row(
@@ -155,6 +160,7 @@ impl Files {
                         label,
                         None,
                         active,
+                        drop,
                         ix == 0,
                         ix + 1 == count,
                         wide,
@@ -212,22 +218,46 @@ impl Files {
                     Icon::Storage
                 };
                 let target: PathBuf = mount.mount_point.clone();
+                let drop_target = DropTarget::Folder(mount.mount_point.clone());
+                let drop_hot = wide && self.is_drop_hover(&drop_target);
+                let drop_targets = self.drop_targets.clone();
                 let row = div()
                     .id(("mount", ix))
+                    .relative()
                     .px(px(12.))
                     .py(px(10.))
                     .flex()
                     .items_center()
                     .gap(px(12.))
                     .cursor_pointer()
-                    .when(active, |r| r.bg(color(look.accent, 0.16)))
-                    .when(wide && !active, |r| r.hover(move |s| s.bg(hover)))
+                    .when(drop_hot, |r| {
+                        r.bg(color(look.accent, 0.28))
+                            .border(px(1.5))
+                            .border_color(solid(look.accent))
+                    })
+                    .when(!drop_hot && active, |r| r.bg(color(look.accent, 0.16)))
+                    .when(wide && !active && !drop_hot, |r| r.hover(move |s| s.bg(hover)))
                     .active(move |s| s.bg(pressed))
                     .when(ix == 0, |r| r.rounded_t(px(look.group_radius())))
                     .when(ix + 1 == count, |r| r.rounded_b(px(look.group_radius())))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_from_sidebar(Location::Folder(target.clone()), cx);
                     }))
+                    .when(wide, |r| {
+                        r.child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    drop_targets
+                                        .borrow_mut()
+                                        .push((drop_target.clone(), bounds));
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0()
+                            .size_full(),
+                        )
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -301,6 +331,7 @@ impl Files {
         label: SharedString,
         badge: Option<SharedString>,
         active: bool,
+        drop: Option<DropTarget>,
         first: bool,
         last: bool,
         wide: bool,
@@ -311,22 +342,47 @@ impl Files {
         let hover = color(look.palette.foreground, HOVER_FILL);
         let pressed = color(look.palette.foreground, PRESSED_FILL);
         let row_h = if wide { 42.0 } else { TOUCH };
+        let drop_hot = drop
+            .as_ref()
+            .is_some_and(|target| self.is_drop_hover(target));
+        let drop_targets = self.drop_targets.clone();
         div()
             .id(id)
+            .relative()
             .h(px(row_h))
             .px(px(12.))
             .flex()
             .items_center()
             .gap(px(12.))
             .cursor_pointer()
-            .when(active, |r| r.bg(color(look.accent, 0.18)))
-            .when(wide && !active, |r| r.hover(move |s| s.bg(hover)))
+            .when(drop_hot, |r| {
+                r.bg(color(look.accent, 0.28))
+                    .border(px(1.5))
+                    .border_color(solid(look.accent))
+            })
+            .when(!drop_hot && active, |r| r.bg(color(look.accent, 0.18)))
+            .when(wide && !active && !drop_hot, |r| {
+                r.hover(move |s| s.bg(hover))
+            })
             .active(move |s| s.bg(pressed))
             .when(first, |r| r.rounded_t(px(look.group_radius())))
             .when(last, |r| r.rounded_b(px(look.group_radius())))
             .on_click(cx.listener(move |this, _, _, cx| {
                 action(this, cx);
             }))
+            .when_some(drop, |r, target| {
+                r.child(
+                    canvas(
+                        move |bounds, _, _| {
+                            drop_targets.borrow_mut().push((target.clone(), bounds));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
+            })
             .child(icon(
                 glyph,
                 px(19.),
