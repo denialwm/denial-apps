@@ -107,7 +107,7 @@ impl Hero {
             return layer.opacity(opacity).child(
                 canvas(
                     |_, _, _| {},
-                    move |_, _, window, _| paint(window, &picture, place(), corners),
+                    move |_, _, window, _| paint(window, &picture, place(), corners, shown),
                 )
                 .size_full(),
             );
@@ -148,18 +148,20 @@ fn between(from: Bounds<Pixels>, to: Bounds<Pixels>, at: f32) -> Bounds<Pixels> 
     )
 }
 
-/// Paints a page's picture as wide as `bounds`, its top first.
+/// Paints a page's picture as wide as `bounds`, its top first. One that is too
+/// low for it, as of a window that had another shape, is made larger until it
+/// fills a card (`filled` 1), and as large as it was on its page (0).
 fn paint(
     window: &mut Window,
     picture: &Arc<RenderImage>,
     bounds: Bounds<Pixels>,
     corners: Corners<Pixels>,
+    filled: f32,
 ) {
     let whole = picture.size(0);
-    let height = bounds.size.width * (whole.height.0 as f32 / whole.width.0.max(1) as f32);
-    let image = Bounds::new(bounds.origin, size(bounds.size.width, height));
-    // A page shorter than its card, as one of a window that was lower.
-    if height < bounds.size.height {
+    let shape = whole.height.0.max(1) as f32 / whole.width.0.max(1) as f32;
+    let image = covering(bounds, shape, filled);
+    if image.size.height < bounds.size.height {
         window.paint_quad(fill(bounds, gpui::white()).corner_radii(corners));
     }
     if let Err(error) = window.paint_image(bounds, image, corners, picture.clone(), 0, false) {
@@ -167,11 +169,21 @@ fn paint(
     }
 }
 
+/// Where a picture of that height, of its width, goes in `bounds`.
+fn covering(bounds: Bounds<Pixels>, shape: f32, filled: f32) -> Bounds<Pixels> {
+    let height = bounds.size.width * shape;
+    let larger = (bounds.size.height / height).max(1.0);
+    let scale = lerp(1.0, larger, filled);
+    let width = bounds.size.width * scale;
+    let left = bounds.origin.x - (width - bounds.size.width) / 2.0;
+    Bounds::new(point(left, bounds.origin.y), size(width, height * scale))
+}
+
 /// A page's picture in its card.
 pub fn still(picture: Arc<RenderImage>, radius: Pixels) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| paint(window, &picture, bounds, Corners::all(radius)),
+        move |bounds, _, window, _| paint(window, &picture, bounds, Corners::all(radius), 1.0),
     )
     .size_full()
 }
@@ -188,6 +200,10 @@ mod tests {
         assert_eq!(between(page, card, 0.0), page);
         assert_eq!(between(page, card, 1.0), card);
         assert_eq!(between(page, card, 0.5), bounds(10., 140., 290., 520.));
+        // A picture that is too low fills its card and keeps its middle.
+        assert_eq!(covering(card, 0.5, 1.0), bounds(-130., 200., 480., 240.));
+        assert_eq!(covering(card, 0.5, 0.0), bounds(20., 200., 180., 90.));
+        assert_eq!(covering(card, 2.0, 1.0), bounds(20., 200., 180., 360.));
         // A spring's overshoot never turns it inside out.
         assert!(between(page, bounds(0., 0., 1., 1.), 1.1).size.width >= px(1.));
     }

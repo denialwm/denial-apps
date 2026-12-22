@@ -21,9 +21,10 @@ use crate::tabs::Tab;
 /// The narrowest card, and one in a wide window, whose pages are wide too.
 const CARD: f32 = 180.0;
 const WIDE_CARD: f32 = 260.0;
-/// A picture's height, of its width.
+/// A picture's height, of its width. In a wide window it is the page's own,
+/// down to that of a very wide one.
 const SHAPE: f32 = 1.3;
-const WIDE_SHAPE: f32 = 0.62;
+const WIDEST_SHAPE: f32 = 0.35;
 /// The picture's distance from the card's edge.
 const EDGE: f32 = 6.0;
 const HEADER: f32 = 40.0;
@@ -41,12 +42,21 @@ impl Browser {
         (((across + ISLAND_GAP) / (card + ISLAND_GAP)) as usize).max(2)
     }
 
-    pub(crate) fn tabs_screen(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let columns = Self::columns(window);
-        let across = f32::from(window.viewport_size().width) - 2.0 * CONTENT_EDGE;
+    /// How high the cards' pictures are.
+    pub(crate) fn picture_height(&self, columns: usize, window: &Window) -> f32 {
+        let size = window.viewport_size().map(f32::from);
+        let across = size.width - 2.0 * CONTENT_EDGE;
         let width = (across - ISLAND_GAP * (columns - 1) as f32) / columns as f32;
-        let shape = if self.wide { WIDE_SHAPE } else { SHAPE };
-        let height = ((width - 2.0 * EDGE) * shape).round();
+        let shape = if self.wide {
+            ((size.height - self.page_top()) / size.width).clamp(WIDEST_SHAPE, SHAPE)
+        } else {
+            SHAPE
+        };
+        ((width - 2.0 * EDGE) * shape).round()
+    }
+
+    pub(crate) fn tabs_screen(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (columns, height) = (self.columns, self.picture_height);
         island_list(
             &self.tab_list,
             &self.look,

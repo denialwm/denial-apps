@@ -119,7 +119,8 @@ pub struct Browser {
     pub(crate) card_place: CardPlace,
     /// The page is over the zoom's picture: it goes shortly.
     drop_hero: bool,
-    columns: usize,
+    pub(crate) columns: usize,
+    pub(crate) picture_height: f32,
     menu: Option<AnyWindowHandle>,
     /// What is said at the bottom, and what takes it away.
     notice: Option<(AnyWindowHandle, Act)>,
@@ -275,6 +276,7 @@ impl Browser {
             card_place: CardPlace::default(),
             drop_hero: false,
             columns,
+            picture_height: 0.0,
             menu: None,
             notice: None,
             notice_goes: Task::ready(()),
@@ -1429,13 +1431,18 @@ impl Browser {
 
     /// Where the page goes, under the bar and down to the window's edge, in
     /// the screen's units.
+    /// How far down a page starts under the address.
+    pub(crate) fn page_top(&self) -> f32 {
+        self.status_top + INSET + self.strip() + GROUP_HEIGHT + INSET
+    }
+
     fn page_rect(&self, window: &Window) -> Rect {
         let zoom = gpui::app_zoom();
         let size = window.viewport_size();
         let top = if self.fullscreen {
             0.0
         } else {
-            self.status_top + INSET + self.strip() + GROUP_HEIGHT + INSET
+            self.page_top()
         };
         let top = (top * zoom).round() as i32;
         let bottom = f32::from(size.height) - self.keyboard.over_page();
@@ -1950,6 +1957,11 @@ impl Render for Browser {
             self.columns = columns;
             self.tab_list.reset(grid_rows(self.tabs.len(), columns));
         }
+        let picture_height = self.picture_height(columns, window);
+        if self.picture_height != picture_height {
+            self.picture_height = picture_height;
+            self.tab_list.remeasure();
+        }
         self.advance_hero(window, cx);
         if self.view != View::Tabs {
             self.searching =
@@ -1994,7 +2006,7 @@ impl Render for Browser {
                         .absolute()
                         .inset_0()
                         .opacity(tabs)
-                        .child(self.tabs_screen(window, cx)),
+                        .child(self.tabs_screen(cx)),
                 )
             })
             .children(self.hero.as_ref().map(|hero| {
