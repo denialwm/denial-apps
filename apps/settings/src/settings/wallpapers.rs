@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use denial_look::INSET;
 use denial_look::words::fill;
@@ -101,6 +101,7 @@ impl Settings {
         &self,
         width: f32,
         layer: Layer,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
         let shown = &self.wallpapers;
@@ -115,8 +116,16 @@ impl Settings {
                 Rc::new(|this, option, _, cx| this.pick_wallpaper_target(option == 1, cx)),
             )));
         }
+        let (target_dx, target_dy) = shown.target_enter.offset(now);
+        let target_op = shown.target_enter.opacity(now);
+        let place_target = |part: Div| {
+            part.relative()
+                .left(px(target_dx))
+                .top(px(target_dy))
+                .opacity(target_op)
+        };
         if shown.lock_screen {
-            parts.push(self.lock_wallpaper_island(width, live, cx));
+            parts.push(place_target(self.lock_wallpaper_island(width, live, cx)));
         } else {
             let status = match shown.status.as_deref() {
                 None => "Wallpaper status unavailable".into(),
@@ -137,15 +146,15 @@ impl Settings {
                     }
                 }
             };
-            parts.push(self.notice_row(status));
+            parts.push(place_target(self.notice_row(status)));
             if shown.current.is_some() {
                 let label = if shown.status.as_ref().is_some_and(|apps| !apps.is_empty()) {
                     "Fallback wallpaper placement"
                 } else {
                     "Placement"
                 };
-                parts.push(self.chip_row(label));
-                parts.push(self.placement_island(width, live, cx));
+                parts.push(place_target(self.chip_row(label)));
+                parts.push(place_target(self.placement_island(width, live, cx)));
             }
         }
         let tabs = self.segmented(
@@ -165,16 +174,29 @@ impl Settings {
             }),
         );
         parts.push(div().pt(px(6.)).child(tabs));
-        parts.push(match shown.tab {
+        let (tab_dx, tab_dy) = shown.tab_enter.offset(now);
+        let tab_op = shown.tab_enter.opacity(now);
+        let tab_body = match shown.tab {
             Tab::Local => self.local_island(width, live, cx),
             Tab::Wallhaven => self.wallhaven_island(width, live, cx),
-        });
+        };
+        parts.push(
+            tab_body
+                .relative()
+                .left(px(tab_dx))
+                .top(px(tab_dy))
+                .opacity(tab_op),
+        );
         parts
     }
 
     /// Shows `tab`'s pictures; Wallhaven is asked when first shown.
     fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        self.wallpapers.tab = tab;
+        if self.wallpapers.tab != tab {
+            let dir = if tab == Tab::Wallhaven { 1.0 } else { -1.0 };
+            self.wallpapers.tab = tab;
+            self.wallpapers.tab_enter.slide(dir, 24.0, 200, &self.look);
+        }
         self.ask_wallhaven(false, cx);
         cx.notify();
     }
@@ -1068,7 +1090,13 @@ impl Settings {
     }
 
     fn pick_wallpaper_target(&mut self, lock_screen: bool, cx: &mut Context<Self>) {
-        self.wallpapers.lock_screen = lock_screen;
+        if self.wallpapers.lock_screen != lock_screen {
+            let dir = if lock_screen { 1.0 } else { -1.0 };
+            self.wallpapers.lock_screen = lock_screen;
+            self.wallpapers
+                .target_enter
+                .slide(dir, 24.0, 200, &self.look);
+        }
         if lock_screen {
             self.read_lock_wallpaper(cx);
         } else {

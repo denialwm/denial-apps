@@ -10,7 +10,7 @@ use std::time::Instant;
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT};
 use denial_look::words::tr;
 use denial_look::{INSET, palette};
-use denial_look_gpui::{Icon, color, solid};
+use denial_look_gpui::{Icon, color, motion as gpui_motion, solid};
 use gpui::{
     Bounds, Context, DispatchPhase, Div, FontWeight, HitboxBehavior, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, TouchDragEvent, TouchPhase, Window, canvas,
@@ -102,7 +102,7 @@ impl EditorState {
         self.preview_dims.0 as f32 / self.preview_dims.1.max(1) as f32
     }
 
-    fn drop_resources(&mut self, window: &mut Window) {
+    pub(super) fn drop_resources(&mut self, window: &mut Window) {
         if let Some(old) = self.preview_render.take() {
             let _ = window.drop_image(old);
         }
@@ -114,7 +114,7 @@ impl Gallery {
     pub(super) fn open_editor(
         &mut self,
         path: PathBuf,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let fallback = self
@@ -122,21 +122,25 @@ impl Gallery {
             .get(&path)
             .cloned()
             .or_else(|| self.thumbnails.get(&path).cloned());
-        self.editor = Some(EditorState::new(path.clone(), fallback));
-        self.sheet = None;
+        if let Some(mut old) = self.editor.dismiss_now() {
+            old.drop_resources(window);
+        }
+        self.editor
+            .open(EditorState::new(path.clone(), fallback), &self.look);
+        self.sheet.close(&self.look);
         self.request_edit_preview(path);
         cx.notify();
     }
 
     pub(super) fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(mut editor) = self.editor.take() {
-            editor.drop_resources(window);
+        if let Some(mut closed) = self.editor.close(&self.look) {
+            closed.drop_resources(window);
         }
         cx.notify();
     }
 
     fn editor_rotate_ccw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.editor {
+        if let Some(editor) = self.editor.active_mut() {
             editor.spec.rotate_ccw();
             editor.refresh_preview(window);
             cx.notify();
@@ -144,7 +148,7 @@ impl Gallery {
     }
 
     fn editor_rotate_cw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.editor {
+        if let Some(editor) = self.editor.active_mut() {
             editor.spec.rotate_cw();
             editor.refresh_preview(window);
             cx.notify();
@@ -152,7 +156,7 @@ impl Gallery {
     }
 
     fn editor_flip_h(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.editor {
+        if let Some(editor) = self.editor.active_mut() {
             editor.spec.flip_horizontal();
             editor.refresh_preview(window);
             cx.notify();
@@ -160,7 +164,7 @@ impl Gallery {
     }
 
     fn editor_flip_v(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.editor {
+        if let Some(editor) = self.editor.active_mut() {
             editor.spec.flip_vertical();
             editor.refresh_preview(window);
             cx.notify();
@@ -168,7 +172,7 @@ impl Gallery {
     }
 
     fn editor_set_aspect(&mut self, aspect: AspectRatio, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.editor {
+        if let Some(editor) = self.editor.active_mut() {
             editor.spec.aspect = aspect;
             editor.crop_mode = true;
             if let Some(ratio) = aspect.ratio(editor.aspect()) {
@@ -179,7 +183,7 @@ impl Gallery {
     }
 
     fn editor_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.editor {
+        if let Some(editor) = self.editor.active_mut() {
             editor.spec.reset();
             editor.refresh_preview(window);
             cx.notify();
@@ -187,10 +191,10 @@ impl Gallery {
     }
 
     fn crop_drag_start(&mut self, pos: (f32, f32), cx: &mut Context<Self>) -> bool {
-        if self.sheet.is_some() {
+        if self.sheet.is_open() {
             return false;
         }
-        let Some(editor) = &mut self.editor else {
+        let Some(editor) = self.editor.active_mut() else {
             return false;
         };
         if !editor.crop_mode {
@@ -245,7 +249,7 @@ impl Gallery {
     }
 
     fn crop_drag_move(&mut self, pos: (f32, f32), cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.editor else {
+        let Some(editor) = self.editor.active_mut() else {
             return;
         };
         let (Some(bounds), Some(drag)) = (editor.image_bounds, &editor.drag) else {
@@ -264,7 +268,7 @@ impl Gallery {
     }
 
     fn crop_drag_end(&mut self, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.editor
+        if let Some(editor) = self.editor.active_mut()
             && editor.drag.take().is_some()
         {
             cx.notify();
@@ -274,10 +278,11 @@ impl Gallery {
     pub(super) fn render_editor(
         &mut self,
         window: &Window,
-        _now: Instant,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> Div {
-        let Some(editor) = &mut self.editor else {
+        let progress = self.editor.progress(now);
+        let Some(editor) = self.editor.shown_mut() else {
             return div();
         };
         let look = self.look.clone();
@@ -573,9 +578,10 @@ impl Gallery {
 
         let top_bar = dark_smoke(&look)
             .absolute()
-            .top(px(top_y))
+            .top(px(top_y - 22.0 * (1.0 - progress)))
             .left(px(INSET))
             .right(px(INSET))
+            .opacity(progress)
             .h(px(GROUP_HEIGHT))
             .px(px(6.))
             .flex()
@@ -685,14 +691,15 @@ impl Gallery {
                             .hover(|b| b.opacity(0.9))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.sheet = Some(Sheet::SaveChoice);
-                                cx.notify();
+                                this.open_sheet(Sheet::SaveChoice, cx);
                             }))
                     })
                     .child(tr("Save")),
             );
 
         let aspect_strip = crop_mode.then(|| {
+            let accent = look.accent;
+            let on_accent = look.on_accent;
             div()
                 .flex()
                 .items_center()
@@ -702,35 +709,41 @@ impl Gallery {
                 .children(AspectRatio::ALL.into_iter().map(|ar| {
                     let selected = ar == active_aspect;
                     div()
-                        .id(("aspect", ar as usize))
-                        .px(px(12.))
-                        .h(px(30.))
-                        .rounded_full()
-                        .bg(if selected {
-                            solid(look.accent)
-                        } else {
-                            color(fg, 0.10)
-                        })
-                        .text_color(if selected {
-                            solid(look.on_accent)
-                        } else {
-                            solid(fg)
-                        })
-                        .flex()
-                        .items_center()
-                        .text_size(px(12.))
-                        .font_weight(if selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
+                        .id(("aspect-btn", ar as usize))
                         .cursor_pointer()
                         .hover(|b| b.opacity(0.9))
-                        .child(tr(ar.label()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.editor_set_aspect(ar, cx);
                         }))
+                        .child(gpui_motion::eased(
+                            ("aspect", ar as usize),
+                            &look,
+                            selected,
+                            move |t| {
+                                let bg = if t > 0.01 {
+                                    color(fg, 0.10 * (1.0 - t)).blend(color(accent, t))
+                                } else {
+                                    color(fg, 0.10)
+                                };
+                                let ink = color(fg, 1.0 - t).blend(color(on_accent, t));
+                                div()
+                                    .px(px(12.))
+                                    .h(px(30.))
+                                    .rounded_full()
+                                    .bg(bg)
+                                    .text_color(ink)
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.))
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .child(tr(ar.label()))
+                            },
+                        ))
                 }))
         });
 
@@ -779,7 +792,7 @@ impl Gallery {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
-                    if let Some(ed) = &mut this.editor {
+                    if let Some(ed) = this.editor.active_mut() {
                         ed.crop_mode = !ed.crop_mode;
                         cx.notify();
                     }
@@ -798,7 +811,8 @@ impl Gallery {
             .absolute()
             .left(px(INSET))
             .right(px(INSET))
-            .bottom(px(bottom_y))
+            .bottom(px(bottom_y - 26.0 * (1.0 - progress)))
+            .opacity(progress)
             .flex()
             .justify_center()
             .child(
@@ -818,16 +832,17 @@ impl Gallery {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(solid(0x0A0A0A))
+            .bg(color(0x0A0A0A, progress))
             .children(preview_img.map(|image| {
                 img(image)
                     .absolute()
                     .left(px(img_x))
-                    .top(px(img_y))
+                    .top(px(img_y + 12.0 * (1.0 - progress)))
                     .w(px(img_w))
                     .h(px(img_h))
+                    .opacity(progress)
             }))
-            .children(crop_overlay)
+            .children(crop_overlay.map(|overlay| overlay.opacity(progress)))
             .child(drag_capture)
             .child(top_bar)
             .child(bottom_dock)

@@ -3,6 +3,7 @@
 //! choices. Follows `denial/docs/MOBILE_APP_MATERIALS.md`.
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use denial_look::mobile::bottom_inset;
 use denial_look::words::{fill, tr};
@@ -19,11 +20,13 @@ use crate::icons::{Glyph, glyph};
 use crate::library::MediaKind;
 
 impl Gallery {
-    pub(super) fn render_sheet(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(sheet) = self.sheet.clone() else {
+    pub(super) fn render_sheet(&self, now: Instant, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(sheet) = self.sheet.shown().cloned() else {
             return div().into_any_element();
         };
         let look = &self.look;
+        let progress = self.sheet.progress(now);
+        let live = self.sheet.is_open();
 
         let content = match sheet {
             Sheet::Delete(path) => self.sheet_delete(path, cx),
@@ -38,6 +41,9 @@ impl Gallery {
         let container = if self.wide {
             modal_island(look)
                 .id("modal-card")
+                .relative()
+                .top(px(motion::IN_RISE * (1.0 - progress)))
+                .opacity(progress)
                 .w(px(420.))
                 .max_w(px(460.))
                 .p(px(20.))
@@ -46,6 +52,9 @@ impl Gallery {
         } else {
             modal_sheet(look)
                 .id("modal-sheet")
+                .relative()
+                .top(px(motion::BOTTOM_TRAVEL * 1.6 * (1.0 - progress)))
+                .opacity(progress)
                 .w_full()
                 .px(px(INSET + 16.))
                 .pt(px(20.))
@@ -54,16 +63,17 @@ impl Gallery {
                 .child(content)
         };
 
-        modal_layer(motion::DIM_ALPHA + 0.25)
+        modal_layer((motion::DIM_ALPHA + 0.25) * progress)
             .id("sheet-backdrop")
             .flex()
             .flex_col()
             .when(self.wide, |layer| layer.items_center().justify_center())
             .when(!self.wide, |layer| layer.justify_end())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.sheet = None;
-                cx.notify();
-            }))
+            .when(live, |layer| {
+                layer.on_click(cx.listener(|this, _, _, cx| {
+                    this.close_sheet(cx);
+                }))
+            })
             .child(container)
             .into_any_element()
     }
@@ -187,8 +197,7 @@ impl Gallery {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.sheet = None;
-                            cx.notify();
+                            this.close_sheet(cx);
                         })),
                     )
                     .child(
@@ -231,7 +240,7 @@ impl Gallery {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.sheet = None;
+                    this.close_sheet(cx);
                     this.set_wallpaper_for(wp_path.clone(), cx);
                 }))
             }))
@@ -256,7 +265,7 @@ impl Gallery {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.sheet = None;
+                    this.close_sheet(cx);
                     if let Err(error) = crate::external::open_system_default(&open_path) {
                         this.show_notice(
                             fill(
@@ -265,8 +274,6 @@ impl Gallery {
                             ),
                             cx,
                         );
-                    } else {
-                        cx.notify();
                     }
                 })),
             )
@@ -282,7 +289,7 @@ impl Gallery {
                     cx.write_to_clipboard(ClipboardItem::new_string(
                         copy_path.display().to_string(),
                     ));
-                    this.sheet = None;
+                    this.close_sheet(cx);
                     this.show_notice(tr("Path copied"), cx);
                 })),
             )
@@ -339,8 +346,7 @@ impl Gallery {
                             .child(tr("Close"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.sheet = None;
-                                cx.notify();
+                                this.close_sheet(cx);
                             })),
                     ),
             );
@@ -426,7 +432,7 @@ impl Gallery {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.sheet = None;
+                        this.close_sheet(cx);
                         if let Err(error) = crate::external::launch(&app_clone, &p) {
                             this.show_notice(
                                 fill(
@@ -435,8 +441,6 @@ impl Gallery {
                                 ),
                                 cx,
                             );
-                        } else {
-                            cx.notify();
                         }
                     })),
                 );
@@ -452,7 +456,7 @@ impl Gallery {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.sheet = None;
+                this.close_sheet(cx);
                 if let Err(error) = crate::external::open_system_default(&default_path) {
                     this.show_notice(
                         fill(
@@ -461,8 +465,6 @@ impl Gallery {
                         ),
                         cx,
                     );
-                } else {
-                    cx.notify();
                 }
             })),
         );
@@ -505,7 +507,7 @@ impl Gallery {
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
-                    if let Some(editor) = &this.editor {
+                    if let Some(editor) = this.editor.active() {
                         let (src, spec) = (editor.source.clone(), editor.spec.clone());
                         this.run_save_edit(src, spec, false, window, cx);
                     }
@@ -520,8 +522,7 @@ impl Gallery {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
-                    this.sheet = Some(Sheet::ConfirmReplace);
-                    cx.notify();
+                    this.open_sheet(Sheet::ConfirmReplace, cx);
                 })),
             )
     }
@@ -559,15 +560,14 @@ impl Gallery {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.sheet = None;
-                            cx.notify();
+                            this.close_sheet(cx);
                         })),
                     )
                     .child(
                         self.pill_button("confirm-replace", "Replace", destructive, on(destructive))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                if let Some(editor) = &this.editor {
+                                if let Some(editor) = this.editor.active() {
                                     let (src, spec) = (editor.source.clone(), editor.spec.clone());
                                     this.run_save_edit(src, spec, true, window, cx);
                                 }
@@ -609,15 +609,14 @@ impl Gallery {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.sheet = None;
-                            cx.notify();
+                            this.close_sheet(cx);
                         })),
                     )
                     .child(
                         self.pill_button("discard-edits", "Discard", destructive, on(destructive))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.sheet = None;
+                                this.sheet.close(&this.look);
                                 this.close_editor(window, cx);
                             })),
                     ),

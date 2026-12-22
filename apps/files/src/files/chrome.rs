@@ -8,7 +8,7 @@ use std::time::Instant;
 use denial_look::floating;
 use denial_look::mobile::{CONTENT_EDGE, GESTURE_INSET, GROUP_HEIGHT, TAB_BAR, TOUCH};
 use denial_look::words::{fill, tr};
-use denial_look::{HOVER_FILL, INSET, PRESSED_FILL, lerp_rgb};
+use denial_look::{HOVER_FILL, INSET, PRESSED_FILL, decelerate, lerp_rgb};
 use denial_look_gpui::{
     Icon, bar_fill, chip, color, control_fill, control_radius, glass_group, icon, solid,
 };
@@ -124,7 +124,17 @@ impl Files {
                 cx,
                 |this, _, cx| this.go_up(cx),
             ))
-            .child(div().flex_1().min_w_0().px(px(4.)).child(center));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(4.))
+                    .opacity(
+                        self.top_fade
+                            .map_or(1.0, |tween| decelerate(tween.progress(now))),
+                    )
+                    .child(center),
+            );
 
         if !self.searching {
             bar = bar.child(button(
@@ -176,7 +186,7 @@ impl Files {
                 &look,
                 "toggle-inspector",
                 Face::Icon(Icon::Info),
-                if self.inspector_open {
+                if self.inspector_reveal.is_shown() {
                     Fill::Control
                 } else {
                     Fill::Clear
@@ -463,11 +473,7 @@ impl Files {
             let show_back = self.mobile_tab == MobileTab::Files
                 && (self.location.folder().and_then(|f| f.parent()).is_some()
                     || !self.history_back.is_empty());
-            let title: gpui::SharedString = match self.mobile_tab {
-                MobileTab::Browse => tr("Files").into(),
-                MobileTab::Recent => tr("Recent").into(),
-                MobileTab::Files => self.location.title(&self.home),
-            };
+            let title = self.mobile_tab_title(self.mobile_tab);
             if show_back {
                 inner = inner.child(button(
                     &look,
@@ -482,7 +488,43 @@ impl Files {
             } else {
                 inner = inner.pl(px(12.));
             }
-            inner = inner.child(
+            let title_slot = if let Some(moving) = &self.moving {
+                let t = moving.done(now);
+                let side = if moving.to > moving.from { 1.0 } else { -1.0 };
+                div()
+                    .id("mobile-title-slide")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .left(px(-side * 14.0 * t))
+                            .opacity(1.0 - t)
+                            .flex()
+                            .items_center()
+                            .truncate()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(moving.leaving_title.clone()),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .left(px(side * 14.0 * (1.0 - t)))
+                            .opacity(t)
+                            .flex()
+                            .items_center()
+                            .truncate()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+            } else {
                 div()
                     .id("mobile-title")
                     .flex_1()
@@ -491,16 +533,16 @@ impl Files {
                     .text_size(px(20.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(
-                        self.mobile_tab == MobileTab::Files
-                            && self.location.folder().is_some(),
+                        self.mobile_tab == MobileTab::Files && self.location.folder().is_some(),
                         |t| {
                             t.cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
                                 this.open_go_to_path(window, cx);
                             }))
                         },
                     )
-                    .child(title),
-            );
+                    .child(title)
+            };
+            inner = inner.child(title_slot);
             if self.mobile_tab == MobileTab::Files && self.location.folder().is_some() {
                 inner = inner.children(self.loading_spinner(now)).child(button(
                     &look,
@@ -527,22 +569,28 @@ impl Files {
             }
         }
 
+        let top_op = self
+            .top_fade
+            .map_or(1.0, |tween| decelerate(tween.progress(now)));
+        let launch_op = self.launch.group(now);
         div()
             .absolute()
             .top(px(self.status_top + INSET))
             .left(px(INSET))
             .right(px(INSET))
             .h(px(GROUP_HEIGHT))
-            .child(glass_group(&look).size_full().child(inner))
+            .opacity(launch_op)
+            .child(glass_group(&look).size_full().child(inner.opacity(top_op)))
     }
 
     /// Floating action strip when there are items on the clipboard, or in
     /// mobile multi-select mode, or when Trash has items (Empty Trash).
-    pub(super) fn action_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn action_banner(&self, now: Instant, cx: &mut Context<Self>) -> Option<Div> {
         let look = self.look.clone();
 
-        // 1. Mobile multi-select action bar.
-        if !self.wide && self.selection_mode {
+        // 1. Mobile multi-select action bar (slides up as the tab bar drops away).
+        if !self.wide && self.selection_reveal.visible(now) {
+            let p = self.selection_reveal.progress(now);
             let has_sel = !self.selected.is_empty();
             let in_trash = self.location == Location::Trash;
             let mut row = glass_group(&look)
@@ -612,7 +660,8 @@ impl Files {
                     .absolute()
                     .left(px(CONTENT_EDGE))
                     .right(px(CONTENT_EDGE))
-                    .bottom(px(GESTURE_INSET + INSET))
+                    .bottom(px(GESTURE_INSET + INSET - 44.0 * (1.0 - p)))
+                    .opacity(p)
                     .child(row),
             );
         }
@@ -688,12 +737,15 @@ impl Files {
             } else {
                 CONTENT_EDGE
             };
+            let (_, dy) = self.banner_enter.offset(now);
+            let op = self.banner_enter.opacity(now);
             return Some(
                 div()
                     .absolute()
                     .left(px(left))
                     .right(px(CONTENT_EDGE))
-                    .bottom(px(bottom))
+                    .bottom(px(bottom - dy))
+                    .opacity(op)
                     .child(bar),
             );
         }
@@ -741,12 +793,15 @@ impl Files {
             } else {
                 CONTENT_EDGE
             };
+            let (_, dy) = self.banner_enter.offset(now);
+            let op = self.banner_enter.opacity(now);
             return Some(
                 div()
                     .absolute()
                     .left(px(left))
                     .right(px(CONTENT_EDGE))
-                    .bottom(px(bottom))
+                    .bottom(px(bottom - dy))
+                    .opacity(op)
                     .child(bar),
             );
         }
@@ -754,25 +809,21 @@ impl Files {
         None
     }
 
-    /// Mobile anchored bottom tab bar with sliding accent pill.
+    /// Mobile anchored bottom tab bar with spring-driven sliding accent pill.
     pub(super) fn mobile_tab_bar(
         &self,
         width: f32,
         now: Instant,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if self.wide || self.selection_mode {
+        if self.wide || !self.tab_bar_reveal.visible(now) {
             return None;
         }
+        let bar_p = self.tab_bar_reveal.progress(now);
+        let drop = (TAB_BAR + GESTURE_INSET + 12.0) * (1.0 - bar_p);
         let look = self.look.clone();
         let palette = &look.palette;
-        let pill = match &self.moving {
-            Some(moving) => {
-                let t = moving.done(now);
-                moving.from as f32 + (moving.to as f32 - moving.from as f32) * t
-            }
-            None => self.mobile_tab.index() as f32,
-        };
+        let pill = self.tab_indicator.value();
         let cell = width / MOBILE_TABS.len() as f32;
         let mut tabs = div().relative().h(px(TAB_BAR)).flex().child(
             div()
@@ -788,11 +839,7 @@ impl Files {
             let selected = self.mobile_tab == tab;
             let under = (1.0 - (pill - index as f32).abs()).clamp(0.0, 1.0);
             let glyph_ink = lerp_rgb(palette.secondary, look.on_accent, under);
-            let label_ink = if selected {
-                palette.foreground
-            } else {
-                palette.secondary
-            };
+            let label_ink = lerp_rgb(palette.secondary, palette.foreground, under);
             let icon_pill = div()
                 .w(px(PILL_WIDTH))
                 .h(px(PILL_HEIGHT))
@@ -832,7 +879,8 @@ impl Files {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom_0()
+                .bottom(px(-drop))
+                .opacity(bar_p * self.launch.group(now))
                 .occlude()
                 .backdrop_blur(px(floating::BACKDROP_BLUR))
                 .bg(bar_fill(&look))

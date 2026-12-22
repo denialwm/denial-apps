@@ -24,8 +24,9 @@ use std::time::{Duration, Instant};
 
 use denial_look::mobile::ScrollAway;
 use denial_look::words::{fill, tr};
-use denial_look::{Look, SettingsWatch, Tween, motion};
+use denial_look::{Look, SettingsWatch, Tween, decelerate, motion};
 use denial_look_gpui::input::TextInput;
+use denial_look_gpui::motion::{ContentEnter, Indicator, Notice, Overlay, Reveal};
 use denial_look_gpui::{backing, keep_count, list_state, solid};
 use gpui::{
     AnyView, App, AsyncApp, AsyncWindowContext, Bounds, Context, Entity, FocusHandle, Focusable,
@@ -153,6 +154,55 @@ pub(super) enum Sheet {
     ConfirmDiscard,
 }
 
+/// Parallax distance (in pane widths) for the screen behind an album push/pop.
+pub(super) const ALBUM_PARALLAX: f32 = 0.3;
+
+/// Kind of mobile browse screen transition.
+#[derive(Clone, Copy)]
+pub(super) enum BrowseKind {
+    Tabs { from: usize, to: usize },
+    OpenAlbum,
+    BackFromAlbum,
+}
+
+/// Snapshot of the leaving screen while a mobile tab slide or album push/pop
+/// animates so both screens move smoothly side by side.
+pub(super) enum LeavingBrowse {
+    Albums,
+    Grid {
+        visible: Vec<usize>,
+        grid_rows: Vec<GridRow>,
+        list: ListState,
+    },
+}
+
+/// Active mobile browse screen transition.
+pub(super) struct BrowseMove {
+    pub(super) clock: Tween,
+    pub(super) kind: BrowseKind,
+    pub(super) leaving_section: Section,
+    pub(super) leaving: LeavingBrowse,
+}
+
+impl BrowseMove {
+    pub(super) fn done(&self, now: Instant) -> f32 {
+        decelerate(self.clock.progress(now))
+    }
+
+    /// Returns `((leaving_x, leaving_opacity), (shown_x, shown_opacity), shown_over)`.
+    pub(super) fn places(&self, now: Instant) -> ((f32, f32), (f32, f32), bool) {
+        let t = self.done(now);
+        match self.kind {
+            BrowseKind::Tabs { from, to } => {
+                let side = if to > from { 1.0 } else { -1.0 };
+                ((-side * t, 1.0), (side * (1.0 - t), 1.0), true)
+            }
+            BrowseKind::OpenAlbum => ((-ALBUM_PARALLAX * t, 1.0 - t), (1.0 - t, 1.0), true),
+            BrowseKind::BackFromAlbum => ((t, 1.0), (-ALBUM_PARALLAX * (1.0 - t), t), false),
+        }
+    }
+}
+
 /// Smooth keyboard inset animation state (mobile on-screen keyboard).
 #[derive(Default)]
 struct Keyboard {
@@ -220,7 +270,12 @@ pub struct Gallery {
     pub(super) albums_list: ListState,
     pub(super) sidebar_albums_list: ListState,
     pub(super) scroll_away: ScrollAway,
-    tab_slide: Option<(usize, usize, Tween)>,
+    pub(super) tab_indicator: Indicator,
+    pub(super) sidebar_indicator: Indicator,
+    pub(super) sidebar_lib_reveal: Reveal,
+    pub(super) browse_move: Option<BrowseMove>,
+    pub(super) section_enter: ContentEnter,
+    pub(super) thumb_fade: HashMap<PathBuf, Tween>,
     /// Last painted window bounds of visible grid tiles, keyed by path, for
     /// hero open and close transitions.
     pub(super) tile_bounds: Rc<RefCell<HashMap<PathBuf, Bounds<Pixels>>>>,
@@ -230,10 +285,11 @@ pub struct Gallery {
 
     // Viewer & Editor overlays
     viewer: Option<ViewerState>,
-    editor: Option<EditorState>,
-    sheet: Option<Sheet>,
+    editor: Overlay<EditorState>,
+    pub(super) sheet: Overlay<Sheet>,
     pub(super) details_cache: HashMap<PathBuf, MediaDetails>,
-    pub(super) notice: Option<(SharedString, Instant)>,
+    pub(super) notice: Notice<SharedString>,
+    notice_seq: u64,
     _notice_task: Option<Task<()>>,
 
     // Bounded GPU image caches & decoder channel
@@ -309,6 +365,8 @@ impl Gallery {
         let viewport = window.viewport_size();
         let wide = f32::from(viewport.width) >= WIDE_BREAKPOINT;
 
+        let tab_indicator = Indicator::new(Tab::Photos.index(), &look);
+        let sidebar_indicator = Indicator::new(0, &look);
         let mut gallery = Self {
             look: Rc::new(look),
             font,
@@ -339,16 +397,22 @@ impl Gallery {
             albums_list: list_state(0),
             sidebar_albums_list: list_state(0),
             scroll_away: ScrollAway::default(),
-            tab_slide: None,
+            tab_indicator,
+            sidebar_indicator,
+            sidebar_lib_reveal: Reveal::shown(),
+            browse_move: None,
+            section_enter: ContentEnter::default(),
+            thumb_fade: HashMap::new(),
             tile_bounds: Rc::new(RefCell::new(HashMap::new())),
 
             browse_layer,
 
             viewer: None,
-            editor: None,
-            sheet: None,
+            editor: Overlay::default(),
+            sheet: Overlay::default(),
             details_cache: HashMap::new(),
-            notice: None,
+            notice: Notice::default(),
+            notice_seq: 0,
             _notice_task: None,
 
             decoder,
@@ -414,6 +478,9 @@ impl Gallery {
             let alive = this.update(cx, |view, cx| {
                 view.font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
                 view.search.update(cx, |input, cx| input.restyle(&look, cx));
+                let now = Instant::now();
+                view.tab_indicator.restyle(&look, now);
+                view.sidebar_indicator.restyle(&look, now);
                 view.look = Rc::new(look);
                 view.notify_browse(cx);
             });
@@ -447,8 +514,13 @@ impl Gallery {
         match result {
             DecodeResult::Thumbnail(path, image) => {
                 self.no_thumbnail.remove(&path);
+                let fresh = !self.thumbnails.contains_key(&path);
                 if let Some(old) = self.thumbnails.insert(path.clone(), image) {
                     let _ = window.drop_image(old);
+                }
+                if fresh && !self.look.reduced_motion() {
+                    self.thumb_fade
+                        .insert(path.clone(), self.look.tween(motion::GROUP_IN));
                 }
                 self.thumb_lru.retain(|p| p != &path);
                 self.thumb_lru.push_back(path);
@@ -457,6 +529,7 @@ impl Gallery {
                         if let Some(img) = self.thumbnails.remove(&evicted) {
                             let _ = window.drop_image(img);
                         }
+                        self.thumb_fade.remove(&evicted);
                         self.asked_thumbnails.borrow_mut().remove(&evicted);
                     }
                 }
@@ -487,7 +560,7 @@ impl Gallery {
                 }
             }
             DecodeResult::EditPreview(path, dyn_img, render) => {
-                if let Some(editor) = &mut self.editor
+                if let Some(editor) = self.editor.shown_mut()
                     && editor.source == path
                 {
                     editor.set_base_image(dyn_img, render, window);
@@ -746,19 +819,44 @@ impl Gallery {
         self.notify_browse(cx);
     }
 
+    fn capture_leaving_browse(&mut self) -> LeavingBrowse {
+        if self.section == Section::Albums && self.query.is_empty() && !self.wide {
+            LeavingBrowse::Albums
+        } else {
+            let list = std::mem::replace(&mut self.grid_list, list_state(0));
+            LeavingBrowse::Grid {
+                visible: self.visible.clone(),
+                grid_rows: self.grid_rows.clone(),
+                list,
+            }
+        }
+    }
+
     pub(super) fn switch_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.tab == tab && !matches!(self.section, Section::Album(_)) {
             return;
         }
         let from = self.tab.index();
+        let leaving_section = self.section.clone();
+        let leaving = (!self.wide && from != tab.index()).then(|| self.capture_leaving_browse());
         self.tab = tab;
         self.section = match tab {
             Tab::Photos => Section::Photos,
             Tab::Albums => Section::Albums,
             Tab::Favorites => Section::Favorites,
         };
-        if from != tab.index() {
-            self.tab_slide = Some((from, tab.index(), self.look.tween(motion::SLIDE)));
+        let now = Instant::now();
+        self.tab_indicator.set(tab.index(), now);
+        if let Some(leaving) = leaving {
+            self.browse_move = Some(BrowseMove {
+                clock: self.look.tween(motion::SLIDE),
+                kind: BrowseKind::Tabs {
+                    from,
+                    to: tab.index(),
+                },
+                leaving_section,
+                leaving,
+            });
         }
         self.scroll_away = ScrollAway::default();
         self.rebuild_visible();
@@ -770,6 +868,20 @@ impl Gallery {
         if self.section == section && self.query.is_empty() {
             return;
         }
+        let prev_section = self.section.clone();
+        let mobile_kind = if !self.wide {
+            if !matches!(prev_section, Section::Album(_)) && matches!(section, Section::Album(_)) {
+                Some(BrowseKind::OpenAlbum)
+            } else if matches!(prev_section, Section::Album(_)) && section == Section::Albums {
+                Some(BrowseKind::BackFromAlbum)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let leaving = mobile_kind.map(|_| self.capture_leaving_browse());
+
         if !self.query.is_empty() {
             self.query.clear();
             self.search.update(cx, |input, cx| input.clear(cx));
@@ -780,6 +892,35 @@ impl Gallery {
             Section::Albums | Section::Album(_) => Tab::Albums,
             Section::Favorites => Tab::Favorites,
         };
+        let now = Instant::now();
+        self.tab_indicator.set(self.tab.index(), now);
+        match &self.section {
+            Section::Photos => {
+                self.sidebar_indicator.set(0, now);
+                self.sidebar_lib_reveal.set(true, &self.look);
+            }
+            Section::Favorites => {
+                self.sidebar_indicator.set(1, now);
+                self.sidebar_lib_reveal.set(true, &self.look);
+            }
+            Section::Videos => {
+                self.sidebar_indicator.set(2, now);
+                self.sidebar_lib_reveal.set(true, &self.look);
+            }
+            Section::Albums | Section::Album(_) => {
+                self.sidebar_lib_reveal.set(false, &self.look);
+            }
+        }
+        if let (Some(kind), Some(leaving)) = (mobile_kind, leaving) {
+            self.browse_move = Some(BrowseMove {
+                clock: self.look.tween(motion::SLIDE),
+                kind,
+                leaving_section: prev_section,
+                leaving,
+            });
+        } else if self.wide {
+            self.section_enter.rise(&self.look);
+        }
         self.scroll_away = ScrollAway::default();
         let _ = self.decoder.try_send(DecodeRequest::ClearThumbnails);
         self.asked_thumbnails.borrow_mut().clear();
@@ -790,6 +931,8 @@ impl Gallery {
 
     pub(super) fn toggle_sort(&mut self, cx: &mut Context<Self>) {
         self.newest_first = !self.newest_first;
+        self.section_enter
+            .start(0.0, 10.0, 0.35, motion::IN, &self.look);
         self.rebuild_visible();
         self.grid_list.reset(self.grid_rows.len());
         self.notify_browse(cx);
@@ -800,7 +943,21 @@ impl Gallery {
             return;
         }
         self.density = density;
+        self.section_enter
+            .start(0.0, 8.0, 0.45, motion::OUT, &self.look);
         self.notify_browse(cx);
+    }
+
+    pub(super) fn open_sheet(&mut self, sheet: Sheet, cx: &mut Context<Self>) {
+        self.sheet.open(sheet, &self.look);
+        cx.notify();
+    }
+
+    pub(super) fn close_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.sheet.is_open() {
+            self.sheet.close(&self.look);
+            cx.notify();
+        }
     }
 
     pub(super) fn request_thumbnail(&self, path: &Path, kind: MediaKind) {
@@ -886,13 +1043,14 @@ impl Gallery {
     }
 
     pub(super) fn show_notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let until = Instant::now() + NOTICE_DURATION;
-        self.notice = Some((text.into(), until));
+        self.notice_seq = self.notice_seq.wrapping_add(1);
+        let seq = self.notice_seq;
+        self.notice.show(text.into(), &self.look);
         self._notice_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NOTICE_DURATION).await;
             let _ = this.update(cx, |view, cx| {
-                if view.notice.as_ref().is_some_and(|(_, at)| *at <= Instant::now()) {
-                    view.notice = None;
+                if view.notice_seq == seq {
+                    view.notice.dismiss(&view.look);
                     cx.notify();
                 }
             });
@@ -940,8 +1098,7 @@ impl Gallery {
                 .background_spawn(async move { crate::external::image_editors(&p) })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.sheet = Some(Sheet::ExternalEditors { path, apps });
-                cx.notify();
+                view.open_sheet(Sheet::ExternalEditors { path, apps }, cx);
             });
         })
         .detach();
@@ -953,7 +1110,7 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sheet = None;
+        self.sheet.close(&self.look);
         if let Err(error) = library::delete_media(&path) {
             self.show_notice(
                 fill("Not deleted: {error}", &[("error", &error.to_string())]),
@@ -991,10 +1148,10 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = &mut self.editor {
+        if let Some(editor) = self.editor.active_mut() {
             editor.saving = true;
         }
-        self.sheet = None;
+        self.sheet.close(&self.look);
         cx.notify();
         self._save = cx.spawn_in(window, async move |this, cx| {
             let src = source.clone();
@@ -1018,7 +1175,7 @@ impl Gallery {
                     view.start_scan(window, cx);
                 }
                 Err(error) => {
-                    if let Some(editor) = &mut view.editor {
+                    if let Some(editor) = view.editor.active_mut() {
                         editor.saving = false;
                     }
                     view.show_notice(
@@ -1033,18 +1190,16 @@ impl Gallery {
     // ---- Keyboard actions ----
 
     pub(super) fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_some() {
-            self.sheet = None;
-            cx.notify();
+        if self.sheet.is_open() {
+            self.close_sheet(cx);
             return;
         }
-        if let Some(editor) = &self.editor {
+        if let Some(editor) = self.editor.active() {
             if editor.saving {
                 return;
             }
             if !editor.spec.is_identity() {
-                self.sheet = Some(Sheet::ConfirmDiscard);
-                cx.notify();
+                self.open_sheet(Sheet::ConfirmDiscard, cx);
                 return;
             }
             self.close_editor(window, cx);
@@ -1082,13 +1237,13 @@ impl Gallery {
     }
 
     fn prev_media(&mut self, _: &PrevMedia, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.is_none() && self.sheet.is_none() {
+        if !self.editor.is_open() && !self.sheet.is_open() {
             self.viewer_step(-1, window, cx);
         }
     }
 
     fn next_media(&mut self, _: &NextMedia, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.is_none() && self.sheet.is_none() {
+        if !self.editor.is_open() && !self.sheet.is_open() {
             self.viewer_step(1, window, cx);
         }
     }
@@ -1099,7 +1254,7 @@ impl Gallery {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.is_some() || self.sheet.is_some() {
+        if self.editor.is_open() || self.sheet.is_open() {
             return;
         }
         if let Some(path) = self.viewer_current_path() {
@@ -1108,7 +1263,7 @@ impl Gallery {
     }
 
     fn toggle_info_action(&mut self, _: &ToggleInfo, _: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.is_some() {
+        if self.editor.is_open() {
             return;
         }
         self.toggle_viewer_info(cx);
@@ -1120,7 +1275,7 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.is_some() || self.sheet.is_some() {
+        if self.editor.is_open() || self.sheet.is_open() {
             return;
         }
         if let Some(item) = self.viewer_current_item()
@@ -1132,17 +1287,16 @@ impl Gallery {
     }
 
     fn delete_current_action(&mut self, _: &DeleteCurrent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.is_some() || self.sheet.is_some() {
+        if self.editor.is_open() || self.sheet.is_open() {
             return;
         }
         if let Some(path) = self.viewer_current_path() {
-            self.sheet = Some(Sheet::Delete(path));
-            cx.notify();
+            self.open_sheet(Sheet::Delete(path), cx);
         }
     }
 
     fn zoom_in_action(&mut self, _: &ZoomIn, window: &mut Window, cx: &mut Context<Self>) {
-        if self.viewer.is_some() && self.editor.is_none() {
+        if self.viewer.is_some() && !self.editor.is_open() {
             self.viewer_zoom_step(1.35, window, cx);
         } else if self.viewer.is_none() && self.wide {
             self.set_density(self.density.larger(), cx);
@@ -1150,7 +1304,7 @@ impl Gallery {
     }
 
     fn zoom_out_action(&mut self, _: &ZoomOut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.viewer.is_some() && self.editor.is_none() {
+        if self.viewer.is_some() && !self.editor.is_open() {
             self.viewer_zoom_step(1.0 / 1.35, window, cx);
         } else if self.viewer.is_none() && self.wide {
             self.set_density(self.density.smaller(), cx);
@@ -1158,7 +1312,7 @@ impl Gallery {
     }
 
     fn zoom_reset_action(&mut self, _: &ZoomReset, window: &mut Window, cx: &mut Context<Self>) {
-        if self.viewer.is_some() && self.editor.is_none() {
+        if self.viewer.is_some() && !self.editor.is_open() {
             self.viewer_zoom_reset(window, cx);
         } else if self.viewer.is_none() && self.wide {
             self.set_density(Density::Balanced, cx);
@@ -1166,15 +1320,10 @@ impl Gallery {
     }
 
     fn focus_search_action(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
-        if self.viewer.is_none() && self.editor.is_none() {
+        if self.viewer.is_none() && !self.editor.is_open() {
             let handle = self.search.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
         }
-    }
-
-    pub(super) fn tab_slide_progress(&self, now: Instant) -> Option<(usize, usize, f32)> {
-        self.tab_slide
-            .map(|(from, to, tween)| (from, to, denial_look::decelerate(tween.progress(now))))
     }
 
     /// Updates responsive column counts when viewport width or density changes.
@@ -1235,10 +1384,22 @@ impl Gallery {
         }
     }
 
-    fn animating(&self, now: Instant) -> bool {
+    fn browse_animating(&self, now: Instant) -> bool {
         self.keyboard.running(now)
-            || self.tab_slide.is_some_and(|(_, _, t)| t.running(now))
+            || self.browse_move.is_some()
+            || self.tab_indicator.running()
+            || self.sidebar_indicator.running()
+            || self.sidebar_lib_reveal.running(now)
+            || self.section_enter.running(now)
+            || !self.thumb_fade.is_empty()
+    }
+
+    fn animating(&self, now: Instant) -> bool {
+        self.browse_animating(now)
             || self.viewer.as_ref().is_some_and(|v| v.animating(now))
+            || self.editor.running(now)
+            || self.sheet.running(now)
+            || self.notice.running(now)
     }
 
     fn render_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -1262,15 +1423,35 @@ impl Render for Gallery {
         let prev_wide = self.wide;
         let prev_cols = self.grid_columns;
         self.sync_layout_metrics(width);
-        if self.wide != prev_wide || self.grid_columns != prev_cols {
+
+        let was_browse_anim = self.browse_animating(now);
+        self.tab_indicator.advance(now);
+        self.sidebar_indicator.advance(now);
+        self.sidebar_lib_reveal.tick(now);
+        self.section_enter.tick(now);
+        if self
+            .browse_move
+            .as_ref()
+            .is_some_and(|m| !m.clock.running(now))
+        {
+            self.browse_move = None;
+        }
+        self.thumb_fade.retain(|_, tween| tween.running(now));
+        let now_browse_anim = self.browse_animating(now);
+
+        if self.wide != prev_wide
+            || self.grid_columns != prev_cols
+            || was_browse_anim
+            || now_browse_anim
+        {
             self.browse_layer.update(cx, |_, cx| cx.notify());
         }
-        if self.tab_slide.is_some_and(|(_, _, t)| !t.running(now)) {
-            self.tab_slide = None;
-            self.browse_layer.update(cx, |_, cx| cx.notify());
-        } else if self.tab_slide.is_some() || self.keyboard.running(now) {
-            self.browse_layer.update(cx, |_, cx| cx.notify());
+
+        if let Some(mut closed) = self.editor.tick(now) {
+            closed.drop_resources(window);
         }
+        self.sheet.tick(now);
+        self.notice.tick(now);
 
         if self.viewer.as_ref().is_some_and(|v| v.close_finished(now)) {
             self.finish_close_viewer(window);
@@ -1279,8 +1460,10 @@ impl Render for Gallery {
         let look = self.look.clone();
         denial_look_gpui::motion::drive(window, self.animating(now));
 
-        let notice = self.notice.as_ref().map(|(text, _)| {
-            let bottom = if self.editor.is_some() {
+        let notice = self.notice.value().map(|text| {
+            let p = self.notice.progress(now);
+            let dy = self.notice.offset(now);
+            let bottom = if self.editor.is_visible() {
                 denial_look::mobile::GESTURE_INSET + 128.0
             } else if self.viewer.is_some() {
                 denial_look::mobile::GESTURE_INSET + 72.0
@@ -1293,17 +1476,19 @@ impl Render for Gallery {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(bottom))
+                .bottom(px(bottom - dy))
+                .opacity(p)
                 .flex()
                 .justify_center()
                 .child(denial_look_gpui::chip(&look).child(text.clone()))
         });
 
-        let key_ctx = if self.viewer.is_some() && self.editor.is_none() && self.sheet.is_none() {
-            "Gallery GalleryViewer"
-        } else {
-            "Gallery"
-        };
+        let key_ctx =
+            if self.viewer.is_some() && !self.editor.is_open() && !self.sheet.is_open() {
+                "Gallery GalleryViewer"
+            } else {
+                "Gallery"
+            };
 
         div()
             .size_full()
@@ -1335,10 +1520,10 @@ impl Render for Gallery {
             )
             .children(
                 self.editor
-                    .is_some()
+                    .is_visible()
                     .then(|| self.render_editor(window, now, cx)),
             )
             .children(notice)
-            .children(self.sheet.is_some().then(|| self.render_sheet(cx)))
+            .children(self.sheet.is_visible().then(|| self.render_sheet(now, cx)))
     }
 }

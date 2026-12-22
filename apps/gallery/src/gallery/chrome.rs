@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TAB_BAR, TOUCH};
 use denial_look::words::tr;
-use denial_look::{INSET, floating, lerp_rgb};
+use denial_look::{INSET, decelerate, floating, lerp_rgb, motion};
 use denial_look_gpui::{
     Icon, bar_fill, color, control_fill, control_radius, glass_group, icon, island, solid,
 };
@@ -18,7 +18,7 @@ use super::parts::{
     ICON_SIZE, glyph_button, hover_bg, icon_button, item_count_label, media_summary, pressed_bg,
     secondary,
 };
-use super::{Density, Gallery, SIDEBAR_WIDTH, Section, Tab};
+use super::{BrowseKind, Density, Gallery, SIDEBAR_WIDTH, Section, Tab};
 use crate::icons::{Glyph, glyph};
 
 const PILL_WIDTH: f32 = 56.0;
@@ -40,10 +40,12 @@ impl Gallery {
         cx: &mut Context<Self>,
     ) -> Div {
         let main_width = (width - SIDEBAR_WIDTH).max(320.0);
+        let (dx, dy) = self.section_enter.offset(now);
+        let opacity = self.section_enter.opacity(now);
         div()
             .size_full()
             .flex()
-            .child(self.render_sidebar(cx))
+            .child(self.render_sidebar(now, cx))
             .child(
                 div()
                     .flex_1()
@@ -51,12 +53,23 @@ impl Gallery {
                     .h_full()
                     .relative()
                     .overflow_hidden()
-                    .child(self.render_main_content(main_width, now, cx))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .left(px(dx))
+                            .top(px(dy))
+                            .opacity(opacity)
+                            .child(self.render_main_content(main_width, now, cx)),
+                    )
                     .child(self.render_wide_top_bar(cx)),
             )
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
+    fn render_sidebar(&self, now: Instant, cx: &mut Context<Self>) -> Div {
+        const LIB_ROW_H: f32 = 42.0;
+        const LIB_GAP: f32 = 2.0;
+        const LIB_PAD: f32 = 6.0;
         let look = self.look.clone();
         let total = self.items.len();
         let fav_count = self.items.iter().filter(|i| i.favorite).count();
@@ -94,7 +107,15 @@ impl Gallery {
                     }))
             }));
 
+        let no_query = self.query.is_empty();
+        let pill_pos = self.sidebar_indicator.value();
+        let pill_alpha = if no_query {
+            self.sidebar_lib_reveal.progress(now)
+        } else {
+            0.0
+        };
         let nav_row = |id: &'static str,
+                       index: usize,
                        active: bool,
                        leading: gpui::AnyElement,
                        label: &'static str,
@@ -103,22 +124,19 @@ impl Gallery {
                        cx: &mut Context<Self>| {
             let hover = hover_bg(&look);
             let pressed = pressed_bg(&look);
-            let active_bg = color(look.accent, 0.16);
-            let text_ink = if active {
-                solid(look.accent_text)
-            } else {
-                solid(look.palette.foreground)
-            };
+            let under = ((1.0 - (pill_pos - index as f32).abs()).clamp(0.0, 1.0)) * pill_alpha;
+            let text_ink = solid(lerp_rgb(look.palette.foreground, look.accent_text, under));
+            let count_ink = solid(lerp_rgb(look.palette.secondary, look.accent_text, under));
             div()
                 .id(id)
-                .h(px(42.))
+                .relative()
+                .h(px(LIB_ROW_H))
                 .px(px(10.))
                 .rounded(control_radius(&look))
                 .flex()
                 .items_center()
                 .gap(px(10.))
                 .cursor_pointer()
-                .when(active, |row| row.bg(active_bg))
                 .when(!active, move |row| {
                     row.hover(move |r| r.bg(hover))
                         .active(move |r| r.bg(pressed))
@@ -144,32 +162,58 @@ impl Gallery {
                 .child(
                     div()
                         .text_size(px(12.))
-                        .text_color(if active { text_ink } else { secondary(&look) })
+                        .text_color(count_ink)
                         .child(count.to_string()),
                 )
         };
 
-        let no_query = self.query.is_empty();
         let photos_active = no_query && self.section == Section::Photos;
         let favs_active = no_query && self.section == Section::Favorites;
         let videos_active = no_query && self.section == Section::Videos;
+        let lib_pill = (pill_alpha > 0.001).then(|| {
+            div()
+                .absolute()
+                .left(px(LIB_PAD))
+                .right(px(LIB_PAD))
+                .top(px(LIB_PAD + pill_pos * (LIB_ROW_H + LIB_GAP)))
+                .h(px(LIB_ROW_H))
+                .rounded(control_radius(&look))
+                .bg(color(look.accent, 0.16 * pill_alpha))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(3.))
+                        .top(px(9.))
+                        .bottom(px(9.))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(solid(look.accent))
+                        .opacity(pill_alpha),
+                )
+        });
+        let photos_under = (1.0 - pill_pos.abs()).clamp(0.0, 1.0) * pill_alpha;
+        let favs_under = (1.0 - (pill_pos - 1.0).abs()).clamp(0.0, 1.0) * pill_alpha;
+        let videos_under = (1.0 - (pill_pos - 2.0).abs()).clamp(0.0, 1.0) * pill_alpha;
 
         let library_island = island(&look)
-            .p(px(6.))
+            .relative()
+            .p(px(LIB_PAD))
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(px(LIB_GAP))
+            .children(lib_pill)
             .child(nav_row(
                 "nav-photos",
+                0,
                 photos_active,
                 icon(
                     Icon::Photos,
                     px(19.),
-                    solid(if photos_active {
-                        look.accent_text
-                    } else {
-                        look.palette.secondary
-                    }),
+                    solid(lerp_rgb(
+                        look.palette.secondary,
+                        look.accent_text,
+                        photos_under,
+                    )),
                 )
                 .into_any_element(),
                 "Photos",
@@ -179,11 +223,30 @@ impl Gallery {
             ))
             .child(nav_row(
                 "nav-favorites",
+                1,
                 favs_active,
                 if favs_active {
-                    glyph(Glyph::HeartFilled, px(19.), solid(look.accent_text)).into_any_element()
+                    glyph(
+                        Glyph::HeartFilled,
+                        px(19.),
+                        solid(lerp_rgb(
+                            look.palette.secondary,
+                            look.accent_text,
+                            favs_under,
+                        )),
+                    )
+                    .into_any_element()
                 } else {
-                    icon(Icon::Heart, px(19.), solid(look.palette.secondary)).into_any_element()
+                    icon(
+                        Icon::Heart,
+                        px(19.),
+                        solid(lerp_rgb(
+                            look.palette.secondary,
+                            look.accent_text,
+                            favs_under,
+                        )),
+                    )
+                    .into_any_element()
                 },
                 "Favorites",
                 fav_count,
@@ -192,15 +255,16 @@ impl Gallery {
             ))
             .child(nav_row(
                 "nav-videos",
+                2,
                 videos_active,
                 glyph(
                     Glyph::Video,
                     px(19.),
-                    solid(if videos_active {
-                        look.accent_text
-                    } else {
-                        look.palette.secondary
-                    }),
+                    solid(lerp_rgb(
+                        look.palette.secondary,
+                        look.accent_text,
+                        videos_under,
+                    )),
                 )
                 .into_any_element(),
                 "Videos",
@@ -453,27 +517,61 @@ impl Gallery {
         cx: &mut Context<Self>,
     ) -> Div {
         self.follow_scroll();
-        let on_tabs = !matches!(self.section, Section::Album(_));
+        let mut screens = Vec::new();
+        if let Some(moving) = &self.browse_move {
+            let ((lx, lop), (sx, sop), shown_over) = moving.places(now);
+            let leaving_pane = div()
+                .id("browse-leaving")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(lx * width))
+                .w(px(width))
+                .opacity(lop)
+                .child(self.render_leaving_browse(&moving.leaving, width, now, cx));
+            let shown_pane = div()
+                .id("browse-shown")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(sx * width))
+                .w(px(width))
+                .opacity(sop)
+                .child(self.render_main_content(width, now, cx));
+            if shown_over {
+                screens.extend([leaving_pane, shown_pane]);
+            } else {
+                screens.extend([shown_pane, leaving_pane]);
+            }
+        } else {
+            let (dx, dy) = self.section_enter.offset(now);
+            let opacity = self.section_enter.opacity(now);
+            screens.push(
+                div()
+                    .id("browse-shown")
+                    .absolute()
+                    .inset_0()
+                    .left(px(dx))
+                    .top(px(dy))
+                    .opacity(opacity)
+                    .child(self.render_main_content(width, now, cx)),
+            );
+        }
+
         div()
             .size_full()
             .relative()
             .overflow_hidden()
-            .child(self.render_main_content(width, now, cx))
-            .child(self.render_mobile_top_bar(cx))
-            .children(on_tabs.then(|| self.render_mobile_tab_bar(width, now, cx)))
+            .children(screens)
+            .child(self.render_mobile_top_bar(now, cx))
+            .children(self.render_mobile_tab_bar(width, now, cx))
     }
 
-    fn render_mobile_top_bar(&self, cx: &mut Context<Self>) -> Div {
+    fn mobile_top_contents(&self, section: &Section, cx: &mut Context<Self>) -> Div {
         let look = self.look.clone();
-        let away = if self.query.is_empty() && !matches!(self.section, Section::Album(_)) {
-            self.scroll_away.away()
-        } else {
-            0.0
-        };
-
-        let content = match &self.section {
+        match section {
             Section::Album(_) => {
-                let (title, subtitle) = self.section_header();
+                let (title, subtitle) = self.section_header_for(section);
                 div()
                     .size_full()
                     .flex()
@@ -553,7 +651,7 @@ impl Gallery {
                         })),
                 ),
             Section::Favorites if self.query.is_empty() => {
-                let (_, subtitle) = self.section_header();
+                let (_, subtitle) = self.section_header_for(section);
                 div()
                     .size_full()
                     .flex()
@@ -633,7 +731,52 @@ impl Gallery {
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sort(cx)))
                 })),
+        }
+    }
+
+    fn render_mobile_top_bar(&self, now: Instant, cx: &mut Context<Self>) -> Div {
+        let look = self.look.clone();
+        let away = if self.query.is_empty() && !matches!(self.section, Section::Album(_)) {
+            self.scroll_away.away()
+        } else {
+            0.0
         };
+
+        let mut group = glass_group(&look).size_full().relative().overflow_hidden();
+        if let Some(moving) = &self.browse_move {
+            let out = moving.clock.segment(0, motion::GROUP_OUT).progress(now);
+            let come = decelerate(
+                moving
+                    .clock
+                    .segment(motion::GROUP_IN_DELAY, motion::GROUP_IN)
+                    .progress(now),
+            );
+            group = group
+                .child(
+                    div()
+                        .id("top-leaving")
+                        .absolute()
+                        .inset_0()
+                        .opacity(1.0 - out)
+                        .child(self.mobile_top_contents(&moving.leaving_section, cx)),
+                )
+                .child(
+                    div()
+                        .id("top-shown")
+                        .absolute()
+                        .inset_0()
+                        .opacity(come)
+                        .child(self.mobile_top_contents(&self.section, cx)),
+                );
+        } else {
+            group = group.child(
+                div()
+                    .id("top-shown")
+                    .absolute()
+                    .inset_0()
+                    .child(self.mobile_top_contents(&self.section, cx)),
+            );
+        }
 
         div()
             .absolute()
@@ -641,16 +784,32 @@ impl Gallery {
             .left(px(INSET))
             .right(px(INSET))
             .h(px(GROUP_HEIGHT))
-            .child(glass_group(&look).size_full().child(content))
+            .child(group)
     }
 
-    fn render_mobile_tab_bar(&self, width: f32, now: Instant, cx: &mut Context<Self>) -> Div {
+    fn render_mobile_tab_bar(&self, width: f32, now: Instant, cx: &mut Context<Self>) -> Option<Div> {
+        let on_tabs = !matches!(self.section, Section::Album(_));
+        let down = match &self.browse_move {
+            Some(moving) => match moving.kind {
+                BrowseKind::OpenAlbum => moving.done(now),
+                BrowseKind::BackFromAlbum => 1.0 - moving.done(now),
+                BrowseKind::Tabs { .. } => 0.0,
+            },
+            None => {
+                if on_tabs {
+                    0.0
+                } else {
+                    1.0
+                }
+            }
+        };
+        if down >= 1.0 {
+            return None;
+        }
+
         let look = self.look.clone();
         let palette = &look.palette;
-        let pill = match self.tab_slide_progress(now) {
-            Some((from, to, t)) => from as f32 + (to as f32 - from as f32) * t,
-            None => self.tab.index() as f32,
-        };
+        let pill = self.tab_indicator.value();
         let cell = width / TABS.len() as f32;
         let mut tabs = div().relative().h(px(TAB_BAR)).flex().child(
             div()
@@ -667,11 +826,7 @@ impl Gallery {
             let selected = self.tab == tab;
             let under = (1.0 - (pill - index as f32).abs()).clamp(0.0, 1.0);
             let glyph_ink = lerp_rgb(palette.secondary, look.on_accent, under);
-            let label_ink = if selected {
-                palette.foreground
-            } else {
-                palette.secondary
-            };
+            let label_ink = lerp_rgb(palette.secondary, palette.foreground, under);
             tabs = tabs.child(
                 div()
                     .id(label)
@@ -708,28 +863,34 @@ impl Gallery {
             );
         }
 
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .occlude()
-            .backdrop_blur(px(floating::BACKDROP_BLUR))
-            .bg(bar_fill(&look))
-            .border_t(px(floating::EDGE_WIDTH))
-            .border_color(color(palette.foreground, palette.edge_alpha))
-            .pb(px(GESTURE_INSET))
-            .child(tabs)
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(-(TAB_BAR + GESTURE_INSET) * down))
+                .occlude()
+                .backdrop_blur(px(floating::BACKDROP_BLUR))
+                .bg(bar_fill(&look))
+                .border_t(px(floating::EDGE_WIDTH))
+                .border_color(color(palette.foreground, palette.edge_alpha))
+                .pb(px(GESTURE_INSET))
+                .child(tabs),
+        )
     }
 
     pub(super) fn section_header(&self) -> (String, String) {
+        self.section_header_for(&self.section)
+    }
+
+    fn section_header_for(&self, section: &Section) -> (String, String) {
         if !self.query.is_empty() {
             return (
                 tr("Search").to_owned(),
                 media_summary(&self.items, &self.visible),
             );
         }
-        let title = match &self.section {
+        let title = match section {
             Section::Photos => tr("Photos").to_owned(),
             Section::Favorites => tr("Favorites").to_owned(),
             Section::Videos => tr("Videos").to_owned(),
@@ -739,13 +900,10 @@ impl Gallery {
                 .iter()
                 .find(|a| &a.path == path)
                 .map(|a| a.name.to_string())
-                .or_else(|| {
-                    path.file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                })
+                .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| tr("Albums").to_owned()),
         };
-        let subtitle = if self.section == Section::Albums {
+        let subtitle = if *section == Section::Albums {
             item_count_label(self.albums.len())
         } else {
             media_summary(&self.items, &self.visible)

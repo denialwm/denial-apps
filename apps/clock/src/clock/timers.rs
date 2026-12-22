@@ -5,18 +5,20 @@
 //! adding a minute, resetting, and deleting are emitted up to `Clock` so
 //! `denial-clockd` owns every timer and arms `s2idle` hardware RTC wake.
 
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use denial_clock::model::{AlarmTone, TimerEntry};
 use denial_clock::schedule::{format_duration_ms, format_time, now_epoch_ms};
 use denial_clock::tz::local_datetime;
-use denial_look::Look;
 use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP, TOUCH};
 use denial_look::words::{fill, tr};
+use denial_look::{Look, Tween, ease_out_cubic, lerp, lerp_rgb, motion as look_motion};
 use denial_look_gpui::input::TextInput;
 use denial_look_gpui::{
-    Icon, Item, control_fill, control_radius, island, island_list, keep_count, list_state, solid,
+    Icon, Item, control_fill, control_radius, island, island_list, keep_count, list_state, motion,
+    solid,
 };
 use gpui::{
     Context, Entity, EventEmitter, FontWeight, ListState, SharedString, Task, Window, canvas, div,
@@ -59,6 +61,7 @@ pub struct TimersView {
     pub bottom_pad: f32,
     haptics: Haptics,
     timers: Vec<TimerEntry>,
+    appear: HashMap<String, Tween>,
     list: ListState,
     hours: u8,
     minutes: u8,
@@ -85,6 +88,7 @@ impl TimersView {
             bottom_pad: 0.0,
             haptics,
             timers: Vec::new(),
+            appear: HashMap::new(),
             list: list_state(1),
             hours: 0,
             minutes: 5,
@@ -106,6 +110,15 @@ impl TimersView {
         if self.timers == timers {
             return;
         }
+        let had_any = !self.timers.is_empty();
+        for timer in &timers {
+            if had_any && !self.timers.iter().any(|old| old.id == timer.id) {
+                self.appear
+                    .insert(timer.id.clone(), self.look.tween(look_motion::NEW_MESSAGE));
+            }
+        }
+        self.appear
+            .retain(|id, _| timers.iter().any(|t| &t.id == id));
         let any_running = timers.iter().any(|t| t.running);
         self.timers = timers;
         // Item 0..timers.len() are active timers; last item is the creator card.
@@ -185,8 +198,12 @@ impl TimersView {
         });
     }
 
-    fn timer_card(&self, timer: &TimerEntry, cx: &mut Context<Self>) -> gpui::Div {
+    fn timer_card(&self, timer: &TimerEntry, now: Instant, cx: &mut Context<Self>) -> gpui::Div {
         let look = self.look.clone();
+        let appear = self
+            .appear
+            .get(&timer.id)
+            .map_or(1.0, |tween| ease_out_cubic(tween.progress(now)));
         let now_ms = now_epoch_ms();
         let rem_ms = timer.remaining_at(now_ms);
         let frac = timer.progress_at(now_ms);
@@ -308,34 +325,40 @@ impl TimersView {
                 },
             ));
 
-        island(&look)
-            .p(px(16.))
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .child(ring)
+        div()
+            .relative()
+            .top(px(look_motion::NEW_MESSAGE_RISE * (1.0 - appear)))
+            .opacity(appear)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
+                island(&look)
+                    .p(px(16.))
                     .flex()
-                    .flex_col()
-                    .gap(px(6.))
+                    .items_center()
+                    .gap(px(16.))
+                    .child(ring)
                     .child(
                         div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .text_color(solid(look.palette.foreground))
-                            .child(title),
-                    )
-                    .children(end_note.map(|note| {
-                        div()
-                            .text_size(px(13.))
-                            .text_color(secondary(&look))
-                            .child(note)
-                    }))
-                    .child(div().pt(px(4.)).child(actions)),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .text_color(solid(look.palette.foreground))
+                                    .child(title),
+                            )
+                            .children(end_note.map(|note| {
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(secondary(&look))
+                                    .child(note)
+                            }))
+                            .child(div().pt(px(4.)).child(actions)),
+                    ),
             )
     }
 
@@ -397,34 +420,44 @@ impl TimersView {
             u64::from(self.hours) * 3600 + u64::from(self.minutes) * 60 + u64::from(self.seconds);
 
         let mut presets = div().flex().flex_wrap().gap(px(8.));
+        let pill_h = if self.wide { 34.0 } else { 40.0 };
+        let ctrl = control_fill(&look);
+        let accent = look.accent;
+        let on_accent = look.on_accent;
+        let fg = look.palette.foreground;
         for (label, secs) in PRESETS {
             let selected = current_secs == secs;
+            let pill = motion::eased(("preset-fill", secs), &look, selected, move |t| {
+                let a = ctrl.to_rgb();
+                let b = solid(accent).to_rgb();
+                let bg: gpui::Hsla = gpui::Rgba {
+                    r: lerp(a.r, b.r, t),
+                    g: lerp(a.g, b.g, t),
+                    b: lerp(a.b, b.b, t),
+                    a: lerp(a.a, b.a, t),
+                }
+                .into();
+                div()
+                    .h(px(pill_h))
+                    .px(px(14.))
+                    .rounded_full()
+                    .bg(bg)
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(solid(lerp_rgb(fg, on_accent, t)))
+                    .flex()
+                    .items_center()
+                    .child(label)
+            });
             presets = presets.child(
                 div()
                     .id(("preset", secs))
-                    .h(px(if self.wide { 34. } else { 40. }))
-                    .px(px(14.))
-                    .rounded_full()
-                    .bg(if selected {
-                        solid(look.accent)
-                    } else {
-                        control_fill(&look)
-                    })
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if selected {
-                        solid(look.on_accent)
-                    } else {
-                        solid(look.palette.foreground)
-                    })
-                    .flex()
-                    .items_center()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.apply_preset(secs, cx);
                     }))
-                    .child(label),
+                    .child(pill),
             );
         }
 
@@ -506,7 +539,11 @@ impl TimersView {
 }
 
 impl Render for TimersView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        self.appear.retain(|_, tween| tween.running(now));
+        motion::drive(window, !self.appear.is_empty());
+
         let look = self.look.clone();
         if self.wide {
             let left = div()
@@ -521,8 +558,8 @@ impl Render for TimersView {
                 self.top_pad,
                 self.bottom_pad,
                 cx,
-                |view, ix, _, cx| match view.timers.get(ix) {
-                    Some(timer) => Item::apart(view.timer_card(timer, cx)),
+                move |view, ix, _, cx| match view.timers.get(ix) {
+                    Some(timer) => Item::apart(view.timer_card(timer, now, cx)),
                     None => Item::None,
                 },
             ));
@@ -540,9 +577,9 @@ impl Render for TimersView {
             self.top_pad,
             self.bottom_pad,
             cx,
-            |view, ix, _, cx| {
+            move |view, ix, _, cx| {
                 if let Some(timer) = view.timers.get(ix) {
-                    Item::apart(view.timer_card(timer, cx))
+                    Item::apart(view.timer_card(timer, now, cx))
                 } else if ix == view.timers.len() {
                     Item::apart(view.creator_card(cx))
                 } else {

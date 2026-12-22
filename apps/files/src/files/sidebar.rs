@@ -3,10 +3,11 @@
 //! titles), and as the Browse tab on mobile phones (with section chips).
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP, TOUCH};
 use denial_look::words::tr;
-use denial_look::{HOVER_FILL, INSET, PRESSED_FILL};
+use denial_look::{HOVER_FILL, INSET, PRESSED_FILL, lerp_rgb};
 use denial_look_gpui::{Icon, color, control_fill, control_radius, icon, island, solid};
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, canvas, div, prelude::*, px};
 
@@ -20,8 +21,8 @@ pub const SIDEBAR_WIDTH: f32 = 252.0;
 impl Files {
     /// Desktop left sidebar pane aligned flush with the top bar's left edge
     /// (`CONTENT_EDGE`) and top-aligned with the file list/grid island.
-    pub(super) fn desktop_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let sections = self.navigation_sections(true, cx);
+    pub(super) fn desktop_sidebar(&self, now: Instant, cx: &mut Context<Self>) -> Div {
+        let sections = self.navigation_sections(true, now, cx);
         div()
             .w(px(SIDEBAR_WIDTH))
             .flex_none()
@@ -51,8 +52,13 @@ impl Files {
     }
 
     /// Mobile Browse tab: storage overview, places, bookmarks and volumes.
-    pub(super) fn mobile_browse_screen(&self, bottom: f32, cx: &mut Context<Self>) -> AnyElement {
-        let sections = self.navigation_sections(false, cx);
+    pub(super) fn mobile_browse_screen(
+        &self,
+        bottom: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let sections = self.navigation_sections(false, now, cx);
         div()
             .cull_offscreen()
             .replay_scroll(|_, _, _| false)
@@ -71,10 +77,16 @@ impl Files {
             .into_any_element()
     }
 
-    fn navigation_sections(&self, wide: bool, cx: &mut Context<Self>) -> Vec<Div> {
+    fn navigation_sections(&self, wide: bool, now: Instant, cx: &mut Context<Self>) -> Vec<Div> {
         let look = &self.look;
         let sep = color(look.palette.separator, look.palette.separator_alpha);
         let mut sections = Vec::new();
+        let pill = self.places_indicator.value();
+        let highlight_p = if wide {
+            self.places_highlight.progress(now)
+        } else {
+            0.0
+        };
 
         // 1. Places island (Home, user folders, Recent, Trash).
         let mut places_rows: Vec<Stateful<Div>> = Vec::new();
@@ -82,6 +94,11 @@ impl Files {
         for (ix, place) in self.places.iter().enumerate() {
             let loc = Location::Folder(place.path.clone());
             let active = wide && self.location == loc;
+            let under = if wide {
+                (1.0 - (pill - ix as f32).abs()).clamp(0.0, 1.0) * highlight_p
+            } else {
+                0.0
+            };
             let drop = wide.then(|| DropTarget::Folder(place.path.clone()));
             places_rows.push(self.nav_row(
                 ("place", ix),
@@ -89,6 +106,8 @@ impl Files {
                 place.label.clone(),
                 None,
                 active,
+                under,
+                wide,
                 drop,
                 ix == 0,
                 ix + 1 == total_places,
@@ -97,12 +116,20 @@ impl Files {
                 move |this, cx| this.open_from_sidebar(loc.clone(), cx),
             ));
         }
+        let recent_ix = self.places.len();
+        let recent_under = if wide {
+            (1.0 - (pill - recent_ix as f32).abs()).clamp(0.0, 1.0) * highlight_p
+        } else {
+            0.0
+        };
         places_rows.push(self.nav_row(
             "place-recent",
             Icon::Recent,
             tr("Recent").into(),
             None,
             wide && self.location == Location::Recent,
+            recent_under,
+            wide,
             None,
             false,
             false,
@@ -110,6 +137,12 @@ impl Files {
             cx,
             |this, cx| this.open_from_sidebar(Location::Recent, cx),
         ));
+        let trash_ix = self.places.len() + 1;
+        let trash_under = if wide {
+            (1.0 - (pill - trash_ix as f32).abs()).clamp(0.0, 1.0) * highlight_p
+        } else {
+            0.0
+        };
         let trash_badge = (self.trash_count > 0).then(|| self.trash_count.to_string().into());
         places_rows.push(self.nav_row(
             "place-trash",
@@ -117,6 +150,8 @@ impl Files {
             tr("Trash").into(),
             trash_badge,
             wide && self.location == Location::Trash,
+            trash_under,
+            wide,
             wide.then_some(DropTarget::Trash),
             false,
             true,
@@ -125,12 +160,21 @@ impl Files {
             |this, cx| this.open_from_sidebar(Location::Trash, cx),
         ));
 
-        let places_card = build_nav_island(look, sep, places_rows);
+        let places_card = build_places_island(
+            look,
+            sep,
+            places_rows,
+            (wide && highlight_p > 0.005).then_some((pill, highlight_p)),
+        );
+        let (op0, dy0) = self.launch.item(0, now);
         if wide {
-            sections.push(places_card);
+            sections.push(places_card.relative().top(px(dy0)).opacity(op0));
         } else {
             sections.push(
                 div()
+                    .relative()
+                    .top(px(dy0))
+                    .opacity(op0)
                     .flex()
                     .flex_col()
                     .gap(px(INSET))
@@ -160,6 +204,8 @@ impl Files {
                         label,
                         None,
                         active,
+                        if active { 1.0 } else { 0.0 },
+                        false,
                         drop,
                         ix == 0,
                         ix + 1 == count,
@@ -186,11 +232,15 @@ impl Files {
                 rows.push(row);
             }
             let bm_card = build_nav_island(look, sep, rows);
+            let (op, dy) = self.launch.item(sections.len(), now);
             if wide {
-                sections.push(bm_card);
+                sections.push(bm_card.relative().top(px(dy)).opacity(op));
             } else {
                 sections.push(
                     div()
+                        .relative()
+                        .top(px(dy))
+                        .opacity(op)
                         .flex()
                         .flex_col()
                         .gap(px(INSET))
@@ -306,11 +356,15 @@ impl Files {
                     );
                 mount_island = mount_island.child(row);
             }
+            let (op, dy) = self.launch.item(sections.len(), now);
             if wide {
-                sections.push(mount_island);
+                sections.push(mount_island.relative().top(px(dy)).opacity(op));
             } else {
                 sections.push(
                     div()
+                        .relative()
+                        .top(px(dy))
+                        .opacity(op)
                         .flex()
                         .flex_col()
                         .gap(px(INSET))
@@ -331,6 +385,8 @@ impl Files {
         label: SharedString,
         badge: Option<SharedString>,
         active: bool,
+        under: f32,
+        pill_driven: bool,
         drop: Option<DropTarget>,
         first: bool,
         last: bool,
@@ -346,6 +402,7 @@ impl Files {
             .as_ref()
             .is_some_and(|target| self.is_drop_hover(target));
         let drop_targets = self.drop_targets.clone();
+        let ink = lerp_rgb(look.palette.foreground, look.accent_text, under);
         div()
             .id(id)
             .relative()
@@ -360,7 +417,9 @@ impl Files {
                     .border(px(1.5))
                     .border_color(solid(look.accent))
             })
-            .when(!drop_hot && active, |r| r.bg(color(look.accent, 0.18)))
+            .when(!drop_hot && !pill_driven && active, |r| {
+                r.bg(color(look.accent, 0.18))
+            })
             .when(wide && !active && !drop_hot, |r| {
                 r.hover(move |s| s.bg(hover))
             })
@@ -383,31 +442,19 @@ impl Files {
                     .size_full(),
                 )
             })
-            .child(icon(
-                glyph,
-                px(19.),
-                solid(if active {
-                    look.accent_text
-                } else {
-                    look.palette.foreground
-                }),
-            ))
+            .child(icon(glyph, px(19.), solid(ink)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(14.))
-                    .font_weight(if active {
+                    .font_weight(if active || under > 0.5 {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .text_color(solid(if active {
-                        look.accent_text
-                    } else {
-                        look.palette.foreground
-                    }))
+                    .text_color(solid(ink))
                     .child(label),
             )
             .children(badge.map(|text| {
@@ -426,6 +473,34 @@ impl Files {
                 r.child(icon(Icon::Chevron, px(16.), secondary(look)))
             })
     }
+}
+
+fn build_places_island(
+    look: &denial_look::Look,
+    sep: gpui::Hsla,
+    rows: Vec<Stateful<Div>>,
+    pill: Option<(f32, f32)>,
+) -> Div {
+    let mut card = island(look).relative().flex().flex_col().overflow_hidden();
+    if let Some((pos, alpha)) = pill {
+        card = card.child(
+            div()
+                .absolute()
+                .left(px(4.))
+                .right(px(4.))
+                .top(px(pos * 43.0 + 3.0))
+                .h(px(36.))
+                .rounded(control_radius(look))
+                .bg(color(look.accent, 0.18 * alpha)),
+        );
+    }
+    for (ix, row) in rows.into_iter().enumerate() {
+        if ix > 0 {
+            card = card.child(div().h(px(1.)).ml(px(43.)).bg(sep));
+        }
+        card = card.child(row);
+    }
+    card
 }
 
 fn build_nav_island(look: &denial_look::Look, sep: gpui::Hsla, rows: Vec<Stateful<Div>>) -> Div {

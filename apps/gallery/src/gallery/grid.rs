@@ -6,14 +6,14 @@
 use std::time::Instant;
 
 use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, TAB_BAR, content_bottom};
-use denial_look::{INSET, MIN_RADIUS, palette};
+use denial_look::{INSET, MIN_RADIUS, decelerate, palette};
 use denial_look_gpui::{Icon, chip, color, control_fill, icon, island_run, solid};
 use gpui::{
     AnyElement, Context, Div, FontWeight, ObjectFit, canvas, div, img, list, prelude::*, px,
 };
 
 use super::parts::{empty_island, item_count_label, secondary};
-use super::{Gallery, GridRow, Section};
+use super::{Gallery, GridRow, LeavingBrowse, Section};
 use crate::icons::{Glyph, glyph};
 use crate::library::MediaKind;
 
@@ -99,10 +99,78 @@ impl Gallery {
             list(
                 self.grid_list.clone(),
                 cx.processor(move |this, ix: usize, _, cx| {
-                    this.render_grid_row(ix, pane_width, top_pad, bottom_pad, cx)
+                    this.render_grid_row(ix, pane_width, top_pad, bottom_pad, now, cx)
                 }),
             )
             .size_full(),
+        )
+    }
+
+    /// Renders the leaving mobile tab/album snapshot while a transition slides.
+    pub(super) fn render_leaving_browse(
+        &self,
+        leaving: &LeavingBrowse,
+        pane_width: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let look = &self.look;
+        let top_pad = self.content_top_inset();
+        let bottom_pad = self.content_bottom_inset(now);
+        match leaving {
+            LeavingBrowse::Albums => {
+                if self.albums.is_empty() && !self.scanning {
+                    return div()
+                        .absolute()
+                        .inset_0()
+                        .px(px(CONTENT_EDGE))
+                        .pt(px(top_pad + 12.0))
+                        .child(empty_island(
+                            look,
+                            Icon::Folder,
+                            "No albums yet",
+                            "Photos and videos from Pictures and Videos appear here.",
+                        ));
+                }
+                div().absolute().inset_0().child(
+                    list(
+                        self.albums_list.clone(),
+                        cx.processor(move |this, ix: usize, _, cx| {
+                            this.render_albums_row(ix, pane_width, top_pad, bottom_pad, cx)
+                        }),
+                    )
+                    .size_full(),
+                )
+            }
+            LeavingBrowse::Grid { list: list_state, .. } => div().absolute().inset_0().child(
+                list(
+                    list_state.clone(),
+                    cx.processor(move |this, ix: usize, _, cx| {
+                        this.render_leaving_grid_row(ix, pane_width, top_pad, bottom_pad, now, cx)
+                    }),
+                )
+                .size_full(),
+            ),
+        }
+    }
+
+    fn render_leaving_grid_row(
+        &self,
+        ix: usize,
+        pane_width: f32,
+        top_pad: f32,
+        bottom_pad: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(LeavingBrowse::Grid {
+            visible, grid_rows, ..
+        }) = self.browse_move.as_ref().map(|m| &m.leaving)
+        else {
+            return div().into_any_element();
+        };
+        self.render_grid_row_from(
+            visible, grid_rows, ix, pane_width, top_pad, bottom_pad, now, false, cx,
         )
     }
 
@@ -133,13 +201,40 @@ impl Gallery {
         pane_width: f32,
         top_pad: f32,
         bottom_pad: f32,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(row) = self.grid_rows.get(ix) else {
+        self.render_grid_row_from(
+            &self.visible,
+            &self.grid_rows,
+            ix,
+            pane_width,
+            top_pad,
+            bottom_pad,
+            now,
+            true,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_grid_row_from(
+        &self,
+        visible: &[usize],
+        grid_rows: &[GridRow],
+        ix: usize,
+        pane_width: f32,
+        top_pad: f32,
+        bottom_pad: f32,
+        now: Instant,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(row) = grid_rows.get(ix) else {
             return div().into_any_element();
         };
         let look = &self.look;
-        let last = ix + 1 == self.grid_rows.len();
+        let last = ix + 1 == grid_rows.len();
         let edge = if self.wide { INSET + 6.0 } else { CONTENT_EDGE };
         let gap = if self.wide {
             DESKTOP_TILE_GAP
@@ -200,50 +295,65 @@ impl Gallery {
                 let tile_side = ((inner_w - gap * (cols - 1) as f32) / cols as f32).max(48.0);
                 let radius = px(if self.wide { 8.0 } else { MIN_RADIUS + 1.0 });
                 let placeholder_bg = control_fill(look);
-                let next_is_tiles = matches!(self.grid_rows.get(ix + 1), Some(GridRow::Tiles(_)));
+                let next_is_tiles = matches!(grid_rows.get(ix + 1), Some(GridRow::Tiles(_)));
 
                 let mut cells = Vec::with_capacity(range.len());
                 for vis_idx in range.clone() {
-                    let Some(&item_idx) = self.visible.get(vis_idx) else {
+                    let Some(&item_idx) = visible.get(vis_idx) else {
                         continue;
                     };
-                    let item = &self.items[item_idx];
+                    let Some(item) = self.items.get(item_idx) else {
+                        continue;
+                    };
                     self.request_thumbnail(&item.path, item.kind);
                     let thumb = self.thumbnails.get(&item.path).cloned();
+                    let thumb_alpha = self
+                        .thumb_fade
+                        .get(&item.path)
+                        .map_or(1.0, |tween| decelerate(tween.progress(now)));
                     let is_video = item.kind == MediaKind::Video;
                     let is_fav = item.favorite;
                     let badge_bg = color(0x000000, 0.56);
-                    let bounds_map = self.tile_bounds.clone();
-                    let tile_path = item.path.clone();
-                    let bounds_tracker = canvas(
-                        move |bounds, _, _| {
-                            bounds_map.borrow_mut().insert(tile_path.clone(), bounds);
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0();
+                    let bounds_tracker = live.then(|| {
+                        let bounds_map = self.tile_bounds.clone();
+                        let tile_path = item.path.clone();
+                        canvas(
+                            move |bounds, _, _| {
+                                bounds_map.borrow_mut().insert(tile_path.clone(), bounds);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0()
+                    });
 
                     let cell = div()
-                        .id(("tile", vis_idx))
+                        .id((if live { "tile" } else { "tile-leaving" }, vis_idx))
                         .relative()
                         .flex_none()
                         .size(px(tile_side))
                         .rounded(radius)
                         .overflow_hidden()
                         .bg(placeholder_bg)
-                        .cursor_pointer()
-                        .hover(|t| t.opacity(0.92))
-                        .active(|t| t.opacity(0.75))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_viewer(vis_idx, window, cx);
-                        }))
-                        .child(bounds_tracker)
+                        .when(live, |tile| {
+                            tile.cursor_pointer()
+                                .hover(|t| t.opacity(0.92))
+                                .active(|t| t.opacity(0.75))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_viewer(vis_idx, window, cx);
+                                }))
+                        })
+                        .children(bounds_tracker)
                         .child(match thumb {
-                            Some(image) => img(image)
+                            Some(image) => div()
                                 .size_full()
-                                .rounded(radius)
-                                .object_fit(ObjectFit::Cover)
+                                .opacity(thumb_alpha)
+                                .child(
+                                    img(image)
+                                        .size_full()
+                                        .rounded(radius)
+                                        .object_fit(ObjectFit::Cover),
+                                )
                                 .into_any_element(),
                             None if is_video => div()
                                 .size_full()

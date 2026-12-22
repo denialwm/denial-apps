@@ -25,6 +25,7 @@ use denial_look::{
     HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Tween, decelerate, floating, lerp_rgb,
     motion,
 };
+use denial_look_gpui::motion::{ContentEnter, Indicator, Launch, Overlay, Reveal};
 use denial_look_gpui::{
     Icon, backing, bar_fill, color, glass_group, island, list_state, shadow, solid,
     under_status_bar,
@@ -36,7 +37,7 @@ use gpui::{
 };
 
 use alarms::{AlarmEditor, AlarmRow};
-use parts::{Glyph, render_glyph, secondary};
+use parts::{Glyph, render_glyph};
 use ringing::{RingingEvent, RingingView};
 use stopwatch::StopwatchView;
 use timers::{TimerEvent, TimersView};
@@ -111,6 +112,7 @@ impl Tab {
 
 struct TabSlide {
     tween: Tween,
+    leaving: Tab,
     from: usize,
     to: usize,
 }
@@ -130,12 +132,17 @@ pub struct Clock {
     pub(super) snapshot: ClockSnapshot,
     pub(super) tab: Tab,
     tab_slide: Option<TabSlide>,
+    tab_indicator: Indicator,
+    tab_enter: ContentEnter,
+    pub(super) launch: Launch,
+    fab_reveal: Reveal,
+    last_fab_tab: Tab,
     // Alarms tab state.
     alarm_rows: Vec<AlarmRow>,
     next_alarm_headline: String,
     next_alarm_detail: String,
     alarm_list: ListState,
-    editor: Option<AlarmEditor>,
+    editor: Overlay<AlarmEditor>,
     // Dedicated fast-ticking sub-entities (AGENTS.md Rule 4).
     world: Entity<WorldClockView>,
     timers: Entity<TimersView>,
@@ -205,7 +212,10 @@ impl Clock {
         subs.push(
             cx.subscribe(&world, |this, _, event: &WorldEvent, cx| match event {
                 WorldEvent::CitiesChanged(cities) => this.save_cities(cities.clone(), cx),
-                WorldEvent::PickerChanged => cx.notify(),
+                WorldEvent::PickerChanged => {
+                    this.sync_fab(cx);
+                    cx.notify();
+                }
             }),
         );
         subs.push(
@@ -240,6 +250,8 @@ impl Clock {
             cx.spawn(async move |this, cx| Self::minute_countdown_refresh(this, cx).await),
         ];
 
+        let tab_indicator = Indicator::new(Tab::Alarms.index(), &look);
+        let launch = Launch::start(&look, 8);
         let mut clock = Self {
             look,
             font,
@@ -255,11 +267,16 @@ impl Clock {
             snapshot: initial_snapshot,
             tab: Tab::Alarms,
             tab_slide: None,
+            tab_indicator,
+            tab_enter: ContentEnter::default(),
+            launch,
+            fab_reveal: Reveal::shown(),
+            last_fab_tab: Tab::Alarms,
             alarm_rows: Vec::new(),
             next_alarm_headline: String::new(),
             next_alarm_detail: String::new(),
             alarm_list: list_state(2),
-            editor: None,
+            editor: Overlay::default(),
             world,
             timers,
             stopwatch,
@@ -275,6 +292,8 @@ impl Clock {
         if ringing {
             self.opened_for_ringing = true;
             self.tab = Tab::Alarms;
+            self.tab_indicator.jump(Tab::Alarms.index());
+            self.sync_fab(cx);
             cx.notify();
         }
     }
@@ -302,8 +321,9 @@ impl Clock {
                 view.haptics.set_strength(vibration_strength);
                 view.twenty_four = twenty_four;
                 let look = Rc::new(look);
+                view.tab_indicator.restyle(&look, Instant::now());
                 view.look = look.clone();
-                if let Some(ed) = &view.editor {
+                if let Some(ed) = view.editor.shown() {
                     ed.label_input
                         .update(cx, |input, cx| input.restyle(&look, cx));
                 }
@@ -461,19 +481,37 @@ impl Clock {
 
     // --- Tab navigation & actions ---
 
+    fn sync_fab(&mut self, cx: &Context<Self>) {
+        let wants = matches!(self.tab, Tab::Alarms | Tab::World)
+            && !self.editor.is_open()
+            && !self.world.read(cx).is_picker_open();
+        if matches!(self.tab, Tab::Alarms | Tab::World) {
+            self.last_fab_tab = self.tab;
+        }
+        self.fab_reveal.set(wants, &self.look);
+    }
+
     fn switch_tab(&mut self, next: Tab, cx: &mut Context<Self>) {
         if self.tab == next || self.is_ringing() {
             return;
         }
         self.haptics.tick();
-        let from = self.tab.index();
+        let leaving = self.tab;
+        let from = leaving.index();
         let to = next.index();
         self.tab = next;
+        let now = Instant::now();
+        self.tab_indicator.set(to, now);
         self.tab_slide = Some(TabSlide {
             tween: self.look.tween(motion::SLIDE),
+            leaving,
             from,
             to,
         });
+        let dir = if to > from { 1.0 } else { -1.0 };
+        self.tab_enter
+            .start(0.0, dir * motion::IN_RISE, 0.15, motion::IN, &self.look);
+        self.sync_fab(cx);
         cx.notify();
     }
 
@@ -492,7 +530,7 @@ impl Clock {
             }
             return;
         }
-        if self.editor.is_some() {
+        if self.editor.is_open() {
             self.close_editor(cx);
             window.focus(&self.focus_handle, cx);
             return;
@@ -527,7 +565,7 @@ impl Clock {
             }
             return;
         }
-        if self.editor.is_some() || self.world.read(cx).is_picker_open() {
+        if self.editor.is_open() || self.world.read(cx).is_picker_open() {
             return;
         }
         if self.tab == Tab::Stopwatch {
@@ -542,7 +580,7 @@ impl Clock {
             }
             return;
         }
-        if self.editor.is_some() {
+        if self.editor.is_open() {
             self.save_editor(cx);
         }
     }
@@ -551,7 +589,9 @@ impl Clock {
 
     pub(super) fn open_new_alarm(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.haptics.click();
-        self.editor = Some(AlarmEditor::new_blank(&self.look, cx));
+        let editor = AlarmEditor::new_blank(&self.look, cx);
+        self.editor.open(editor, &self.look);
+        self.sync_fab(cx);
         cx.notify();
     }
 
@@ -563,20 +603,24 @@ impl Clock {
     ) {
         if let Some(alarm) = self.snapshot.alarms.iter().find(|a| a.id == id).cloned() {
             self.haptics.tick();
-            self.editor = Some(AlarmEditor::from_alarm(&alarm, &self.look, cx));
+            let editor = AlarmEditor::from_alarm(&alarm, &self.look, cx);
+            self.editor.open(editor, &self.look);
+            self.sync_fab(cx);
             cx.notify();
         }
     }
 
     pub(super) fn close_editor(&mut self, cx: &mut Context<Self>) {
-        if self.editor.take().is_some() {
+        if self.editor.is_open() {
+            self.editor.close(&self.look);
             self.stop_preview(cx);
+            self.sync_fab(cx);
             cx.notify();
         }
     }
 
     pub(super) fn adjust_editor_hour(&mut self, delta: i32, cx: &mut Context<Self>) {
-        if let Some(ed) = self.editor.as_mut() {
+        if let Some(ed) = self.editor.active_mut() {
             self.haptics.tick();
             ed.hour = (ed.hour as i32 + delta).rem_euclid(24) as u8;
             cx.notify();
@@ -584,7 +628,7 @@ impl Clock {
     }
 
     pub(super) fn adjust_editor_minute(&mut self, delta: i32, cx: &mut Context<Self>) {
-        if let Some(ed) = self.editor.as_mut() {
+        if let Some(ed) = self.editor.active_mut() {
             self.haptics.tick();
             let total = ed.minute as i32 + delta;
             ed.minute = total.rem_euclid(60) as u8;
@@ -598,7 +642,7 @@ impl Clock {
     }
 
     pub(super) fn set_editor_pm(&mut self, pm: bool, cx: &mut Context<Self>) {
-        if let Some(ed) = self.editor.as_mut() {
+        if let Some(ed) = self.editor.active_mut() {
             self.haptics.tick();
             let h12 = ed.hour % 12;
             ed.hour = if pm { h12 + 12 } else { h12 };
@@ -607,7 +651,7 @@ impl Clock {
     }
 
     pub(super) fn toggle_editor_day(&mut self, day: u8, cx: &mut Context<Self>) {
-        if let Some(ed) = self.editor.as_mut() {
+        if let Some(ed) = self.editor.active_mut() {
             self.haptics.tick();
             ed.days ^= 1 << day;
             cx.notify();
@@ -615,7 +659,7 @@ impl Clock {
     }
 
     pub(super) fn set_editor_days(&mut self, mask: u8, cx: &mut Context<Self>) {
-        if let Some(ed) = self.editor.as_mut() {
+        if let Some(ed) = self.editor.active_mut() {
             self.haptics.tick();
             ed.days = mask & 0x7F;
             cx.notify();
@@ -623,7 +667,7 @@ impl Clock {
     }
 
     pub(super) fn set_editor_tone(&mut self, tone: AlarmTone, cx: &mut Context<Self>) {
-        if let Some(ed) = self.editor.as_mut() {
+        if let Some(ed) = self.editor.active_mut() {
             self.haptics.tick();
             ed.tone = tone;
             if ed.previewing.is_some() {
@@ -635,7 +679,7 @@ impl Clock {
     }
 
     pub(super) fn toggle_editor_preview(&mut self, cx: &mut Context<Self>) {
-        if let Some(ed) = self.editor.as_mut() {
+        if let Some(ed) = self.editor.active_mut() {
             let tone = ed.tone;
             if ed.previewing == Some(tone) {
                 ed.previewing = None;
@@ -649,7 +693,7 @@ impl Clock {
     }
 
     pub(super) fn set_editor_snooze(&mut self, mins: u8, cx: &mut Context<Self>) {
-        if let Some(ed) = self.editor.as_mut() {
+        if let Some(ed) = self.editor.active_mut() {
             self.haptics.tick();
             ed.snooze_minutes = mins;
             cx.notify();
@@ -657,7 +701,7 @@ impl Clock {
     }
 
     pub(super) fn toggle_editor_vibrate(&mut self, cx: &mut Context<Self>) {
-        if let Some(ed) = self.editor.as_mut() {
+        if let Some(ed) = self.editor.active_mut() {
             self.haptics.tick();
             ed.vibrate = !ed.vibrate;
             cx.notify();
@@ -665,7 +709,7 @@ impl Clock {
     }
 
     pub(super) fn toggle_editor_gradual(&mut self, cx: &mut Context<Self>) {
-        if let Some(ed) = self.editor.as_mut() {
+        if let Some(ed) = self.editor.active_mut() {
             self.haptics.tick();
             ed.gradual_volume = !ed.gradual_volume;
             cx.notify();
@@ -673,12 +717,13 @@ impl Clock {
     }
 
     pub(super) fn save_editor(&mut self, cx: &mut Context<Self>) {
-        let Some(ed) = self.editor.take() else {
+        let Some(alarm) = self.editor.active().map(|ed| ed.to_alarm(cx)) else {
             return;
         };
+        self.editor.close(&self.look);
         self.haptics.click();
         self.stop_preview(cx);
-        let alarm = ed.to_alarm(cx);
+        self.sync_fab(cx);
         // Optimistic update if daemon not yet connected.
         if self.proxy.is_none() {
             let mut local_alarm = alarm.clone();
@@ -710,12 +755,14 @@ impl Clock {
     }
 
     pub(super) fn delete_editing_alarm(&mut self, cx: &mut Context<Self>) {
-        let Some(ed) = self.editor.take() else {
+        let Some(editing_id) = self.editor.active().map(|ed| ed.editing_id.clone()) else {
             return;
         };
+        self.editor.close(&self.look);
         self.haptics.click();
         self.stop_preview(cx);
-        if let Some(id) = ed.editing_id {
+        self.sync_fab(cx);
+        if let Some(id) = editing_id {
             if let Some(proxy) = self.proxy.clone() {
                 cx.background_spawn(async move {
                     let _ = proxy.delete_alarm(&id).await;
@@ -843,37 +890,75 @@ impl Clock {
 
     // --- Chrome (mobile top group + tab bar, desktop sidebar) ---
 
-    fn top_group(&self) -> Div {
+    fn top_group(&self, now: Instant) -> Div {
         let look = self.look.clone();
+        let launch_alpha = self.launch.group(now);
+        let title_layer = |id: &'static str, title: &'static str, shift_x: f32, opacity: f32| {
+            div()
+                .id(id)
+                .absolute()
+                .inset_0()
+                .px(px(16.))
+                .left(px(shift_x))
+                .opacity(opacity)
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(solid(look.palette.foreground))
+                        .child(tr(title)),
+                )
+        };
+        let mut group = glass_group(&look).size_full().relative().overflow_hidden();
+        if let Some(slide) = &self.tab_slide {
+            let side = if slide.to > slide.from { 1.0 } else { -1.0 };
+            let out = slide.tween.segment(0, motion::GROUP_OUT).progress(now);
+            let come = decelerate(
+                slide
+                    .tween
+                    .segment(motion::GROUP_IN_DELAY, motion::GROUP_IN)
+                    .progress(now),
+            );
+            group = group
+                .child(title_layer(
+                    "top-leaving",
+                    slide.leaving.title(),
+                    -side * 12.0 * out,
+                    1.0 - out,
+                ))
+                .child(title_layer(
+                    "top-shown",
+                    self.tab.title(),
+                    side * 12.0 * (1.0 - come),
+                    come,
+                ));
+        } else {
+            group = group.child(title_layer("top-shown", self.tab.title(), 0.0, launch_alpha));
+        }
         div()
             .absolute()
             .top(px(self.status_top + INSET))
             .left(px(INSET))
             .right(px(INSET))
             .h(px(GROUP_HEIGHT))
-            .child(
-                glass_group(&look)
-                    .size_full()
-                    .px(px(16.))
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(solid(look.palette.foreground))
-                            .child(tr(self.tab.title())),
-                    ),
-            )
+            .child(group)
     }
 
-    fn fab(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if self.editor.is_some() || self.world.read(cx).is_picker_open() {
+    fn fab(&self, now: Instant, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if !self.fab_reveal.visible(now) {
             return None;
         }
-        let (id, label, tab) = match self.tab {
-            Tab::Alarms => ("fab-new-alarm", tr("New alarm"), Tab::Alarms),
-            Tab::World => ("fab-add-city", tr("Add city"), Tab::World),
+        let progress = self.fab_reveal.progress(now);
+        let live = self.fab_reveal.is_shown();
+        let tab = match self.tab {
+            Tab::Alarms | Tab::World => self.tab,
+            Tab::Timers | Tab::Stopwatch => self.last_fab_tab,
+        };
+        let (id, label) = match tab {
+            Tab::Alarms => ("fab-new-alarm", tr("New alarm")),
+            Tab::World => ("fab-add-city", tr("Add city")),
             Tab::Timers | Tab::Stopwatch => return None,
         };
         let look = self.look.clone();
@@ -882,6 +967,7 @@ impl Clock {
         let hover_bg = solid(lerp_rgb(accent, fg, HOVER_FILL));
         let pressed_bg = solid(lerp_rgb(accent, fg, PRESSED_FILL));
         let on_accent = solid(look.on_accent);
+        let travel = 20.0 * (1.0 - progress);
 
         let btn = div()
             .id(id)
@@ -890,25 +976,28 @@ impl Clock {
             .rounded_full()
             .bg(solid(accent))
             .shadow(shadow(&look))
+            .opacity(progress)
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
-            .when(self.wide, |el| el.hover(move |s| s.bg(hover_bg)))
-            .active(move |s| s.bg(pressed_bg))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                match tab {
-                    Tab::Alarms => this.open_new_alarm(window, cx),
-                    Tab::World => this.world.update(cx, |w, cx| w.open_picker(window, cx)),
-                    Tab::Timers | Tab::Stopwatch => {}
-                }
-            }));
+            .when(live, |el| {
+                el.cursor_pointer()
+                    .when(self.wide, |el| el.hover(move |s| s.bg(hover_bg)))
+                    .active(move |s| s.bg(pressed_bg))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        match tab {
+                            Tab::Alarms => this.open_new_alarm(window, cx),
+                            Tab::World => this.world.update(cx, |w, cx| w.open_picker(window, cx)),
+                            Tab::Timers | Tab::Stopwatch => {}
+                        }
+                    }))
+            });
 
         if self.wide {
             Some(
                 btn.right(px(24.))
-                    .bottom(px(24.))
+                    .bottom(px(24. - travel))
                     .h(px(52.))
                     .pl(px(18.))
                     .pr(px(22.))
@@ -922,23 +1011,17 @@ impl Clock {
         } else {
             Some(
                 btn.right(px(16.))
-                    .bottom(px(TAB_BAR + GESTURE_INSET + 16.))
+                    .bottom(px(TAB_BAR + GESTURE_INSET + 16. - travel))
                     .size(px(56.))
                     .child(render_glyph(Glyph::Std(Icon::Plus), 24.0, on_accent)),
             )
         }
     }
 
-    fn mobile_tab_bar(&self, width: f32, now: Instant, cx: &mut Context<Self>) -> Div {
+    fn mobile_tab_bar(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let look = self.look.clone();
         let palette = &look.palette;
-        let pill_pos = match &self.tab_slide {
-            Some(slide) => {
-                let t = decelerate(slide.tween.progress(now));
-                slide.from as f32 + (slide.to as f32 - slide.from as f32) * t
-            }
-            None => self.tab.index() as f32,
-        };
+        let pill_pos = self.tab_indicator.value();
         let cell = (width / Tab::ALL.len() as f32).max(1.0);
         let running_timers = self.snapshot.timers.iter().filter(|t| t.running).count();
 
@@ -957,11 +1040,7 @@ impl Clock {
             let selected = self.tab == tab;
             let under = (1.0 - (pill_pos - index as f32).abs()).clamp(0.0, 1.0);
             let glyph_ink = lerp_rgb(palette.secondary, look.on_accent, under);
-            let label_ink = if selected {
-                palette.foreground
-            } else {
-                palette.secondary
-            };
+            let label_ink = lerp_rgb(palette.secondary, palette.foreground, under);
             let badge = (tab == Tab::Timers && running_timers > 0).then(|| {
                 div()
                     .absolute()
@@ -1022,15 +1101,39 @@ impl Clock {
             .child(tabs)
     }
 
-    fn desktop_sidebar(&self, cx: &mut Context<Self>) -> Div {
+    fn desktop_sidebar(&self, now: Instant, cx: &mut Context<Self>) -> Div {
+        const ROW_H: f32 = 44.0;
+        const ROW_GAP: f32 = 4.0;
+        const PAD: f32 = 6.0;
         let look = self.look.clone();
         let enabled_alarms = self.snapshot.alarms.iter().filter(|a| a.enabled).count();
         let running_timers = self.snapshot.timers.iter().filter(|t| t.running).count();
+        let pill_pos = self.tab_indicator.value();
+        let launch_alpha = self.launch.group(now);
 
-        let mut nav = island(&look).p(px(6.)).flex().flex_col().gap(px(4.));
+        let pill = div()
+            .absolute()
+            .left(px(PAD))
+            .right(px(PAD))
+            .top(px(PAD + pill_pos * (ROW_H + ROW_GAP)))
+            .h(px(ROW_H))
+            .rounded(denial_look_gpui::control_radius(&look))
+            .bg(solid(look.accent));
+
+        let mut nav = island(&look)
+            .relative()
+            .p(px(PAD))
+            .flex()
+            .flex_col()
+            .gap(px(ROW_GAP))
+            .child(pill);
         for (idx, (tab, glyph, label)) in Tab::ALL.into_iter().enumerate() {
             let selected = self.tab == tab;
+            let under = (1.0 - (pill_pos - idx as f32).abs()).clamp(0.0, 1.0);
             let hover = color(look.palette.foreground, HOVER_FILL);
+            let glyph_ink = lerp_rgb(look.palette.secondary, look.on_accent, under);
+            let label_ink = lerp_rgb(look.palette.foreground, look.on_accent, under);
+            let badge_ink = lerp_rgb(look.palette.secondary, look.on_accent, under);
             let badge_count = match tab {
                 Tab::Alarms if enabled_alarms > 0 => Some(enabled_alarms),
                 Tab::Timers if running_timers > 0 => Some(running_timers),
@@ -1039,14 +1142,10 @@ impl Clock {
             nav = nav.child(
                 div()
                     .id(("nav", idx))
-                    .h(px(44.))
+                    .relative()
+                    .h(px(ROW_H))
                     .px(px(12.))
                     .rounded(denial_look_gpui::control_radius(&look))
-                    .bg(if selected {
-                        solid(look.accent)
-                    } else {
-                        color(0x000000, 0.0)
-                    })
                     .when(!selected, |el| el.hover(move |s| s.bg(hover)))
                     .flex()
                     .items_center()
@@ -1061,15 +1160,7 @@ impl Clock {
                             .flex()
                             .items_center()
                             .gap(px(12.))
-                            .child(render_glyph(
-                                glyph,
-                                19.0,
-                                if selected {
-                                    solid(look.on_accent)
-                                } else {
-                                    secondary(&look)
-                                },
-                            ))
+                            .child(render_glyph(glyph, 19.0, solid(glyph_ink)))
                             .child(
                                 div()
                                     .text_size(px(14.))
@@ -1078,11 +1169,7 @@ impl Clock {
                                     } else {
                                         FontWeight::MEDIUM
                                     })
-                                    .text_color(if selected {
-                                        solid(look.on_accent)
-                                    } else {
-                                        solid(look.palette.foreground)
-                                    })
+                                    .text_color(solid(label_ink))
                                     .child(tr(label)),
                             ),
                     )
@@ -1091,18 +1178,14 @@ impl Clock {
                             .px(px(7.))
                             .py(px(2.))
                             .rounded_full()
-                            .bg(if selected {
+                            .bg(if under > 0.5 {
                                 solid(look.on_accent).opacity(0.22)
                             } else {
                                 denial_look_gpui::control_fill(&look)
                             })
                             .text_size(px(11.))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(if selected {
-                                solid(look.on_accent)
-                            } else {
-                                secondary(&look)
-                            })
+                            .text_color(solid(badge_ink))
                             .child(n.to_string())
                     })),
             );
@@ -1115,23 +1198,57 @@ impl Clock {
             .pt(px(16.))
             .px(px(12.))
             .pb(px(12.))
+            .opacity(launch_alpha)
             .flex()
             .flex_col()
             .child(nav)
     }
 
-    fn active_tab_content(
+    fn tab_content(
         &self,
+        tab: Tab,
         top_pad: f32,
         bottom_pad: f32,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        match self.tab {
-            Tab::Alarms => self.alarms_screen(top_pad, bottom_pad, cx),
+        match tab {
+            Tab::Alarms => self.alarms_screen(top_pad, bottom_pad, now, cx),
             Tab::World => self.world.clone().into_any_element(),
             Tab::Timers => self.timers.clone().into_any_element(),
             Tab::Stopwatch => self.stopwatch.clone().into_any_element(),
         }
+    }
+
+    fn mobile_tabs_stage(
+        &self,
+        width: f32,
+        top_pad: f32,
+        bottom_pad: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let pane = |id: &'static str, tab: Tab, shift_x: f32, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(shift_x))
+                .w(px(width))
+                .child(self.tab_content(tab, top_pad, bottom_pad, now, cx))
+        };
+        let mut stage = div().size_full().relative().overflow_hidden();
+        if let Some(slide) = &self.tab_slide {
+            let t = decelerate(slide.tween.progress(now));
+            let side = if slide.to > slide.from { 1.0 } else { -1.0 };
+            stage = stage
+                .child(pane("tab-leaving", slide.leaving, -side * t * width, cx))
+                .child(pane("tab-shown", self.tab, side * (1.0 - t) * width, cx));
+        } else {
+            stage = stage.child(pane("tab-shown", self.tab, 0.0, cx));
+        }
+        stage
     }
 }
 
@@ -1145,7 +1262,11 @@ impl Render for Clock {
             self.wide = wide;
         }
 
-        // Drive tab pill animation only while running.
+        // Advance active motion states and request frames only while moving.
+        self.tab_indicator.advance(now);
+        self.tab_enter.tick(now);
+        self.fab_reveal.tick(now);
+        self.editor.tick(now);
         let sliding = self
             .tab_slide
             .as_ref()
@@ -1153,7 +1274,13 @@ impl Render for Clock {
         if !sliding {
             self.tab_slide = None;
         }
-        denial_look_gpui::motion::drive(window, sliding);
+        let animating = sliding
+            || self.tab_indicator.running()
+            || self.tab_enter.running(now)
+            || self.launch.running(now)
+            || self.fab_reveal.running(now)
+            || self.editor.running(now);
+        denial_look_gpui::motion::drive(window, animating);
 
         let top_pad = if self.wide {
             16.0
@@ -1216,18 +1343,21 @@ impl Render for Clock {
         }
 
         if self.wide {
-            let content = self.active_tab_content(top_pad, fab_bottom_pad, cx);
+            let (dx, dy) = self.tab_enter.offset(now);
+            let opacity = self.tab_enter.opacity(now);
+            let content = self.tab_content(self.tab, top_pad, fab_bottom_pad, now, cx);
             return root
                 .child(
                     div()
                         .size_full()
                         .flex()
-                        .child(self.desktop_sidebar(cx))
+                        .child(self.desktop_sidebar(now, cx))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
+                                .overflow_hidden()
                                 .flex()
                                 .justify_center()
                                 .child(
@@ -1235,21 +1365,25 @@ impl Render for Clock {
                                         .w_full()
                                         .max_w(px(CONTENT_MAX_WIDTH))
                                         .h_full()
+                                        .relative()
+                                        .left(px(dx))
+                                        .top(px(dy))
+                                        .opacity(opacity)
                                         .child(content),
                                 ),
                         ),
                 )
-                .children(self.fab(cx))
-                .children(self.alarm_editor_overlay(cx));
+                .children(self.fab(now, cx))
+                .children(self.alarm_editor_overlay(now, cx));
         }
 
-        // Mobile narrow layout: content scrolls under top glass group and bottom tab bar.
-        let content = self.active_tab_content(top_pad, fab_bottom_pad, cx);
-        root.child(content)
-            .child(self.top_group())
-            .child(self.mobile_tab_bar(width, now, cx))
-            .children(self.fab(cx))
-            .children(self.alarm_editor_overlay(cx))
+        // Mobile narrow layout: side-by-side sliding tabs under top glass group and tab bar.
+        let stage = self.mobile_tabs_stage(width, top_pad, fab_bottom_pad, now, cx);
+        root.child(stage)
+            .child(self.top_group(now))
+            .child(self.mobile_tab_bar(width, cx))
+            .children(self.fab(now, cx))
+            .children(self.alarm_editor_overlay(now, cx))
     }
 }
 

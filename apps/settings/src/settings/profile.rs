@@ -280,7 +280,7 @@ impl Settings {
             };
             let photo = cx.background_spawn(async move { load_photo(&path) }).await;
             let _ = this.update(cx, |view, cx| {
-                if view.screen.is_page("you") && view.dialog.is_none() {
+                if view.screen.is_page("you") && !view.dialog.is_open() {
                     match photo {
                         Ok(image) => view.show(Dialog::ProfilePhoto { image }, cx),
                         Err(_) => view.note("Could not read the profile photo", cx),

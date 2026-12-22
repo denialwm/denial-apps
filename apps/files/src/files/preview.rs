@@ -3,10 +3,11 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
-use denial_look::mobile::{GESTURE_INSET, ISLAND_GAP};
+use denial_look::mobile::{CONTENT_EDGE, GESTURE_INSET, ISLAND_GAP};
 use denial_look::words::{fill, tr};
-use denial_look::motion;
+use denial_look::{Tween, decelerate, motion};
 use denial_look_gpui::{
     Icon, control_fill, control_radius, icon, island, modal_layer, modal_sheet, solid,
 };
@@ -33,6 +34,7 @@ pub struct PreviewState {
     /// Async recursive folder statistics: (bytes, files, folders).
     pub folder_stats: Option<(u64, usize, usize)>,
     pub folder_stats_loading: bool,
+    pub media_fade: Option<Tween>,
 }
 
 impl PreviewState {
@@ -48,19 +50,23 @@ impl PreviewState {
         self.text_loading = false;
         self.folder_stats = None;
         self.folder_stats_loading = false;
+        self.media_fade = None;
     }
 }
 
 impl Files {
-    /// Desktop right-hand floating inspector island (only while `inspector_open`
-    /// and wide enough).
-    pub(super) fn desktop_inspector(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.inspector_open || !self.wide {
+    /// Desktop right-hand floating inspector island, gliding smoothly in and
+    /// out as `inspector_reveal` opens or closes.
+    pub(super) fn desktop_inspector(&self, now: Instant, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.wide || !self.inspector_reveal.visible(now) {
             return None;
         }
+        let p = self.inspector_reveal.progress(now);
         let look = self.look.clone();
+        let (enter_dx, enter_dy) = self.preview_enter.offset(now);
+        let enter_op = self.preview_enter.opacity(now);
         let body = match &self.preview.entry {
-            Some(entry) => self.inspector_body(entry.clone(), true, cx),
+            Some(entry) => self.inspector_body(entry.clone(), true, now, cx),
             None => div()
                 .flex_1()
                 .flex()
@@ -80,15 +86,20 @@ impl Files {
 
         Some(
             div()
-                .w(px(INSPECTOR_WIDTH))
+                .w(px((INSPECTOR_WIDTH * p).max(0.0)))
                 .flex_none()
                 .h_full()
-                .pr(px(denial_look::mobile::CONTENT_EDGE))
+                .overflow_hidden()
+                .pr(px(CONTENT_EDGE * p))
                 .pt_0()
                 .pb(px(46.))
                 .child(
                     island(&look)
-                        .size_full()
+                        .relative()
+                        .left(px(24.0 * (1.0 - p)))
+                        .opacity(p)
+                        .w(px(INSPECTOR_WIDTH - CONTENT_EDGE))
+                        .h_full()
                         .overflow_hidden()
                         .flex()
                         .flex_col()
@@ -126,23 +137,39 @@ impl Files {
                                 .restrict_scroll_to_axis()
                                 .px(px(14.))
                                 .pb(px(16.))
-                                .child(body),
+                                .child(
+                                    div()
+                                        .relative()
+                                        .left(px(enter_dx))
+                                        .top(px(enter_dy))
+                                        .opacity(enter_op)
+                                        .child(body),
+                                ),
                         ),
                 ),
         )
     }
 
     /// Mobile bottom modal sheet for file preview and properties.
-    pub(super) fn mobile_preview_sheet(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.wide || !self.inspector_open {
+    pub(super) fn mobile_preview_sheet(
+        &self,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if self.wide || !self.inspector_reveal.visible(now) {
             return None;
         }
         let entry = self.preview.entry.clone()?;
+        let p = self.inspector_reveal.progress(now);
+        let live = self.inspector_reveal.is_shown();
         let look = self.look.clone();
         let max_h = (self.viewport_height * 0.84).max(320.0);
 
         let sheet = modal_sheet(&look)
             .id("mobile-preview-sheet")
+            .relative()
+            .top(px(motion::BOTTOM_TRAVEL * 1.6 * (1.0 - p)))
+            .opacity(p)
             .w_full()
             .max_h(px(max_h))
             .flex()
@@ -187,11 +214,11 @@ impl Files {
                     .restrict_scroll_to_axis()
                     .px(px(16.))
                     .pb(px(GESTURE_INSET + 16.))
-                    .child(self.inspector_body(entry, false, cx)),
+                    .child(self.inspector_body(entry, false, now, cx)),
             );
 
         Some(
-            modal_layer(motion::DIM_ALPHA)
+            modal_layer(motion::DIM_ALPHA * p)
                 .flex()
                 .flex_col()
                 .justify_end()
@@ -200,20 +227,33 @@ impl Files {
                         .id("preview-dim")
                         .absolute()
                         .inset_0()
-                        .on_click(cx.listener(|this, _, _, cx| this.close_inspector(cx))),
+                        .when(live, |d| {
+                            d.on_click(cx.listener(|this, _, _, cx| this.close_inspector(cx)))
+                        }),
                 )
                 .child(sheet),
         )
     }
 
-    fn inspector_body(&self, entry: Entry, compact: bool, cx: &mut Context<Self>) -> Div {
+    fn inspector_body(
+        &self,
+        entry: Entry,
+        compact: bool,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let look = self.look.clone();
         let in_trash = self.location == Location::Trash;
+        let media_op = self
+            .preview
+            .media_fade
+            .map_or(1.0, |tween| decelerate(tween.progress(now)));
 
         // Visual preview area: decoded image, UTF-8 text snippet, or icon badge.
         let preview_visual = if let Some((image, w, h)) = &self.preview.image {
             div()
                 .w_full()
+                .opacity(media_op)
                 .flex()
                 .flex_col()
                 .gap(px(6.))
@@ -241,6 +281,7 @@ impl Files {
         } else if let Some((text, truncated)) = &self.preview.text {
             div()
                 .w_full()
+                .opacity(media_op)
                 .rounded(control_radius(&look))
                 .bg(control_fill(&look))
                 .p(px(10.))
@@ -282,7 +323,7 @@ impl Files {
                 .items_center()
                 .justify_center()
                 .gap(px(8.))
-                .child(self.entry_tile(&entry, 64.0, 32.0))
+                .child(self.entry_tile(&entry, 64.0, 32.0, now))
                 .children(note.map(|n| div().text_size(px(12.)).text_color(secondary(&look)).child(n)))
         };
 
@@ -464,12 +505,16 @@ impl Files {
         }
         self.folder_stats_cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        let had_entry = self.preview.entry.is_some();
         self.preview.clear();
         let path = entry.path.clone();
         let is_img = entry.can_thumbnail();
         let is_text = !entry.is_dir && !is_img && is_text_previewable(entry.kind, &entry.ext, &entry.name);
         let is_dir = entry.is_dir;
         self.preview.entry = Some(entry);
+        if had_entry && self.wide {
+            self.preview_enter.start(0.0, 10.0, 0.25, 160, &self.look);
+        }
 
         if is_img {
             self.preview.image_loading = true;

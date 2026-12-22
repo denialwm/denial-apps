@@ -326,7 +326,7 @@ impl Settings {
                     .collect()
             };
             let _ = this.update(cx, |view, cx| {
-                if !view.screen.is_page("power") || view.dialog.is_some() {
+                if !view.screen.is_page("power") || view.dialog.is_open() {
                     return;
                 }
                 let current = view.kept(path).and_then(Value::as_str).unwrap_or(default);

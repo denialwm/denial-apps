@@ -185,13 +185,14 @@ impl Messages {
         now: Instant,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
-        let Some((Overlay::Picture(id, index), shown)) = &self.overlay else {
+        let Some(Overlay::Picture(id, index)) = self.overlay.shown() else {
             return None;
         };
         let Some(Picture::Ready(source)) = self.pictures.get(&(*id, *index)) else {
             return None;
         };
-        let fade = ease_out_cubic(shown.segment(0, motion::DIM).progress(now));
+        let fade = self.overlay.progress(now);
+        let live = self.overlay.is_open();
         Some(
             div()
                 .id("viewer")
@@ -207,10 +208,12 @@ impl Messages {
                         .size_full()
                         .object_fit(ObjectFit::Contain),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.dismiss(cx);
-                })),
+                .when(live, |v| {
+                    v.on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.dismiss(cx);
+                    }))
+                }),
         )
     }
 
@@ -243,7 +246,7 @@ impl Messages {
                     .when(live, |picture| {
                         picture.on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            if this.overlay.is_some() {
+                            if this.overlay.is_open() {
                                 return this.dismiss(cx);
                             }
                             this.show(Overlay::Picture(id, index), cx);

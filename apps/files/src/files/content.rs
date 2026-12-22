@@ -3,9 +3,11 @@
 //! around individual files and no redundant Folder or size subtitles), plus
 //! empty, loading and unreadable notices.
 
+use std::time::Instant;
+
 use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP, TOUCH};
 use denial_look::words::{fill, tr};
-use denial_look::{HOVER_FILL, INSET, PRESSED_FILL};
+use denial_look::{HOVER_FILL, INSET, PRESSED_FILL, decelerate};
 use denial_look_gpui::{
     Icon, Item, Segment, chip, color, control_radius, grid_row, grid_rows, icon, island_list,
     shadow, solid,
@@ -15,7 +17,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::{DropTarget, Files};
+use super::{DropTarget, Files, LeavingFiles};
 use super::parts::{
     Face, Fill, ROW_GAP, ROW_ICON, ROW_PAD, ROW_TEXT, button, notice_island, secondary,
 };
@@ -29,7 +31,13 @@ pub const GRID_CELL_MIN: f32 = 122.0;
 impl Files {
     /// Renders the active virtual file listing (List or Grid) for the current
     /// location or search query.
-    pub(super) fn file_view(&self, top: f32, bottom: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn file_view(
+        &self,
+        top: f32,
+        bottom: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let look = self.look.clone();
 
         // Unreadable folder notice.
@@ -135,12 +143,247 @@ impl Files {
         }
 
         match self.prefs.view_mode {
-            ViewMode::List => self.virtual_list_view(top, bottom, cx),
-            ViewMode::Grid => self.virtual_grid_view(top, bottom, cx),
+            ViewMode::List => self.virtual_list_view(top, bottom, now, cx),
+            ViewMode::Grid => self.virtual_grid_view(top, bottom, now, cx),
         }
     }
 
-    fn virtual_list_view(&self, top: f32, bottom: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// Renders a frozen snapshot of the outgoing file listing during a mobile
+    /// `Files` <-> `Recent` slide so the leaving tab stays visible until off-screen.
+    pub(super) fn leaving_file_view(
+        &self,
+        leaving: &LeavingFiles,
+        top: f32,
+        bottom: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if leaving.shown.is_empty() {
+            return div().size_full().into_any_element();
+        }
+        let has_mobile_crumbs = !self.wide && matches!(leaving.location, Location::Folder(_));
+        match leaving.view_mode {
+            ViewMode::List => island_list(
+                &leaving.list_state,
+                &self.look,
+                top,
+                bottom,
+                cx,
+                move |view, ix, _, _| view.leaving_list_item(ix, has_mobile_crumbs, now),
+            )
+            .into_any_element(),
+            ViewMode::Grid => island_list(
+                &leaving.grid_state,
+                &self.look,
+                top,
+                bottom,
+                cx,
+                move |view, ix, _, _| view.leaving_grid_item(ix, has_mobile_crumbs, now),
+            )
+            .into_any_element(),
+        }
+    }
+
+    fn leaving_list_item(&self, ix: usize, has_mobile_crumbs: bool, now: Instant) -> Item {
+        let Some(leaving) = self.moving.as_ref().and_then(|m| m.leaving_files.as_ref()) else {
+            return Item::None;
+        };
+        let offset = usize::from(has_mobile_crumbs);
+        if has_mobile_crumbs && ix == 0 {
+            return Item::apart(self.leaving_breadcrumbs_strip(&leaving.breadcrumbs));
+        }
+        let row_ix = ix - offset;
+        let count = leaving.shown.len();
+        let Some(&entry_ix) = leaving.shown.get(row_ix) else {
+            return Item::None;
+        };
+        let Some(entry) = leaving.entries.get(entry_ix) else {
+            return Item::None;
+        };
+        let segment = Segment::at(row_ix, count);
+        let look = &self.look;
+        let row = div()
+            .id(("leaving-row", row_ix))
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .min_h(px(58.0))
+            .px(px(ROW_PAD))
+            .py(px(8.0))
+            .flex()
+            .items_center()
+            .gap(px(ROW_GAP))
+            .when(segment.first, |r| r.rounded_t(px(look.group_radius())))
+            .when(segment.last, |r| r.rounded_b(px(look.group_radius())))
+            .child(self.entry_tile(entry, ROW_ICON, 20.0, now))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_middle()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(solid(look.palette.foreground))
+                            .child(entry.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(secondary(look))
+                            .child(entry.meta_line.clone()),
+                    ),
+            );
+        Item::row(segment, Some(ROW_TEXT), row)
+    }
+
+    fn leaving_grid_item(&self, ix: usize, has_mobile_crumbs: bool, now: Instant) -> Item {
+        let Some(leaving) = self.moving.as_ref().and_then(|m| m.leaving_files.as_ref()) else {
+            return Item::None;
+        };
+        let offset = usize::from(has_mobile_crumbs);
+        if has_mobile_crumbs && ix == 0 {
+            return Item::apart(self.leaving_breadcrumbs_strip(&leaving.breadcrumbs));
+        }
+        let row_ix = ix - offset;
+        let cols = self.grid_columns.max(2);
+        let start = row_ix * cols;
+        if start >= leaving.shown.len() {
+            return Item::None;
+        }
+        let total_rows = grid_rows(leaving.shown.len(), cols);
+        let segment = Segment::at(row_ix, total_rows);
+        let end = (start + cols).min(leaving.shown.len());
+        let look = &self.look;
+        let max_w: f32 = 104.0;
+        let max_h: f32 = 96.0;
+        let mut cells: Vec<AnyElement> = Vec::with_capacity(cols);
+        for (shown_ix, &entry_ix) in leaving.shown.iter().enumerate().take(end).skip(start) {
+            if let Some(entry) = leaving.entries.get(entry_ix) {
+                let visual: AnyElement = if entry.can_thumbnail() {
+                    if let Some(thumb) = self.thumbnails.get(&entry.path) {
+                        let raw = thumb.size(0);
+                        let (rw, rh) = (raw.width.0.max(1) as f32, raw.height.0.max(1) as f32);
+                        let scale = (max_w / rw).min(max_h / rh);
+                        let fit_w = (rw * scale).round().clamp(24.0, max_w);
+                        let fit_h = (rh * scale).round().clamp(24.0, max_h);
+                        div()
+                            .w(px(fit_w))
+                            .h(px(fit_h))
+                            .rounded(px(8.))
+                            .overflow_hidden()
+                            .shadow(shadow(look))
+                            .relative()
+                            .child(
+                                img(thumb.clone())
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(px(8.))
+                                    .object_fit(ObjectFit::Cover)
+                                    .opacity(self.thumb_opacity(&entry.path, now)),
+                            )
+                            .into_any_element()
+                    } else {
+                        self.bare_grid_icon(entry).into_any_element()
+                    }
+                } else {
+                    self.bare_grid_icon(entry).into_any_element()
+                };
+                cells.push(
+                    div()
+                        .id(("leaving-tile", shown_ix))
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .px(px(6.))
+                        .py(px(10.))
+                        .border(px(1.))
+                        .border_color(gpui::transparent_black())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(max_h))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(visual),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .text_center()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_middle()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(solid(look.palette.foreground))
+                                .child(entry.name.clone()),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        let row = div()
+            .px(px(10.))
+            .pt(px(if segment.first { 12.0 } else { 4.0 }))
+            .pb(px(if segment.last { 12.0 } else { 4.0 }))
+            .child(grid_row(cols, GRID_GAP, cells));
+        Item::row(segment, None, row)
+    }
+
+    fn leaving_breadcrumbs_strip(
+        &self,
+        crumbs: &[(gpui::SharedString, std::path::PathBuf)],
+    ) -> Div {
+        let look = &self.look;
+        let last = crumbs.len().saturating_sub(1);
+        let mut strip = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .overflow_hidden();
+        for (ix, (label, _)) in crumbs.iter().enumerate() {
+            let current = ix == last;
+            strip = strip.child(
+                chip(look)
+                    .py(px(6.))
+                    .px(px(12.))
+                    .text_size(px(13.))
+                    .when(current, |c| {
+                        c.bg(color(look.accent, 0.24))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(label.clone()),
+            );
+        }
+        strip
+    }
+
+    fn virtual_list_view(
+        &self,
+        top: f32,
+        bottom: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let has_mobile_crumbs =
             !self.wide && !self.searching && matches!(self.location, Location::Folder(_));
         island_list(
@@ -150,7 +393,7 @@ impl Files {
             bottom,
             cx,
             move |view, ix, window, cx| {
-                let item = view.list_item(ix, has_mobile_crumbs, window, cx);
+                let item = view.list_item(ix, has_mobile_crumbs, now, window, cx);
                 view.flush_thumbs();
                 item
             },
@@ -158,7 +401,13 @@ impl Files {
         .into_any_element()
     }
 
-    fn virtual_grid_view(&self, top: f32, bottom: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn virtual_grid_view(
+        &self,
+        top: f32,
+        bottom: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let has_mobile_crumbs =
             !self.wide && !self.searching && matches!(self.location, Location::Folder(_));
         island_list(
@@ -168,7 +417,7 @@ impl Files {
             bottom,
             cx,
             move |view, ix, window, cx| {
-                let item = view.grid_item(ix, has_mobile_crumbs, window, cx);
+                let item = view.grid_item(ix, has_mobile_crumbs, now, window, cx);
                 view.flush_thumbs();
                 item
             },
@@ -219,6 +468,7 @@ impl Files {
         &mut self,
         ix: usize,
         has_mobile_crumbs: bool,
+        now: Instant,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Item {
@@ -236,7 +486,7 @@ impl Files {
             return Item::None;
         };
         let segment = Segment::at(row_ix, count);
-        let row = self.file_list_row(row_ix, entry, segment, cx);
+        let row = self.file_list_row(row_ix, entry, segment, now, cx);
         Item::row(segment, Some(ROW_TEXT), row)
     }
 
@@ -244,6 +494,7 @@ impl Files {
         &mut self,
         ix: usize,
         has_mobile_crumbs: bool,
+        now: Instant,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Item {
@@ -264,7 +515,7 @@ impl Files {
         let mut cells: Vec<AnyElement> = Vec::with_capacity(cols);
         for (shown_ix, &entry_ix) in shown.iter().enumerate().take(end).skip(start) {
             if let Some(entry) = self.active_entries().get(entry_ix).cloned() {
-                cells.push(self.file_grid_tile(shown_ix, entry, cx).into_any_element());
+                cells.push(self.file_grid_tile(shown_ix, entry, now, cx).into_any_element());
             }
         }
         let row = div()
@@ -280,6 +531,7 @@ impl Files {
         shown_ix: usize,
         entry: Entry,
         segment: Segment,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let look = self.look.clone();
@@ -350,7 +602,7 @@ impl Files {
             );
         }
 
-        row = row.child(self.entry_tile(&entry, ROW_ICON, 20.0));
+        row = row.child(self.entry_tile(&entry, ROW_ICON, 20.0, now));
 
         // Responsive list columns: drop extra right columns before text can
         // ever crowd or overflow when the pane narrows (such as with the
@@ -513,6 +765,7 @@ impl Files {
         &self,
         shown_ix: usize,
         entry: Entry,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let look = self.look.clone();
@@ -547,7 +800,8 @@ impl Files {
                             .absolute()
                             .inset_0()
                             .rounded(px(8.))
-                            .object_fit(ObjectFit::Cover),
+                            .object_fit(ObjectFit::Cover)
+                            .opacity(self.thumb_opacity(&entry.path, now)),
                     )
                     .into_any_element()
             } else {
@@ -660,6 +914,12 @@ impl Files {
             .justify_center()
             .child(icon(entry.kind.icon(), px(50.), tint))
             .children(symlink_dot)
+    }
+
+    pub(super) fn thumb_opacity(&self, path: &std::path::Path, now: Instant) -> f32 {
+        self.thumb_fade
+            .get(path)
+            .map_or(1.0, |tween| decelerate(tween.progress(now)))
     }
 
     pub(super) fn grid_columns_for(content_width: f32) -> usize {

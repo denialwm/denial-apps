@@ -1,6 +1,8 @@
 //! Alarms tab rendering and Alarm Editor modal (bottom `modal_sheet` on mobile,
 //! centered `modal_island` on wide desktop).
 
+use std::time::Instant;
+
 use denial_clock::model::{Alarm, AlarmTone, WeekdaySet};
 use denial_clock::schedule::{
     format_countdown, format_time, next_alarm_fire, now_epoch_secs, to_12h,
@@ -8,8 +10,9 @@ use denial_clock::schedule::{
 use denial_clock::tz::local_datetime;
 use denial_look::mobile::{GESTURE_INSET, TOUCH};
 use denial_look::words::{fill, tr};
-use denial_look::{Look, motion};
+use denial_look::{Look, lerp, lerp_rgb, motion};
 use denial_look_gpui::input::TextInput;
+use denial_look_gpui::motion as gpui_motion;
 use denial_look_gpui::{
     Icon, Item, Segment, control_fill, control_radius, icon, island, island_list, modal_island,
     modal_layer, modal_sheet, solid,
@@ -165,6 +168,7 @@ impl Clock {
         &self,
         top_pad: f32,
         bottom_pad: f32,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let look = self.look.clone();
@@ -174,17 +178,45 @@ impl Clock {
             top_pad,
             bottom_pad,
             cx,
-            |view, ix, _, cx| {
+            move |view, ix, _, cx| {
+                let (opacity, offset) = view.launch.item(ix, now);
                 if ix == 0 {
-                    return Item::apart(view.next_alarm_hero());
+                    return Item::apart(
+                        div()
+                            .relative()
+                            .top(px(offset))
+                            .opacity(opacity)
+                            .child(view.next_alarm_hero()),
+                    );
                 }
                 if view.alarm_rows.is_empty() {
                     if ix == 1 {
-                        return Item::apart(view.empty_alarms_card());
+                        return Item::apart(
+                            div()
+                                .relative()
+                                .top(px(offset))
+                                .opacity(opacity)
+                                .child(view.empty_alarms_card()),
+                        );
                     }
                     return Item::None;
                 }
-                view.alarm_row_item(ix - 1, cx)
+                match view.alarm_row_item(ix - 1, cx) {
+                    Item::Row {
+                        segment,
+                        separator,
+                        row,
+                    } => Item::row(
+                        segment,
+                        separator,
+                        div()
+                            .relative()
+                            .top(px(offset))
+                            .opacity(opacity)
+                            .child(row),
+                    ),
+                    other => other,
+                }
             },
         )
         .into_any_element()
@@ -416,8 +448,14 @@ impl Clock {
         Item::row(Segment::at(ix, self.alarm_rows.len()), Some(18.0), content)
     }
 
-    pub(super) fn alarm_editor_overlay(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let editor = self.editor.as_ref()?;
+    pub(super) fn alarm_editor_overlay(
+        &self,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let editor = self.editor.shown()?;
+        let progress = self.editor.progress(now);
+        let live = self.editor.is_open();
         let look = self.look.clone();
         let is_edit = editor.editing_id.is_some();
 
@@ -534,40 +572,96 @@ impl Clock {
             );
 
         let ampm_col = am_pm.map(|suffix| {
-            let is_am = suffix == "AM";
+            let is_pm = suffix != "AM";
+            let btn_h = if self.wide { 38.0 } else { TOUCH };
+            let gap = 6.0;
+            let accent = solid(look.accent);
+            let track_bg = control_fill(&look);
+            let fg = look.palette.foreground;
+            let on_accent = look.on_accent;
+            let radius = control_radius(&look);
+            let pill = gpui_motion::eased("ed-ampm-pill", &look, is_pm, move |t| {
+                div()
+                    .relative()
+                    .w(px(58.))
+                    .h(px(btn_h * 2.0 + gap + 6.0))
+                    .p(px(3.))
+                    .rounded(radius)
+                    .bg(track_bg)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(3.))
+                            .right(px(3.))
+                            .top(px(3.0 + (btn_h + gap) * t))
+                            .h(px(btn_h))
+                            .rounded(px(denial_look::nested_radius(radius.as_f32(), 3.0)))
+                            .bg(accent),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .gap(px(gap))
+                            .child(
+                                div()
+                                    .h(px(btn_h))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(solid(lerp_rgb(on_accent, fg, t)))
+                                    .child("AM"),
+                            )
+                            .child(
+                                div()
+                                    .h(px(btn_h))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(solid(lerp_rgb(fg, on_accent, t)))
+                                    .child("PM"),
+                            ),
+                    )
+            });
             div()
                 .pl(px(8.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(text_button(
-                    "ed-am",
-                    &look,
-                    "AM",
-                    if is_am {
-                        ButtonTone::Accent
-                    } else {
-                        ButtonTone::Control
-                    },
-                    true,
-                    self.wide,
-                    cx,
-                    |this, _, cx| this.set_editor_pm(false, cx),
-                ))
-                .child(text_button(
-                    "ed-pm",
-                    &look,
-                    "PM",
-                    if !is_am {
-                        ButtonTone::Accent
-                    } else {
-                        ButtonTone::Control
-                    },
-                    true,
-                    self.wide,
-                    cx,
-                    |this, _, cx| this.set_editor_pm(true, cx),
-                ))
+                .relative()
+                .child(pill)
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .pl(px(8.))
+                        .p(px(3.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(gap))
+                        .child(
+                            div()
+                                .id("ed-am")
+                                .h(px(btn_h))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_editor_pm(false, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("ed-pm")
+                                .h(px(btn_h))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_editor_pm(true, cx);
+                                })),
+                        ),
+                )
         });
 
         let time_picker = div()
@@ -590,35 +684,51 @@ impl Clock {
         // Weekday repeat pills.
         let weekdays = WeekdaySet::new(editor.days);
         let mut day_row = div().flex().items_center().justify_between().gap(px(6.));
+        let ctrl = control_fill(&look);
+        let accent = look.accent;
+        let on_accent = look.on_accent;
+        let fg = look.palette.foreground;
+        let pill_blend = move |t: f32| -> gpui::Hsla {
+            let a = ctrl.to_rgb();
+            let b = solid(accent).to_rgb();
+            gpui::Rgba {
+                r: lerp(a.r, b.r, t),
+                g: lerp(a.g, b.g, t),
+                b: lerp(a.b, b.b, t),
+                a: lerp(a.a, b.a, t),
+            }
+            .into()
+        };
         for day in 0..7u8 {
             let on = weekdays.contains(day);
             let pill_size = if self.wide { 38.0 } else { 42.0 };
+            let glyph = WeekdaySet::INITIALS[day as usize];
             day_row = day_row.child(
                 div()
                     .id(("ed-day", day as u32))
-                    .size(px(pill_size))
-                    .rounded_full()
-                    .bg(if on {
-                        solid(look.accent)
-                    } else {
-                        control_fill(&look)
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if on {
-                        solid(look.on_accent)
-                    } else {
-                        solid(look.palette.foreground)
-                    })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.toggle_editor_day(day, cx);
                     }))
-                    .child(WeekdaySet::INITIALS[day as usize]),
+                    .child(gpui_motion::eased(
+                        ("ed-day-fill", day as u32),
+                        &look,
+                        on,
+                        move |t| {
+                            div()
+                                .size(px(pill_size))
+                                .rounded_full()
+                                .bg(pill_blend(t))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(solid(lerp_rgb(fg, on_accent, t)))
+                                .child(glyph)
+                        },
+                    )),
             );
         }
 
@@ -663,32 +773,33 @@ impl Clock {
         let mut tone_chips = div().flex().flex_wrap().gap(px(8.));
         for (tone_ix, tone) in AlarmTone::ALL.into_iter().enumerate() {
             let selected = editor.tone == tone;
+            let label = tr(tone.label());
             tone_chips = tone_chips.child(
                 div()
                     .id(("ed-tone", tone_ix))
-                    .h(px(34.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .bg(if selected {
-                        solid(look.accent)
-                    } else {
-                        control_fill(&look)
-                    })
-                    .flex()
-                    .items_center()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if selected {
-                        solid(look.on_accent)
-                    } else {
-                        solid(look.palette.foreground)
-                    })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.set_editor_tone(tone, cx);
                     }))
-                    .child(tr(tone.label())),
+                    .child(gpui_motion::eased(
+                        ("ed-tone-fill", tone_ix),
+                        &look,
+                        selected,
+                        move |t| {
+                            div()
+                                .h(px(34.))
+                                .px(px(12.))
+                                .rounded_full()
+                                .bg(pill_blend(t))
+                                .flex()
+                                .items_center()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(solid(lerp_rgb(fg, on_accent, t)))
+                                .child(label)
+                        },
+                    )),
             );
         }
 
@@ -715,29 +826,29 @@ impl Clock {
             snooze_row = snooze_row.child(
                 div()
                     .id(("ed-snooze", mins as u32))
-                    .h(px(34.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .bg(if selected {
-                        solid(look.accent)
-                    } else {
-                        control_fill(&look)
-                    })
-                    .flex()
-                    .items_center()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if selected {
-                        solid(look.on_accent)
-                    } else {
-                        solid(look.palette.foreground)
-                    })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.set_editor_snooze(mins, cx);
                     }))
-                    .child(format!("{mins} min")),
+                    .child(gpui_motion::eased(
+                        ("ed-snooze-fill", mins as u32),
+                        &look,
+                        selected,
+                        move |t| {
+                            div()
+                                .h(px(34.))
+                                .px(px(12.))
+                                .rounded_full()
+                                .bg(pill_blend(t))
+                                .flex()
+                                .items_center()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(solid(lerp_rgb(fg, on_accent, t)))
+                                .child(format!("{mins} min"))
+                        },
+                    )),
             );
         }
 
@@ -960,6 +1071,9 @@ impl Clock {
         let container = if self.wide {
             modal_island(&look)
                 .id("alarm-editor-card")
+                .relative()
+                .top(px(motion::IN_RISE * (1.0 - progress)))
+                .opacity(progress)
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .w(px(480.))
                 .max_h(px(620.))
@@ -973,6 +1087,9 @@ impl Clock {
         } else {
             modal_sheet(&look)
                 .id("alarm-editor-card")
+                .relative()
+                .top(px(motion::BOTTOM_TRAVEL * 1.6 * (1.0 - progress)))
+                .opacity(progress)
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .w_full()
                 .max_h(px(660.))
@@ -988,17 +1105,19 @@ impl Clock {
         };
 
         Some(
-            modal_layer(motion::DIM_ALPHA)
+            modal_layer(motion::DIM_ALPHA * progress)
                 .id("alarm-editor-backdrop")
                 .flex()
                 .when(self.wide, |el| {
                     el.items_center().justify_center().p(px(24.))
                 })
                 .when(!self.wide, |el| el.items_end().justify_center())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.close_editor(cx);
-                }))
+                .when(live, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.close_editor(cx);
+                    }))
+                })
                 .child(container),
         )
     }

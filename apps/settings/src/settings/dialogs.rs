@@ -3,10 +3,9 @@
 //! cannot be undone, and the passwords and names Wi-Fi asks for.
 
 use denial_look::words::fill;
-use std::time::Instant;
 
 use denial_look::mobile::TOUCH;
-use denial_look::{INSET, Tween, decelerate, motion};
+use denial_look::{INSET, motion};
 use denial_look_gpui::input::TextInput;
 use denial_look_gpui::{Icon, color, control_radius, modal_sheet, say, solid};
 use gpui::{
@@ -43,12 +42,10 @@ impl Settings {
     pub(super) fn dialog_sheet(
         &self,
         dialog: &Dialog,
-        shown: Tween,
-        now: Instant,
+        appear: f32,
         inset: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let appear = decelerate(shown.segment(0, motion::DIM).progress(now));
         modal_sheet(&self.look)
             .id("dialog-sheet")
             .relative()
@@ -568,9 +565,10 @@ impl Settings {
 
     /// Picks option `option` of the pick dialog, which closes.
     fn pick(&mut self, option: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((Dialog::Pick { pick, .. } | Dialog::PickApp { pick, .. }, _)) =
-            self.dialog.take()
+        if let Some(Dialog::Pick { pick, .. } | Dialog::PickApp { pick, .. }) =
+            self.dialog.active().cloned()
         {
+            self.close_dialog();
             window.focus(&self.focus_handle, cx);
             pick(self, option, window, cx);
             cx.notify();
@@ -580,7 +578,7 @@ impl Settings {
     /// The dialog's own button, or Enter in its field: does what the dialog
     /// is for, once what it asks for is there.
     pub(super) fn submit_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((dialog, _)) = self.dialog.clone() else {
+        let Some(dialog) = self.dialog.active().cloned() else {
             return;
         };
         let password = self.password.read(cx).text().to_owned();

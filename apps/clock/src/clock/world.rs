@@ -5,15 +5,16 @@
 //! cached strings.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use denial_clock::model::WorldCity;
 use denial_clock::schedule::{format_time, format_time_with_seconds, now_epoch_ms, now_epoch_secs};
 use denial_clock::tz::{WORLD_CITIES, local_datetime, local_timezone_name, zone_datetime};
-use denial_look::Look;
 use denial_look::mobile::{GESTURE_INSET, TOUCH};
 use denial_look::words::tr;
+use denial_look::{Look, Tween, ease_out_cubic, motion as look_motion};
 use denial_look_gpui::input::TextInput;
+use denial_look_gpui::motion::{self, Reveal};
 use denial_look_gpui::{
     Icon, Item, Segment, control_fill, control_radius, icon, island, island_list, keep_count,
     list_state, modal_island, modal_layer, modal_sheet, solid,
@@ -64,11 +65,12 @@ pub struct WorldClockView {
     tz_text: String,
     city_rows: Vec<CityDisplay>,
     list: ListState,
-    // City picker modal.
-    picker_open: bool,
+    // City picker modal with open/close reveal animation.
+    picker: Reveal,
     search_input: Entity<TextInput>,
     picker_hits: Vec<PickerHit>,
     picker_list: ListState,
+    newest_city: Option<(String, Tween)>,
     _ticker: Task<()>,
 }
 
@@ -122,10 +124,11 @@ impl WorldClockView {
             tz_text: String::new(),
             city_rows: Vec::new(),
             list: list_state(1),
-            picker_open: false,
+            picker: Reveal::hidden(),
             search_input,
             picker_hits: Vec::new(),
             picker_list: list_state(0),
+            newest_city: None,
             _ticker: ticker,
         };
         view.refresh_now(cx);
@@ -148,11 +151,11 @@ impl WorldClockView {
     }
 
     pub fn is_picker_open(&self) -> bool {
-        self.picker_open
+        self.picker.is_shown()
     }
 
     pub fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.picker_open = true;
+        self.picker.set(true, &self.look);
         self.search_input.update(cx, |input, cx| input.clear(cx));
         self.rebuild_picker_hits(cx);
         window.focus(&self.search_input.focus_handle(cx), cx);
@@ -161,8 +164,8 @@ impl WorldClockView {
     }
 
     pub fn close_picker(&mut self, cx: &mut Context<Self>) {
-        if self.picker_open {
-            self.picker_open = false;
+        if self.picker.is_shown() {
+            self.picker.set(false, &self.look);
             cx.emit(WorldEvent::PickerChanged);
             cx.notify();
         }
@@ -221,7 +224,7 @@ impl WorldClockView {
             })
             .collect();
         keep_count(&self.list, 1 + self.city_rows.len());
-        if self.picker_open {
+        if self.picker.is_shown() {
             self.rebuild_picker_hits(cx);
         }
         cx.notify();
@@ -266,7 +269,8 @@ impl WorldClockView {
             city: city.to_owned(),
             zone: zone.to_owned(),
         });
-        self.picker_open = false;
+        self.newest_city = Some((zone.to_owned(), self.look.tween(look_motion::NEW_MESSAGE)));
+        self.picker.set(false, &self.look);
         self.refresh_now(cx);
         cx.emit(WorldEvent::PickerChanged);
         cx.emit(WorldEvent::CitiesChanged(self.cities.clone()));
@@ -341,11 +345,16 @@ impl WorldClockView {
             .child(readout)
     }
 
-    fn city_row(&self, ix: usize, cx: &mut Context<Self>) -> Item {
+    fn city_row(&self, ix: usize, now: Instant, cx: &mut Context<Self>) -> Item {
         let Some(row_data) = self.city_rows.get(ix) else {
             return Item::None;
         };
         let look = self.look.clone();
+        let appear = self
+            .newest_city
+            .as_ref()
+            .filter(|(z, _)| *z == row_data.zone)
+            .map_or(1.0, |(_, tween)| ease_out_cubic(tween.progress(now)));
         let glyph = if row_data.daytime {
             Icon::Sun
         } else {
@@ -357,6 +366,9 @@ impl WorldClockView {
             secondary(&look)
         };
         let row = div()
+            .relative()
+            .top(px(look_motion::NEW_MESSAGE_RISE * (1.0 - appear)))
+            .opacity(appear)
             .px(px(16.))
             .py(px(12.))
             .flex()
@@ -416,8 +428,9 @@ impl WorldClockView {
         Item::row(Segment::at(ix, self.city_rows.len()), Some(64.0), row)
     }
 
-    fn picker_overlay(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    fn picker_overlay(&self, progress: f32, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let look = self.look.clone();
+        let live = self.picker.is_shown();
         let header = div()
             .flex()
             .items_center()
@@ -538,6 +551,9 @@ impl WorldClockView {
         let body = if self.wide {
             modal_island(&look)
                 .id("city-picker-card")
+                .relative()
+                .top(px(look_motion::IN_RISE * (1.0 - progress)))
+                .opacity(progress)
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .w(px(460.))
                 .h(px(520.))
@@ -550,6 +566,9 @@ impl WorldClockView {
         } else {
             modal_sheet(&look)
                 .id("city-picker-card")
+                .relative()
+                .top(px(look_motion::BOTTOM_TRAVEL * 1.4 * (1.0 - progress)))
+                .opacity(progress)
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .w_full()
                 .h(px(560.))
@@ -561,24 +580,36 @@ impl WorldClockView {
                 .child(hits_list)
         };
 
-        modal_layer(denial_look::motion::DIM_ALPHA)
+        modal_layer(look_motion::DIM_ALPHA * progress)
             .id("city-picker-backdrop")
             .flex()
             .when(self.wide, |el| {
                 el.items_center().justify_center().p(px(24.))
             })
             .when(!self.wide, |el| el.items_end().justify_center())
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.close_picker(cx);
-            }))
+            .when(live, |el| {
+                el.on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_picker(cx);
+                }))
+            })
             .child(body)
     }
 }
 
 impl Render for WorldClockView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        self.picker.tick(now);
+        if self.newest_city.as_ref().is_some_and(|(_, t)| !t.running(now)) {
+            self.newest_city = None;
+        }
+        let animating = self.picker.running(now) || self.newest_city.is_some();
+        motion::drive(window, animating);
+
         let look = self.look.clone();
+        let picker_visible = self.picker.visible(now);
+        let picker_progress = self.picker.progress(now);
         div()
             .size_full()
             .relative()
@@ -588,14 +619,14 @@ impl Render for WorldClockView {
                 self.top_pad,
                 self.bottom_pad,
                 cx,
-                |view, ix, _, cx| {
+                move |view, ix, _, cx| {
                     if ix == 0 {
                         Item::apart(view.hero_card())
                     } else {
-                        view.city_row(ix - 1, cx)
+                        view.city_row(ix - 1, now, cx)
                     }
                 },
             ))
-            .children(self.picker_open.then(|| self.picker_overlay(cx)))
+            .children(picker_visible.then(|| self.picker_overlay(picker_progress, cx)))
     }
 }

@@ -82,7 +82,7 @@ impl Settings {
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         self.pressable(element, cx, move |this, window, cx| {
-            if this.dialog.is_some() {
+            if this.dialog.is_open() {
                 return this.dismiss(window, cx);
             }
             action(this, window, cx)

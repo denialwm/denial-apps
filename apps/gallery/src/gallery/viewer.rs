@@ -259,7 +259,7 @@ impl Gallery {
             tween: self.look.tween(motion::SLIDE),
         };
         self.viewer = Some(ViewerState::new(vis_index, hero));
-        self.sheet = None;
+        self.sheet.dismiss_now();
         window.focus(&self.focus_handle, cx);
         self.sync_viewer_images(window);
         if let Some(path) = self.viewer_current_path() {
@@ -284,7 +284,7 @@ impl Gallery {
         let from_rect = self.displayed_photo_rect(area, now);
         let tile_radius = self.tile_corner_radius();
 
-        self.sheet = None;
+        self.sheet.close(&self.look);
         if let Some(viewer) = &mut self.viewer {
             if viewer.info_open {
                 viewer.info_open = false;
@@ -310,7 +310,7 @@ impl Gallery {
 
     pub(super) fn finish_close_viewer(&mut self, window: &mut Window) {
         self.viewer = None;
-        self.sheet = None;
+        self.sheet.dismiss_now();
         self.sync_viewer_images(window);
     }
 
@@ -390,6 +390,8 @@ impl Gallery {
     }
 
     pub(super) fn viewer_step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let width = self.stage_area(window).0 + GAP;
+        let now = Instant::now();
         let Some(viewer) = &mut self.viewer else {
             return;
         };
@@ -402,12 +404,14 @@ impl Gallery {
         if next >= self.visible.len() {
             return;
         }
+        let prev_offset = viewer.current_swipe_offset(now);
         viewer.index = next;
         viewer.hero = None;
         viewer.reset_zoom();
         viewer.dragging_swipe = false;
-        viewer.swipe_offset = 0.0;
-        viewer.swipe_settle = None;
+        let start = (prev_offset + delta.signum() as f32 * width).clamp(-width, width);
+        viewer.swipe_offset = start;
+        viewer.swipe_settle = Some((start, self.look.tween(motion::SLIDE)));
         self.sync_viewer_images(window);
         if let Some(path) = self.viewer_current_path() {
             self.load_details(path, cx);
@@ -430,12 +434,11 @@ impl Gallery {
                 cx.notify();
             }
         } else {
-            if matches!(self.sheet, Some(Sheet::Info(_))) {
-                self.sheet = None;
+            if matches!(self.sheet.active(), Some(Sheet::Info(_))) {
+                self.close_sheet(cx);
             } else {
-                self.sheet = Some(Sheet::Info(path));
+                self.open_sheet(Sheet::Info(path), cx);
             }
-            cx.notify();
         }
     }
 
@@ -601,7 +604,7 @@ impl Gallery {
     }
 
     fn on_viewer_click(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_some() || self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
+        if self.sheet.is_open() || self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
             return;
         }
         if let Some(viewer) = &mut self.viewer
@@ -647,7 +650,7 @@ impl Gallery {
     }
 
     fn on_viewer_pinch(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_some() {
+        if self.sheet.is_open() {
             return;
         }
         let Some(viewer) = &self.viewer else {
@@ -669,7 +672,7 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sheet.is_some() || self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
+        if self.sheet.is_open() || self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
             return;
         }
         let is_photo = self
@@ -780,7 +783,7 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.sheet.is_some() || self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
+        if self.sheet.is_open() || self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
             return false;
         }
         let area = self.stage_area(window);
@@ -851,7 +854,7 @@ impl Gallery {
 
     fn on_viewer_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         if event.button != MouseButton::Left
-            || self.sheet.is_some()
+            || self.sheet.is_open()
             || self.viewer.as_ref().is_none_or(ViewerState::is_closing)
         {
             return;
@@ -1356,7 +1359,7 @@ impl Gallery {
                     dark_icon_button(
                         "viewer-info",
                         Icon::Info,
-                        if viewer.info_open || matches!(self.sheet, Some(Sheet::Info(_))) {
+                        if viewer.info_open || matches!(self.sheet.active(), Some(Sheet::Info(_))) {
                             look.accent
                         } else {
                             fg
@@ -1373,8 +1376,7 @@ impl Gallery {
                         move |this, _, _, cx| {
                             cx.stop_propagation();
                             if let Some(ref p) = mp {
-                                this.sheet = Some(Sheet::More(p.clone()));
-                                cx.notify();
+                                this.open_sheet(Sheet::More(p.clone()), cx);
                             }
                         },
                     ))
@@ -1385,8 +1387,7 @@ impl Gallery {
                         move |this, _, _, cx| {
                             cx.stop_propagation();
                             if let Some(ref p) = dp {
-                                this.sheet = Some(Sheet::Delete(p.clone()));
-                                cx.notify();
+                                this.open_sheet(Sheet::Delete(p.clone()), cx);
                             }
                         },
                     ))

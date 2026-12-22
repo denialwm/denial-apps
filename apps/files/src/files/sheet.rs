@@ -11,7 +11,9 @@ use std::time::Instant;
 
 use denial_look::mobile::{GESTURE_INSET, TOUCH, bottom_inset};
 use denial_look::words::{fill, tr};
-use denial_look::{HOVER_FILL, INSET, Look, PRESSED_FILL, decelerate, motion};
+use denial_look::{
+    HOVER_FILL, INSET, Look, PRESSED_FILL, Spring, Tween, decelerate, motion, springs,
+};
 use denial_look_gpui::{
     Icon, color, control_fill, control_radius, icon, modal_island, modal_layer, modal_sheet, solid,
 };
@@ -67,8 +69,14 @@ impl Sheet {
 impl Files {
     /// Cursor-anchored desktop right-click context menu: tailored differently
     /// for files, folders, multi-selections, Trash items, and empty space.
-    pub(super) fn context_menu_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let menu = self.context_menu.as_ref()?.clone();
+    pub(super) fn context_menu_overlay(
+        &self,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let menu = self.context_menu.shown()?.clone();
+        let p = self.context_menu.progress(now);
+        let live = self.context_menu.is_open();
         let look = self.look.clone();
         let sep = color(look.palette.separator, look.palette.separator_alpha);
         let divider = || {
@@ -499,7 +507,8 @@ impl Files {
             .id("context-menu-card")
             .absolute()
             .left(px(x))
-            .top(px(y))
+            .top(px(y - 6.0 * (1.0 - p)))
+            .opacity(p)
             .w(px(MENU_W))
             .p(px(5.))
             .flex()
@@ -510,14 +519,17 @@ impl Files {
 
         Some(
             modal_layer(0.0)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.close_context_menu(cx)),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, _, _, cx| this.close_context_menu(cx)),
-                )
+                .when(live, |layer| {
+                    layer
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.close_context_menu(cx)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, _, cx| this.close_context_menu(cx)),
+                        )
+                })
                 .child(card),
         )
     }
@@ -589,11 +601,10 @@ impl Files {
         now: Instant,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let sheet = self.sheet.as_ref()?.clone();
+        let sheet = self.sheet.shown()?.clone();
         let look = self.look.clone();
-        let progress = self
-            .sheet_motion
-            .map_or(1.0, |tween| decelerate(tween.progress(now)));
+        let progress = self.sheet.progress(now);
+        let live = self.sheet.is_open();
         let shade = motion::DIM_ALPHA * progress;
         let kb = self.keyboard.height(now);
         let bottom_pad = if self.wide {
@@ -605,7 +616,7 @@ impl Files {
         };
 
         let content = match &sheet {
-            Sheet::Actions(entry) => self.actions_sheet_body(entry.clone(), cx),
+            Sheet::Actions(entry) => self.actions_sheet_body(entry.clone(), now, cx),
             Sheet::MoreMenu => self.more_menu_body(cx),
             Sheet::SortMenu => self.sort_menu_body(cx),
             Sheet::NewFolder => self.input_sheet_body(
@@ -641,7 +652,9 @@ impl Files {
             .id("sheet-dim")
             .absolute()
             .inset_0()
-            .on_click(cx.listener(|this, _, window, cx| this.close_sheet(window, cx)));
+            .when(live, |d| {
+                d.on_click(cx.listener(|this, _, window, cx| this.close_sheet(window, cx)))
+            });
 
         if self.wide && !is_confirm {
             let card = modal_island(&look)
@@ -744,7 +757,7 @@ impl Files {
             }))
     }
 
-    fn actions_sheet_body(&self, entry: Entry, cx: &mut Context<Self>) -> Div {
+    fn actions_sheet_body(&self, entry: Entry, now: Instant, cx: &mut Context<Self>) -> Div {
         let look = &self.look;
         let in_trash = self.location == Location::Trash;
         let multi = self.selected.len() > 1 && self.selected.contains(&entry.path);
@@ -978,7 +991,9 @@ impl Files {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .when(!multi, |hdr| hdr.child(self.entry_tile(&entry, 34.0, 18.0)))
+                    .when(!multi, |hdr| {
+                        hdr.child(self.entry_tile(&entry, 34.0, 18.0, now))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -1475,6 +1490,8 @@ pub struct Transfer {
     pub wide: bool,
     kind: TransferKind,
     progress: TransferProgress,
+    entered: Tween,
+    bar: Spring,
     cancel: Arc<AtomicBool>,
     cancelling: bool,
     _task: Task<()>,
@@ -1501,6 +1518,8 @@ impl Transfer {
             done_bytes: 0,
             total_bytes: 0,
         };
+        let entered = look.tween(motion::IN);
+        let bar = look.spring(springs::SNAPPY, 0.03);
         let task = cx.spawn(async move |this, cx| {
             let job = cx.background_spawn(async move {
                 crate::ops::run_transfer(kind, sources, destination, worker_cancel, tx)
@@ -1510,7 +1529,9 @@ impl Transfer {
             let listener = cx.spawn(async move |cx| {
                 while let Ok(progress) = rx.recv().await {
                     let updated = this_progress.update(cx, |transfer, cx| {
+                        let frac = progress.fraction().clamp(0.03, 1.0);
                         transfer.progress = progress;
+                        transfer.bar.set_target(frac, Instant::now());
                         cx.notify();
                     });
                     if updated.is_err() {
@@ -1529,10 +1550,25 @@ impl Transfer {
             wide,
             kind,
             progress: initial,
+            entered,
+            bar,
             cancel,
             cancelling: false,
             _task: task,
         }
+    }
+
+    pub fn restyle(&mut self, look: Rc<Look>, now: Instant) {
+        let value = self.bar.value();
+        let target = self.bar.target();
+        let moving = !self.bar.at_rest();
+        self.bar = look.spring(springs::SNAPPY, value);
+        if moving {
+            self.bar.set_target(target, now);
+        } else {
+            self.bar.jump(target);
+        }
+        self.look = look;
     }
 
     pub fn request_cancel(&mut self, cx: &mut Context<Self>) {
@@ -1543,9 +1579,15 @@ impl Transfer {
 }
 
 impl gpui::Render for Transfer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        let enter_p = decelerate(self.entered.progress(now));
+        let frac = self.bar.advance(now).clamp(0.03, 1.0);
+        denial_look_gpui::motion::drive(
+            window,
+            self.entered.running(now) || !self.bar.at_rest(),
+        );
         let look = self.look.clone();
-        let frac = self.progress.fraction();
         let detail: SharedString = if self.progress.total_bytes > 0 {
             format!(
                 "{} / {}",
@@ -1596,7 +1638,7 @@ impl gpui::Render for Transfer {
                     .child(
                         div()
                             .h_full()
-                            .w(relative(frac.max(0.03)))
+                            .w(relative(frac))
                             .rounded_full()
                             .bg(solid(look.accent)),
                     ),
@@ -1631,14 +1673,22 @@ impl gpui::Render for Transfer {
 
         let card = if self.wide {
             modal_island(&look)
+                .relative()
+                .top(px(motion::IN_RISE * (1.0 - enter_p)))
+                .opacity(enter_p)
                 .w(px(420.))
                 .max_w(relative(0.92))
                 .child(body)
         } else {
-            modal_sheet(&look).w_full().child(body)
+            modal_sheet(&look)
+                .relative()
+                .top(px(motion::BOTTOM_TRAVEL * (1.0 - enter_p)))
+                .opacity(enter_p)
+                .w_full()
+                .child(body)
         };
 
-        modal_layer(motion::DIM_ALPHA)
+        modal_layer(motion::DIM_ALPHA * enter_p)
             .flex()
             .when(self.wide, |layer| layer.items_center().justify_center())
             .when(!self.wide, |layer| layer.flex_col().justify_end())

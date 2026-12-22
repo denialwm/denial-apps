@@ -22,6 +22,7 @@ use denial_look::mobile::{ISLAND_GAP, TAB_BAR, content_bottom};
 use denial_look::words::{fill, tr};
 use denial_look::{Look, SettingsWatch, Tween, decelerate, ease_out_cubic, motion};
 use denial_look_gpui::input::{Submitted, TextInput};
+use denial_look_gpui::motion::{ContentEnter, Indicator, Launch, Notice, Overlay, Reveal};
 use denial_look_gpui::{Icon, backing, color, glass_group, grid_rows, icon, keep_count, list_state, solid};
 use gpui::{
     AnyElement, AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Entity,
@@ -131,11 +132,25 @@ impl Keyboard {
     }
 }
 
+/// Snapshot of the outgoing file listing when sliding between `Files` and
+/// `Recent` on mobile so the leaving tab stays visible until off-screen.
+pub struct LeavingFiles {
+    pub entries: Vec<Entry>,
+    pub shown: Vec<usize>,
+    pub view_mode: ViewMode,
+    pub location: Location,
+    pub breadcrumbs: Vec<(SharedString, PathBuf)>,
+    pub list_state: ListState,
+    pub grid_state: ListState,
+}
+
 /// Horizontal slide animation between mobile tabs.
 pub struct TabMove {
     pub from: usize,
     pub to: usize,
     pub leaving: MobileTab,
+    pub leaving_title: SharedString,
+    pub leaving_files: Option<LeavingFiles>,
     pub clock: Tween,
 }
 
@@ -143,6 +158,13 @@ impl TabMove {
     pub fn done(&self, now: Instant) -> f32 {
         decelerate(self.clock.progress(now))
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NavDir {
+    Deeper,
+    Shallower,
+    Switch,
 }
 
 /// Active desktop rubber-band drag selection.
@@ -235,6 +257,16 @@ pub struct Files {
     volume: Option<VolumeInfo>,
     breadcrumbs: Vec<(SharedString, PathBuf)>,
     mobile_tab: MobileTab,
+    tab_indicator: Indicator,
+    tab_bar_reveal: Reveal,
+    selection_reveal: Reveal,
+    banner_enter: ContentEnter,
+    top_fade: Option<Tween>,
+    places_indicator: Indicator,
+    places_highlight: Reveal,
+    launch: Launch,
+    content_enter: ContentEnter,
+    pending_nav: Option<NavDir>,
     moving: Option<TabMove>,
 
     entries: Vec<Entry>,
@@ -272,12 +304,14 @@ pub struct Files {
     prefs: Preferences,
     clipboard: Option<FileClipboard>,
 
-    inspector_open: bool,
+    inspector_reveal: Reveal,
+    preview_enter: ContentEnter,
     preview: PreviewState,
     folder_stats_cancel: Arc<AtomicBool>,
 
     thumb_tx: async_channel::Sender<ThumbRequest>,
     thumbnails: HashMap<PathBuf, Arc<RenderImage>>,
+    thumb_fade: HashMap<PathBuf, Tween>,
     thumb_order: VecDeque<PathBuf>,
     thumb_pending: HashSet<PathBuf>,
     thumb_failed: HashSet<PathBuf>,
@@ -290,13 +324,13 @@ pub struct Files {
     breadcrumb_scroll: ScrollHandle,
     screens: Entity<Screens>,
 
-    context_menu: Option<ContextMenu>,
-    sheet: Option<Sheet>,
-    sheet_motion: Option<Tween>,
+    context_menu: Overlay<ContextMenu>,
+    sheet: Overlay<Sheet>,
     sheet_input: Entity<TextInput>,
     sheet_error: Option<SharedString>,
     transfer: Option<Entity<Transfer>>,
-    notice: Option<(SharedString, bool, Instant)>,
+    notice: Notice<(SharedString, bool)>,
+    notice_seq: u64,
 
     _settings: Task<()>,
     _thumbs: Task<()>,
@@ -385,6 +419,10 @@ impl Files {
             motion: look.tween(0),
         };
 
+        let tab_indicator = Indicator::new(MobileTab::Files.index(), &look);
+        let places_indicator = Indicator::new(0, &look);
+        let launch = Launch::start(&look, 4);
+
         let mut view = Self {
             look: Rc::new(look),
             font,
@@ -406,6 +444,16 @@ impl Files {
             volume: None,
             breadcrumbs: start_crumbs,
             mobile_tab: MobileTab::Files,
+            tab_indicator,
+            tab_bar_reveal: Reveal::shown(),
+            selection_reveal: Reveal::hidden(),
+            banner_enter: ContentEnter::default(),
+            top_fade: None,
+            places_indicator,
+            places_highlight: Reveal::hidden(),
+            launch,
+            content_enter: ContentEnter::default(),
+            pending_nav: None,
             moving: None,
 
             entries: Vec::new(),
@@ -442,12 +490,14 @@ impl Files {
             prefs,
             clipboard: None,
 
-            inspector_open: false,
+            inspector_reveal: Reveal::hidden(),
+            preview_enter: ContentEnter::default(),
             preview: PreviewState::default(),
             folder_stats_cancel: Arc::new(AtomicBool::new(false)),
 
             thumb_tx,
             thumbnails: HashMap::new(),
+            thumb_fade: HashMap::new(),
             thumb_order: VecDeque::new(),
             thumb_pending: HashSet::new(),
             thumb_failed: HashSet::new(),
@@ -468,13 +518,13 @@ impl Files {
                 })
             },
 
-            context_menu: None,
-            sheet: None,
-            sheet_motion: None,
+            context_menu: Overlay::default(),
+            sheet: Overlay::default(),
             sheet_input,
             sheet_error: None,
             transfer: None,
-            notice: None,
+            notice: Notice::default(),
+            notice_seq: 0,
 
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
             _thumbs: cx.spawn(async move |this, cx| Self::follow_thumbs(this, thumb_rx, cx).await),
@@ -504,15 +554,18 @@ impl Files {
             }
             let look = cx.background_spawn(async { Look::load() }).await;
             let ok = this.update(cx, |view, cx| {
+                let now = Instant::now();
                 view.font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
                 view.search_input.update(cx, |i, cx| i.restyle(&look, cx));
                 view.path_input.update(cx, |i, cx| i.restyle(&look, cx));
                 view.sheet_input.update(cx, |i, cx| i.restyle(&look, cx));
+                view.tab_indicator.restyle(&look, now);
+                view.places_indicator.restyle(&look, now);
                 view.look = Rc::new(look);
                 if let Some(transfer) = &view.transfer {
                     let look = view.look.clone();
                     transfer.update(cx, |t, cx| {
-                        t.look = look;
+                        t.restyle(look, now);
                         cx.notify();
                     });
                 }
@@ -533,6 +586,8 @@ impl Files {
             let ok = this.update(cx, |view, cx| match event {
                 ThumbLoaded::Thumbnail(path, image) => {
                     view.thumb_pending.remove(&path);
+                    let fade = view.look.tween(140);
+                    view.thumb_fade.insert(path.clone(), fade);
                     view.insert_thumbnail(path, image);
                     cx.notify();
                 }
@@ -549,6 +604,7 @@ impl Files {
                     if view.preview.path() == Some(&path) {
                         view.preview.image = Some((image, width, height));
                         view.preview.image_loading = false;
+                        view.preview.media_fade = Some(view.look.tween(160));
                         cx.notify();
                     }
                 }
@@ -566,6 +622,7 @@ impl Files {
                     if view.preview.path() == Some(&path) {
                         view.preview.text = Some((text.into(), truncated));
                         view.preview.text_loading = false;
+                        view.preview.media_fade = Some(view.look.tween(160));
                         cx.notify();
                     }
                 }
@@ -640,6 +697,42 @@ impl Files {
         }
         if !self.wide {
             self.mobile_tab = MobileTab::Files;
+            self.tab_indicator.set(MobileTab::Files.index(), Instant::now());
+        }
+    }
+
+    pub(super) fn active_place_index(&self) -> Option<usize> {
+        if let Some(ix) = self
+            .places
+            .iter()
+            .position(|p| self.location == Location::Folder(p.path.clone()))
+        {
+            return Some(ix);
+        }
+        match self.location {
+            Location::Recent => Some(self.places.len()),
+            Location::Trash => Some(self.places.len() + 1),
+            Location::Folder(_) => None,
+        }
+    }
+
+    fn sync_places_indicator(&mut self, jump: bool) {
+        let now = Instant::now();
+        if let Some(idx) = self.active_place_index() {
+            if jump || !self.places_highlight.visible(now) {
+                self.places_indicator.jump(idx);
+            } else {
+                self.places_indicator.set(idx, now);
+            }
+            if jump {
+                self.places_highlight.jump(true);
+            } else {
+                self.places_highlight.set(true, &self.look);
+            }
+        } else if jump {
+            self.places_highlight.jump(false);
+        } else {
+            self.places_highlight.set(false, &self.look);
         }
     }
 
@@ -652,9 +745,11 @@ impl Files {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                let first_load = view.places.is_empty();
                 view.places = places;
                 view.mounts = mounts;
                 view.trash_count = trash;
+                view.sync_places_indicator(first_load);
                 cx.notify();
             });
         });
@@ -664,6 +759,20 @@ impl Files {
         if self.location == target && !self.searching {
             return;
         }
+        let dir = match (&self.location, &target) {
+            (Location::Folder(cur), Location::Folder(next))
+                if next.starts_with(cur) && next != cur =>
+            {
+                NavDir::Deeper
+            }
+            (Location::Folder(cur), Location::Folder(next))
+                if cur.starts_with(next) && next != cur =>
+            {
+                NavDir::Shallower
+            }
+            _ => NavDir::Switch,
+        };
+        self.pending_nav = Some(dir);
         let previous = std::mem::replace(&mut self.location, target);
         if previous != self.location {
             self.history_back.push(previous);
@@ -677,25 +786,58 @@ impl Files {
 
     pub(super) fn open_from_sidebar(&mut self, target: Location, cx: &mut Context<Self>) {
         if !self.wide {
-            self.mobile_tab = match target {
+            let next_tab = match target {
                 Location::Recent => MobileTab::Recent,
                 Location::Folder(_) | Location::Trash => MobileTab::Files,
             };
+            if self.mobile_tab != next_tab {
+                let from = self.mobile_tab.index();
+                let to = next_tab.index();
+                let leaving = self.mobile_tab;
+                let leaving_title = self.mobile_tab_title(leaving);
+                self.mobile_tab = next_tab;
+                self.tab_indicator.set(to, Instant::now());
+                self.moving = Some(TabMove {
+                    from,
+                    to,
+                    leaving,
+                    leaving_title,
+                    leaving_files: None,
+                    clock: self.look.tween(motion::SLIDE),
+                });
+            }
         }
         self.navigate(target, cx);
     }
 
+    fn sync_selection_chrome(&mut self) {
+        self.tab_bar_reveal.set(!self.selection_mode, &self.look);
+        self.selection_reveal.set(self.selection_mode, &self.look);
+    }
+
+    fn trigger_top_fade(&mut self) {
+        if !self.look.reduced_motion() {
+            self.top_fade = Some(self.look.tween(motion::GROUP_FADE));
+        }
+    }
+
     fn after_location_change(&mut self, cx: &mut Context<Self>) {
+        let was_special_top = self.searching || self.editing_path || self.selection_mode;
         self.cancel_search_internal(cx);
         self.editing_path = false;
         self.selected.clear();
         self.focused_index = None;
         self.selection_mode = false;
+        self.sync_selection_chrome();
+        if was_special_top {
+            self.trigger_top_fade();
+        }
         self.error = None;
         self.breadcrumbs = match &self.location {
             Location::Folder(path) => breadcrumbs(path, &self.home),
             Location::Recent | Location::Trash => Vec::new(),
         };
+        self.sync_places_indicator(false);
         let _ = self.thumb_tx.try_send(ThumbRequest::ClearThumbnails);
         self.thumb_pending.clear();
         self.load_location(false, cx);
@@ -760,9 +902,33 @@ impl Files {
                 view.volume = result.1;
                 match result.0 {
                     Ok(entries) => {
+                        let had_trash_banner =
+                            view.location == Location::Trash && !view.entries.is_empty();
                         view.entries = entries;
                         view.error = None;
                         view.restock(!keep_existing);
+                        if !keep_existing {
+                            if view.moving.is_none() {
+                                match view.pending_nav.take() {
+                                    Some(NavDir::Deeper) => {
+                                        view.content_enter.slide(1.0, 22.0, 180, &view.look)
+                                    }
+                                    Some(NavDir::Shallower) => {
+                                        view.content_enter.slide(-1.0, 22.0, 180, &view.look)
+                                    }
+                                    Some(NavDir::Switch) => view.content_enter.rise(&view.look),
+                                    None => {}
+                                }
+                            } else {
+                                view.pending_nav = None;
+                            }
+                        }
+                        if view.location == Location::Trash
+                            && !view.entries.is_empty()
+                            && !had_trash_banner
+                        {
+                            view.banner_enter.rise(&view.look);
+                        }
                         if let Some(pending) = view.pending_select.take()
                             && view.entries.iter().any(|e| e.path == pending)
                         {
@@ -951,6 +1117,7 @@ impl Files {
         let Some(prev) = self.history_back.pop() else {
             return;
         };
+        self.pending_nav = Some(NavDir::Shallower);
         let current = std::mem::replace(&mut self.location, prev);
         self.history_forward.push(current);
         self.after_location_change(cx);
@@ -960,6 +1127,7 @@ impl Files {
         let Some(next) = self.history_forward.pop() else {
             return;
         };
+        self.pending_nav = Some(NavDir::Deeper);
         let current = std::mem::replace(&mut self.location, next);
         self.history_back.push(current);
         self.after_location_change(cx);
@@ -982,6 +1150,14 @@ impl Files {
         }
     }
 
+    pub(super) fn mobile_tab_title(&self, tab: MobileTab) -> SharedString {
+        match tab {
+            MobileTab::Browse => tr("Files").into(),
+            MobileTab::Recent => tr("Recent").into(),
+            MobileTab::Files => self.location.title(&self.home),
+        }
+    }
+
     pub(super) fn switch_mobile_tab(&mut self, tab: MobileTab, cx: &mut Context<Self>) {
         if self.mobile_tab == tab {
             return;
@@ -989,11 +1165,32 @@ impl Files {
         let from = self.mobile_tab.index();
         let to = tab.index();
         let leaving = self.mobile_tab;
+        let leaving_title = self.mobile_tab_title(leaving);
+        let leaving_files = matches!(
+            (leaving, tab),
+            (MobileTab::Files, MobileTab::Recent) | (MobileTab::Recent, MobileTab::Files)
+        )
+        .then(|| {
+            let old_list = std::mem::replace(&mut self.list_state, list_state(0));
+            let old_grid = std::mem::replace(&mut self.grid_state, list_state(0));
+            LeavingFiles {
+                entries: self.entries.clone(),
+                shown: self.shown.clone(),
+                view_mode: self.prefs.view_mode,
+                location: self.location.clone(),
+                breadcrumbs: self.breadcrumbs.clone(),
+                list_state: old_list,
+                grid_state: old_grid,
+            }
+        });
         self.mobile_tab = tab;
+        self.tab_indicator.set(to, Instant::now());
         self.moving = Some(TabMove {
             from,
             to,
             leaving,
+            leaving_title,
+            leaving_files,
             clock: self.look.tween(motion::SLIDE),
         });
         if tab == MobileTab::Recent && self.location != Location::Recent {
@@ -1029,7 +1226,7 @@ impl Files {
             return;
         }
         self.drag = None;
-        self.context_menu = None;
+        self.context_menu.close_with(100, &self.look);
         window.focus(&self.focus_handle, cx);
         let touch = matches!(event, ClickEvent::Touch(_));
         if self.wide && !touch && !self.selection_mode {
@@ -1060,7 +1257,7 @@ impl Files {
                 self.focused_index = Some(shown_ix);
             }
             self.restock_status();
-            if self.inspector_open {
+            if self.inspector_reveal.is_shown() {
                 self.load_preview(entry.clone(), cx);
             }
             if event.click_count() >= 2 && !mods.control && !mods.shift {
@@ -1128,14 +1325,18 @@ impl Files {
         if self.wide
             && let Some(pos) = position
         {
-            self.sheet = None;
-            self.context_menu = Some(ContextMenu {
-                position: pos,
-                target: ContextTarget::Item(Box::new(entry)),
-            });
+            self.sheet.close(&self.look);
+            self.context_menu.open_with(
+                ContextMenu {
+                    position: pos,
+                    target: ContextTarget::Item(Box::new(entry)),
+                },
+                140,
+                &self.look,
+            );
             cx.notify();
         } else {
-            self.context_menu = None;
+            self.context_menu.close_with(100, &self.look);
             self.open_sheet(Sheet::Actions(entry), cx);
         }
     }
@@ -1146,36 +1347,51 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.wide || self.sheet.is_some() || self.transfer.is_some() {
+        if !self.wide || self.sheet.is_open() || self.transfer.is_some() {
             return;
         }
         window.focus(&self.focus_handle, cx);
         self.drag = None;
-        self.context_menu = Some(ContextMenu {
-            position,
-            target: ContextTarget::EmptySpace,
-        });
+        self.context_menu.open_with(
+            ContextMenu {
+                position,
+                target: ContextTarget::EmptySpace,
+            },
+            140,
+            &self.look,
+        );
         cx.notify();
     }
 
     pub(super) fn close_context_menu(&mut self, cx: &mut Context<Self>) {
-        if self.context_menu.take().is_some() {
+        if self.context_menu.is_open() {
+            self.context_menu.close_with(100, &self.look);
             cx.notify();
         }
     }
 
     pub(super) fn enter_selection_mode(&mut self, initial: Option<PathBuf>, cx: &mut Context<Self>) {
+        let was_sel = self.selection_mode;
         self.selection_mode = true;
         if let Some(path) = initial {
             self.selected.insert(path);
+        }
+        self.sync_selection_chrome();
+        if !was_sel {
+            self.trigger_top_fade();
         }
         self.restock_status();
         cx.notify();
     }
 
     pub(super) fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        let was_sel = self.selection_mode;
         self.selected.clear();
         self.selection_mode = false;
+        self.sync_selection_chrome();
+        if was_sel {
+            self.trigger_top_fade();
+        }
         self.restock_status();
         cx.notify();
     }
@@ -1195,6 +1411,9 @@ impl Files {
     // --- Search & Path Edit ---
 
     pub(super) fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.searching {
+            self.trigger_top_fade();
+        }
         self.searching = true;
         self.editing_path = false;
         self.search_hits.clear();
@@ -1206,6 +1425,10 @@ impl Files {
     }
 
     pub(super) fn stop_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.searching {
+            self.trigger_top_fade();
+            self.content_enter.rise(&self.look);
+        }
         self.cancel_search_internal(cx);
         window.focus(&self.focus_handle, cx);
         self.sync_list_counts(true);
@@ -1268,6 +1491,7 @@ impl Files {
                 view.search_busy = false;
                 view.search_hits = hits;
                 view.restock_search();
+                view.content_enter.rise(&view.look);
                 cx.notify();
             });
         });
@@ -1280,6 +1504,9 @@ impl Files {
             return self.open_go_to_path(window, cx);
         }
         let text = shown_path(folder, &self.home);
+        if !self.editing_path {
+            self.trigger_top_fade();
+        }
         self.editing_path = true;
         self.searching = false;
         self.path_input.update(cx, |input, cx| input.set_text(text, cx));
@@ -1289,6 +1516,9 @@ impl Files {
     }
 
     pub(super) fn cancel_edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_path {
+            self.trigger_top_fade();
+        }
         self.editing_path = false;
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -1316,6 +1546,7 @@ impl Files {
         };
         self.prefs.save();
         self.sync_list_counts(false);
+        self.content_enter.rise(&self.look);
         cx.notify();
     }
 
@@ -1323,6 +1554,7 @@ impl Files {
         self.prefs.show_hidden = !self.prefs.show_hidden;
         self.prefs.save();
         self.restock(false);
+        self.content_enter.rise(&self.look);
         cx.notify();
     }
 
@@ -1339,6 +1571,7 @@ impl Files {
         } else {
             self.restock(false);
         }
+        self.content_enter.rise(&self.look);
         cx.notify();
     }
 
@@ -1350,6 +1583,7 @@ impl Files {
         } else {
             self.restock(false);
         }
+        self.content_enter.rise(&self.look);
         cx.notify();
     }
 
@@ -1361,6 +1595,7 @@ impl Files {
         } else {
             self.restock(false);
         }
+        self.content_enter.rise(&self.look);
         cx.notify();
     }
 
@@ -1384,26 +1619,29 @@ impl Files {
     // --- Inspector / Preview ---
 
     pub(super) fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
-        self.inspector_open = !self.inspector_open;
-        if self.inspector_open {
+        let next = !self.inspector_reveal.is_shown();
+        if next {
+            self.inspector_reveal.set(true, &self.look);
             if let Some(entry) = self.first_selected_entry() {
                 self.load_preview(entry, cx);
             }
+            cx.notify();
         } else {
             self.close_inspector(cx);
         }
-        cx.notify();
     }
 
     pub(super) fn inspect_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
-        self.inspector_open = true;
+        self.inspector_reveal.set(true, &self.look);
         self.load_preview(entry, cx);
     }
 
     pub(super) fn close_inspector(&mut self, cx: &mut Context<Self>) {
-        self.inspector_open = false;
+        self.inspector_reveal.set(false, &self.look);
         self.folder_stats_cancel.store(true, Ordering::Relaxed);
-        self.preview.clear();
+        if self.look.reduced_motion() {
+            self.preview.clear();
+        }
         cx.notify();
     }
 
@@ -1439,8 +1677,17 @@ impl Files {
             .collect::<Vec<_>>()
             .join("\n");
         cx.write_to_clipboard(ClipboardItem::new_string(joined));
+        let had_clip = self.clipboard.is_some();
+        let was_sel = self.selection_mode;
         self.clipboard = Some(clip);
         self.selection_mode = false;
+        self.sync_selection_chrome();
+        if was_sel {
+            self.trigger_top_fade();
+        }
+        if !had_clip {
+            self.banner_enter.rise(&self.look);
+        }
         self.show_notice(msg, false, cx);
     }
 
@@ -1485,7 +1732,12 @@ impl Files {
         if self.location == Location::Trash {
             self.open_sheet(Sheet::ConfirmDelete(paths), cx);
         } else {
+            let was_sel = self.selection_mode;
             self.selection_mode = false;
+            self.sync_selection_chrome();
+            if was_sel {
+                self.trigger_top_fade();
+            }
             self.start_transfer(TransferKind::Trash, paths, None, cx);
         }
     }
@@ -1493,7 +1745,12 @@ impl Files {
     pub(super) fn restore_selected(&mut self, cx: &mut Context<Self>) {
         let paths = self.selected_paths();
         if !paths.is_empty() {
+            let was_sel = self.selection_mode;
             self.selection_mode = false;
+            self.sync_selection_chrome();
+            if was_sel {
+                self.trigger_top_fade();
+            }
             self.start_transfer(TransferKind::Restore, paths, None, cx);
         }
     }
@@ -1542,15 +1799,13 @@ impl Files {
     // --- Modal Sheets ---
 
     pub(super) fn open_sheet(&mut self, sheet: Sheet, cx: &mut Context<Self>) {
-        self.sheet = Some(sheet);
-        self.sheet_motion = Some(self.look.tween(motion::DIM));
+        self.sheet.open(sheet, &self.look);
         self.sheet_error = None;
         cx.notify();
     }
 
     pub(super) fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sheet = None;
-        self.sheet_motion = None;
+        self.sheet.close(&self.look);
         self.sheet_error = None;
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -1614,7 +1869,7 @@ impl Files {
     }
 
     pub(super) fn submit_sheet_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sheet) = self.sheet.clone() else {
+        let Some(sheet) = self.sheet.active().cloned() else {
             return;
         };
         let text = self.sheet_input.read(cx).text().to_owned();
@@ -1695,13 +1950,14 @@ impl Files {
         is_error: bool,
         cx: &mut Context<Self>,
     ) {
-        let until = Instant::now() + NOTICE_DURATION;
-        self.notice = Some((text.into(), is_error, until));
+        self.notice_seq = self.notice_seq.wrapping_add(1);
+        let seq = self.notice_seq;
+        self.notice.show((text.into(), is_error), &self.look);
         self._notice_timer = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NOTICE_DURATION).await;
             let _ = this.update(cx, |view, cx| {
-                if view.notice.as_ref().is_some_and(|(_, _, exp)| *exp <= Instant::now()) {
-                    view.notice = None;
+                if view.notice_seq == seq {
+                    view.notice.dismiss(&view.look);
                     cx.notify();
                 }
             });
@@ -1716,13 +1972,13 @@ impl Files {
             transfer.update(cx, |t, cx| t.request_cancel(cx));
             return;
         }
-        if self.context_menu.is_some() {
+        if self.context_menu.is_open() {
             return self.close_context_menu(cx);
         }
-        if self.sheet.is_some() {
+        if self.sheet.is_open() {
             return self.close_sheet(window, cx);
         }
-        if !self.wide && self.inspector_open {
+        if !self.wide && self.inspector_reveal.is_shown() {
             return self.close_inspector(cx);
         }
         if self.editing_path {
@@ -1750,7 +2006,7 @@ impl Files {
                 return self.switch_mobile_tab(MobileTab::Browse, cx);
             }
             window.remove_window();
-        } else if self.inspector_open {
+        } else if self.inspector_reveal.is_shown() {
             self.close_inspector(cx);
         }
     }
@@ -1783,7 +2039,7 @@ impl Files {
                 self.grid_state.scroll_to_reveal_item(row);
             }
         }
-        if self.inspector_open {
+        if self.inspector_reveal.is_shown() {
             self.load_preview(entry, cx);
         } else {
             cx.notify();
@@ -1807,7 +2063,7 @@ impl Files {
 
     fn action_preview(&mut self, _: &PreviewItem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.first_selected_entry() {
-            if self.inspector_open && self.preview.path() == Some(&entry.path) {
+            if self.inspector_reveal.is_shown() && self.preview.path() == Some(&entry.path) {
                 self.close_inspector(cx);
             } else {
                 self.inspect_entry(entry, cx);
@@ -1841,13 +2097,13 @@ impl Files {
         cx: &mut Context<Self>,
     ) {
         if !self.wide
-            || self.sheet.is_some()
+            || self.sheet.is_open()
             || self.transfer.is_some()
             || self.location == Location::Trash
         {
             return;
         }
-        self.context_menu = None;
+        self.context_menu.close_with(100, &self.look);
         window.focus(&self.focus_handle, cx);
         self.suppress_click = false;
         self.item_bounds.borrow_mut().clear();
@@ -1881,10 +2137,10 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.wide || self.sheet.is_some() || self.transfer.is_some() {
+        if !self.wide || self.sheet.is_open() || self.transfer.is_some() {
             return;
         }
-        self.context_menu = None;
+        self.context_menu.close_with(100, &self.look);
         window.focus(&self.focus_handle, cx);
         self.suppress_click = false;
         self.item_bounds.borrow_mut().clear();
@@ -2161,7 +2417,7 @@ impl Files {
                                 return;
                             }
                             this.drag = None;
-                            this.context_menu = None;
+                            this.context_menu.close_with(100, &this.look);
                             window.focus(&this.focus_handle, cx);
                             if !this.selected.is_empty() {
                                 this.clear_selection(cx);
@@ -2176,17 +2432,30 @@ impl Files {
                             .inset_0()
                             .size_full(),
                         )
-                        .child(self.file_view(
-                            self.desktop_content_top(),
-                            if self.clipboard.is_some()
-                                || (self.location == Location::Trash && !self.entries.is_empty())
-                            {
-                                80.0
-                            } else {
-                                12.0
-                            },
-                            cx,
-                        )),
+                        .child({
+                            let (dx, dy) = self.content_enter.offset(now);
+                            let (launch_op, launch_y) = self.launch.item(1, now);
+                            let op = self.content_enter.opacity(now) * launch_op;
+                            div()
+                                .size_full()
+                                .relative()
+                                .left(px(dx))
+                                .top(px(dy + launch_y))
+                                .opacity(op)
+                                .child(self.file_view(
+                                    self.desktop_content_top(),
+                                    if self.clipboard.is_some()
+                                        || (self.location == Location::Trash
+                                            && !self.entries.is_empty())
+                                    {
+                                        80.0
+                                    } else {
+                                        12.0
+                                    },
+                                    now,
+                                    cx,
+                                ))
+                        }),
                 )
                 .child(self.desktop_status_bar(cx));
 
@@ -2202,20 +2471,47 @@ impl Files {
                         .w_full()
                         .pt(px(ISLAND_GAP))
                         .flex()
-                        .child(self.desktop_sidebar(cx))
+                        .child(self.desktop_sidebar(now, cx))
                         .child(content_pane)
-                        .children(self.desktop_inspector(cx)),
+                        .children(self.desktop_inspector(now, cx)),
                 );
         }
 
         // Mobile single-pane layout with sliding tabs.
-        let render_tab = |this: &Self, tab: MobileTab, x: f32, id: &'static str, cx: &mut Context<Self>| {
-            let content: AnyElement = match tab {
-                MobileTab::Browse => {
-                    this.mobile_browse_screen(content_bottom(0.0, TAB_BAR, 0.0), cx)
+        let render_tab = |this: &Self,
+                          tab: MobileTab,
+                          leaving_snapshot: Option<&LeavingFiles>,
+                          x: f32,
+                          id: &'static str,
+                          cx: &mut Context<Self>| {
+            let content: AnyElement = match (tab, leaving_snapshot) {
+                (MobileTab::Browse, _) => {
+                    this.mobile_browse_screen(content_bottom(0.0, TAB_BAR, 0.0), now, cx)
                 }
-                MobileTab::Files | MobileTab::Recent => {
-                    this.file_view(this.mobile_screen_top(), this.mobile_list_bottom(), cx)
+                (_, Some(snapshot)) => this.leaving_file_view(
+                    snapshot,
+                    this.mobile_screen_top(),
+                    this.mobile_list_bottom(),
+                    now,
+                    cx,
+                ),
+                (MobileTab::Files | MobileTab::Recent, None) => {
+                    let (dx, dy) = this.content_enter.offset(now);
+                    let (launch_op, launch_y) = this.launch.item(0, now);
+                    let op = this.content_enter.opacity(now) * launch_op;
+                    div()
+                        .size_full()
+                        .relative()
+                        .left(px(dx))
+                        .top(px(dy + launch_y))
+                        .opacity(op)
+                        .child(this.file_view(
+                            this.mobile_screen_top(),
+                            this.mobile_list_bottom(),
+                            now,
+                            cx,
+                        ))
+                        .into_any_element()
                 }
             };
             div()
@@ -2232,16 +2528,31 @@ impl Files {
         if let Some(moving) = &self.moving {
             let t = moving.done(now);
             let side = if moving.to > moving.from { 1.0 } else { -1.0 };
-            layers.push(render_tab(self, moving.leaving, -side * t, "tab-leaving", cx));
+            layers.push(render_tab(
+                self,
+                moving.leaving,
+                moving.leaving_files.as_ref(),
+                -side * t,
+                "tab-leaving",
+                cx,
+            ));
             layers.push(render_tab(
                 self,
                 self.mobile_tab,
+                None,
                 side * (1.0 - t),
                 "tab-shown",
                 cx,
             ));
         } else {
-            layers.push(render_tab(self, self.mobile_tab, 0.0, "tab-shown", cx));
+            layers.push(render_tab(
+                self,
+                self.mobile_tab,
+                None,
+                0.0,
+                "tab-shown",
+                cx,
+            ));
         }
         div().size_full().relative().children(layers)
     }
@@ -2258,7 +2569,7 @@ impl gpui::Render for Files {
 
         let new_wide = width >= WIDE_MIN_WIDTH;
         let content_width = if new_wide {
-            let inspector = if self.inspector_open {
+            let inspector = if self.inspector_reveal.is_shown() {
                 preview::INSPECTOR_WIDTH
             } else {
                 0.0
@@ -2279,7 +2590,8 @@ impl gpui::Render for Files {
         };
         let tier_changed = width_tier(content_width) != width_tier(self.content_width);
         self.content_width = content_width;
-        if new_wide != self.wide || new_cols != self.grid_columns || tier_changed {
+        let layout_changed = new_wide != self.wide || new_cols != self.grid_columns || tier_changed;
+        if layout_changed {
             self.wide = new_wide;
             self.grid_columns = new_cols;
             if let Some(transfer) = &self.transfer {
@@ -2292,36 +2604,81 @@ impl gpui::Render for Files {
                 });
             }
             self.sync_list_counts(false);
-            self.screens.update(cx, |_, cx| cx.notify());
         }
 
+        let spinning = (self.loading_indicator || self.search_busy) && !self.look.reduced_motion();
+        let screens_anim_before = self.moving.is_some()
+            || self.content_enter.running(now)
+            || self.launch.running(now)
+            || !self.thumb_fade.is_empty()
+            || (self.wide
+                && (self.places_indicator.running()
+                    || self.places_highlight.running(now)
+                    || self.inspector_reveal.running(now)
+                    || self.preview_enter.running(now)
+                    || self.preview.media_fade.is_some_and(|t| t.running(now))
+                    || self.top_fade.is_some_and(|t| t.running(now))
+                    || spinning));
+
+        self.tab_indicator.advance(now);
+        self.places_indicator.advance(now);
+        self.places_highlight.tick(now);
+        self.tab_bar_reveal.tick(now);
+        self.selection_reveal.tick(now);
+        self.banner_enter.tick(now);
+        self.content_enter.tick(now);
+        self.inspector_reveal.tick(now);
+        self.preview_enter.tick(now);
+        if self.preview.media_fade.is_some_and(|t| !t.running(now)) {
+            self.preview.media_fade = None;
+        }
+        if !self.inspector_reveal.visible(now) && self.preview.entry.is_some() {
+            self.preview.clear();
+        }
+        if self.top_fade.is_some_and(|t| !t.running(now)) {
+            self.top_fade = None;
+        }
         if self
             .moving
             .as_ref()
             .is_some_and(|m| !m.clock.running(now))
         {
             self.moving = None;
-            self.screens.update(cx, |_, cx| cx.notify());
-        } else if self.moving.is_some() {
-            self.screens.update(cx, |_, cx| cx.notify());
         }
-        if self
-            .sheet_motion
-            .is_some_and(|tween| !tween.running(now))
-        {
-            self.sheet_motion = None;
-        }
-        if self.notice.as_ref().is_some_and(|(_, _, exp)| *exp <= now) {
-            self.notice = None;
+        self.thumb_fade.retain(|_, tween| tween.running(now));
+        self.sheet.tick(now);
+        self.context_menu.tick(now);
+        self.notice.tick(now);
+
+        let screens_anim_after = self.moving.is_some()
+            || self.content_enter.running(now)
+            || self.launch.running(now)
+            || !self.thumb_fade.is_empty()
+            || (self.wide
+                && (self.places_indicator.running()
+                    || self.places_highlight.running(now)
+                    || self.inspector_reveal.running(now)
+                    || self.preview_enter.running(now)
+                    || self.preview.media_fade.is_some_and(|t| t.running(now))
+                    || self.top_fade.is_some_and(|t| t.running(now))
+                    || spinning));
+
+        if layout_changed || screens_anim_before || screens_anim_after {
+            self.screens.update(cx, |_, cx| cx.notify());
         }
 
-        let spinning = (self.loading_indicator || self.search_busy) && !self.look.reduced_motion();
-        if spinning && self.wide {
-            // Desktop top bar lives inside `Screens`; redraw while spinning.
-            self.screens.update(cx, |_, cx| cx.notify());
-        }
-        let animating = self.moving.is_some()
-            || self.sheet_motion.is_some()
+        let animating = screens_anim_after
+            || self.tab_indicator.running()
+            || self.tab_bar_reveal.running(now)
+            || self.selection_reveal.running(now)
+            || self.banner_enter.running(now)
+            || self.top_fade.is_some()
+            || self.inspector_reveal.running(now)
+            || self.preview_enter.running(now)
+            || self.preview.media_fade.is_some()
+            || self.sheet.running(now)
+            || self.context_menu.running(now)
+            || self.notice.running(now)
             || self.keyboard.running(now)
             || spinning;
         denial_look_gpui::motion::drive(window, animating);
@@ -2387,11 +2744,11 @@ impl gpui::Render for Files {
             )
             .children(self.drag_overlay())
             .when(!self.wide, |root| root.child(self.mobile_top_group(now, cx)))
-            .children(self.action_banner(cx))
+            .children(self.action_banner(now, cx))
             .children(self.mobile_tab_bar(width, now, cx))
-            .children(self.toast())
-            .children(self.mobile_preview_sheet(cx))
-            .children(self.context_menu_overlay(cx))
+            .children(self.toast(now))
+            .children(self.mobile_preview_sheet(now, cx))
+            .children(self.context_menu_overlay(now, cx))
             .children(self.modal_sheet_overlay(now, cx))
             .children(self.transfer.clone())
     }

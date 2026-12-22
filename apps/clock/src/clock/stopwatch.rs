@@ -8,10 +8,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use denial_clock::schedule::format_stopwatch_ms;
-use denial_look::Look;
 use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP, TOUCH};
 use denial_look::words::{fill, tr};
-use denial_look_gpui::{Icon, Item, Segment, island, island_list, keep_count, list_state, solid};
+use denial_look::{Look, Tween, ease_out_cubic, motion as look_motion};
+use denial_look_gpui::{
+    Icon, Item, Segment, island, island_list, keep_count, list_state, motion, solid,
+};
 use gpui::{Context, FontWeight, ListState, Task, Window, canvas, div, prelude::*, px};
 
 use super::parts::{ButtonTone, Glyph, icon_button, ink, secondary, text_button};
@@ -24,6 +26,7 @@ struct LapEntry {
     split_ms: u64,
     split_text: String,
     total_text: String,
+    appear: Option<Tween>,
 }
 
 pub struct StopwatchView {
@@ -99,6 +102,7 @@ impl StopwatchView {
                 split_ms: split,
                 split_text: format_stopwatch_ms(split),
                 total_text: format_stopwatch_ms(total),
+                appear: Some(self.look.tween(look_motion::NEW_MESSAGE)),
             },
         );
         self.recompute_extrema();
@@ -283,11 +287,14 @@ impl StopwatchView {
             .child(controls)
     }
 
-    fn lap_row(&self, ix: usize) -> Item {
+    fn lap_row(&self, ix: usize, now: Instant) -> Item {
         let Some(lap) = self.laps.get(ix) else {
             return Item::None;
         };
         let look = &self.look;
+        let appear = lap
+            .appear
+            .map_or(1.0, |tween| ease_out_cubic(tween.progress(now)));
         let badge = if self.fastest_idx == Some(ix) {
             Some((tr("Fastest"), solid(look.palette.success)))
         } else if self.slowest_idx == Some(ix) {
@@ -296,6 +303,9 @@ impl StopwatchView {
             None
         };
         let row = div()
+            .relative()
+            .top(px(-look_motion::NEW_MESSAGE_RISE * 0.6 * (1.0 - appear)))
+            .opacity(appear)
             .px(px(16.))
             .py(px(12.))
             .flex()
@@ -346,7 +356,20 @@ impl StopwatchView {
 }
 
 impl Render for StopwatchView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        let mut animating_laps = false;
+        for lap in &mut self.laps {
+            if let Some(tween) = lap.appear {
+                if tween.running(now) {
+                    animating_laps = true;
+                } else {
+                    lap.appear = None;
+                }
+            }
+        }
+        motion::drive(window, animating_laps);
+
         let elapsed = self.elapsed_ms();
         let look = self.look.clone();
 
@@ -366,7 +389,7 @@ impl Render for StopwatchView {
                 self.top_pad,
                 self.bottom_pad,
                 cx,
-                |view, ix, _, _| view.lap_row(ix),
+                move |view, ix, _, _| view.lap_row(ix, now),
             ));
 
             return div()
@@ -391,7 +414,7 @@ impl Render for StopwatchView {
             0.0,
             self.bottom_pad,
             cx,
-            |view, ix, _, _| view.lap_row(ix),
+            move |view, ix, _, _| view.lap_row(ix, now),
         ));
 
         div().size_full().flex().flex_col().child(dial).child(laps)

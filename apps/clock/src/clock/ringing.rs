@@ -12,7 +12,7 @@ use denial_clock::schedule::{format_time, now_epoch_secs};
 use denial_clock::tz::local_datetime;
 use denial_look::mobile::{GESTURE_INSET, TOUCH};
 use denial_look::words::{fill, tr};
-use denial_look::{Look, palette};
+use denial_look::{Look, Tween, decelerate, motion as look_motion, palette};
 use denial_look_gpui::{Icon, backing, control_fill, icon, island, motion, solid};
 use gpui::{Context, EventEmitter, FontWeight, Window, canvas, div, prelude::*, px};
 
@@ -33,12 +33,14 @@ pub struct RingingView {
     pub status_top: f32,
     pub alerts: Vec<RingingAlert>,
     started: Instant,
+    entered: Tween,
 }
 
 impl EventEmitter<RingingEvent> for RingingView {}
 
 impl RingingView {
     pub fn new(look: Rc<Look>, twenty_four: bool) -> Self {
+        let entered = look.tween(look_motion::IN);
         Self {
             look,
             twenty_four,
@@ -46,6 +48,7 @@ impl RingingView {
             status_top: 0.0,
             alerts: Vec::new(),
             started: Instant::now(),
+            entered,
         }
     }
 
@@ -53,6 +56,7 @@ impl RingingView {
         if self.alerts != alerts {
             if self.alerts.is_empty() && !alerts.is_empty() {
                 self.started = Instant::now();
+                self.entered = self.look.tween(look_motion::IN);
             }
             self.alerts = alerts;
             cx.notify();
@@ -67,6 +71,7 @@ impl Render for RingingView {
             return div().size_full();
         };
 
+        let now_instant = Instant::now();
         let animated = !look.reduced_motion();
         let elapsed = self.started.elapsed().as_secs_f32();
         let phase = if animated {
@@ -74,7 +79,9 @@ impl Render for RingingView {
         } else {
             0.35
         };
-        motion::drive(window, animated);
+        let enter = decelerate(self.entered.progress(now_instant));
+        let rise = look_motion::IN_RISE * (1.0 - enter);
+        motion::drive(window, animated || self.entered.running(now_instant));
 
         let now = local_datetime(now_epoch_secs());
         let big_time = match alert.kind {
@@ -213,25 +220,34 @@ impl Render for RingingView {
             )
             .child(
                 // Top badge.
-                island(&look)
-                    .px(px(18.))
-                    .py(px(10.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(icon(glyph, px(20.), solid(look.accent_text)))
+                div()
+                    .relative()
+                    .top(px(-rise))
+                    .opacity(enter)
                     .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(solid(look.palette.foreground))
-                            .child(title),
+                        island(&look)
+                            .px(px(18.))
+                            .py(px(10.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(icon(glyph, px(20.), solid(look.accent_text)))
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(solid(look.palette.foreground))
+                                    .child(title),
+                            ),
                     ),
             )
             .child(
                 // Center huge time display.
                 div()
+                    .relative()
+                    .top(px(rise * 0.6))
+                    .opacity(enter)
                     .flex()
                     .flex_col()
                     .items_center()
@@ -258,6 +274,9 @@ impl Render for RingingView {
             .child(
                 // Bottom action stack.
                 div()
+                    .relative()
+                    .top(px(look_motion::BOTTOM_TRAVEL * (1.0 - enter)))
+                    .opacity(enter)
                     .w_full()
                     .flex()
                     .flex_col()

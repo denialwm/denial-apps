@@ -2,6 +2,8 @@
 //! thumbnail tiles, long-press / right-click wrappers, section headers,
 //! capacity bars and blocking notice islands.
 
+use std::time::Instant;
+
 use denial_look::mobile::TOUCH;
 use denial_look::words::tr;
 use denial_look::{HOVER_FILL, INSET, Look, PRESSED_FILL, lerp_rgb, on, palette};
@@ -189,7 +191,7 @@ pub fn capacity_bar(look: &Look, ratio: f32) -> Div {
 
 /// File or folder icon badge (or tightly clipped thumbnail if decoded).
 impl Files {
-    pub(super) fn entry_tile(&self, entry: &Entry, side: f32, icon_size: f32) -> Div {
+    pub(super) fn entry_tile(&self, entry: &Entry, side: f32, icon_size: f32, now: Instant) -> Div {
         let look = &self.look;
         let radius = px((side * 0.22).clamp(6.0, 14.0));
         let frame = div()
@@ -205,7 +207,8 @@ impl Files {
                         .absolute()
                         .inset_0()
                         .rounded(radius)
-                        .object_fit(ObjectFit::Cover),
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(self.thumb_opacity(&entry.path, now)),
                 );
             }
             if !self.thumb_failed.contains(&entry.path) && !self.thumb_pending.contains(&entry.path)
@@ -316,8 +319,10 @@ impl Files {
     }
 
     /// Floating toast chip shown briefly after an action or error.
-    pub(super) fn toast(&self) -> Option<Div> {
-        let (text, is_error, _) = self.notice.as_ref()?;
+    pub(super) fn toast(&self, now: Instant) -> Option<Div> {
+        let (text, is_error) = self.notice.value()?;
+        let p = self.notice.progress(now);
+        let dy = self.notice.offset(now);
         let look = &self.look;
         let ink = if *is_error {
             look.palette.error
@@ -339,7 +344,8 @@ impl Files {
                 .absolute()
                 .left(px(INSET))
                 .right(px(INSET))
-                .bottom(px(bottom))
+                .bottom(px(bottom - dy))
+                .opacity(p)
                 .flex()
                 .justify_center()
                 .child(

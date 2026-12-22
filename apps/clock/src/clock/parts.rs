@@ -25,8 +25,7 @@ pub fn secondary(look: &Look) -> Hsla {
 }
 
 pub fn spring_config(look: &Look) -> Option<SpringConfig> {
-    let scale = look.duration_scale;
-    (scale > 0.0).then(|| SpringConfig::new(900.0 / (scale * scale), 60.0 / scale, 1.0))
+    denial_look_gpui::motion::spring_control(look)
 }
 
 /// Applies pointer hover fill only in wide (desktop) mode; touchscreens avoid
