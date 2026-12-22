@@ -1,17 +1,20 @@
 //! Full-screen photo and video viewer:
+//! - Hero open and close animations flying between the photo's grid tile and
+//!   its fitted stage rectangle.
 //! - Mobile: touch swipe between items, tap to toggle chrome, double-tap to
 //!   zoom around tap, free 2D touch-drag pan with fling deceleration.
 //! - Desktop: keyboard arrows, hoverable prev/next chevrons, mouse wheel zoom
 //!   around cursor, trackpad pinch zoom, mouse drag pan when zoomed, zoom bar
-//!   controls and a non-blocking side Info panel.
+//!   controls and a frosted glass Info panel sliding in as an overlay on the
+//!   right without shrinking the image space.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT};
 use denial_look::words::{fill, tr};
-use denial_look::{INSET, Look, Tween, decelerate, lerp, motion, palette};
-use denial_look_gpui::{Icon, color, icon, solid};
+use denial_look::{INSET, Look, MIN_RADIUS, Tween, decelerate, lerp, motion, palette};
+use denial_look_gpui::{Icon, color, glass_group, icon, solid};
 use gpui::{
     ClickEvent, Context, DispatchPhase, Div, FontWeight, HitboxBehavior, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point,
@@ -20,7 +23,7 @@ use gpui::{
 };
 
 use super::parts::{dark_glyph_button, dark_icon_button, dark_smoke};
-use super::{Gallery, Sheet};
+use super::{Gallery, SIDEBAR_WIDTH, Sheet};
 use crate::exif::{day_label, file_size, long_date};
 use crate::icons::{Glyph, glyph};
 use crate::library::{DecodeRequest, MediaItem, MediaKind};
@@ -35,6 +38,24 @@ const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(270);
 const FLING_SECS: f32 = motion::SLIDE as f32 / 1000.0 / 4.0;
 const STILL_THRESHOLD: Duration = Duration::from_millis(60);
 const SIDE_INFO_WIDTH: f32 = 310.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeroPhase {
+    Opening,
+    Closing,
+}
+
+/// Shared-element flight between a grid tile and the full-screen stage.
+#[derive(Clone, Copy)]
+struct HeroAnim {
+    phase: HeroPhase,
+    /// Tile rectangle in window logical pixels `(x, y, w, h)` when visible on screen.
+    tile_rect: Option<(f32, f32, f32, f32)>,
+    tile_radius: f32,
+    /// Exact photo rectangle on screen at the moment closing started.
+    from_rect: Option<(f32, f32, f32, f32)>,
+    tween: Tween,
+}
 
 #[derive(Clone, Copy)]
 struct ZoomView {
@@ -87,6 +108,8 @@ struct PanTrack {
 pub(super) struct ViewerState {
     pub(super) index: usize,
     pub(super) info_open: bool,
+    info_tween: Option<Tween>,
+    hero: Option<HeroAnim>,
     bare: bool,
     bars_tween: Option<Tween>,
     dragging_swipe: bool,
@@ -102,10 +125,12 @@ pub(super) struct ViewerState {
 }
 
 impl ViewerState {
-    fn new(index: usize) -> Self {
+    fn new(index: usize, hero: HeroAnim) -> Self {
         Self {
             index,
             info_open: false,
+            info_tween: None,
+            hero: Some(hero),
             bare: false,
             bars_tween: None,
             dragging_swipe: false,
@@ -121,6 +146,16 @@ impl ViewerState {
         }
     }
 
+    pub(super) fn is_closing(&self) -> bool {
+        self.hero
+            .is_some_and(|hero| hero.phase == HeroPhase::Closing)
+    }
+
+    pub(super) fn close_finished(&self, now: Instant) -> bool {
+        self.hero
+            .is_some_and(|hero| hero.phase == HeroPhase::Closing && !hero.tween.running(now))
+    }
+
     pub(super) fn reset_zoom(&mut self) {
         self.zoom = ZoomView::default();
         self.zoom_from = ZoomView::default();
@@ -130,9 +165,27 @@ impl ViewerState {
     }
 
     pub(super) fn animating(&self, now: Instant) -> bool {
-        self.bars_tween.is_some_and(|t| t.running(now))
+        self.hero.is_some_and(|h| h.tween.running(now))
+            || self.info_tween.is_some_and(|t| t.running(now))
+            || self.bars_tween.is_some_and(|t| t.running(now))
             || self.swipe_settle.is_some_and(|(_, t)| t.running(now))
             || self.zoom_tween.is_some_and(|t| t.running(now))
+    }
+
+    fn info_progress(&self, now: Instant) -> f32 {
+        match self.info_tween {
+            Some(tween) => {
+                let t = decelerate(tween.progress(now));
+                if self.info_open { t } else { 1.0 - t }
+            }
+            None => {
+                if self.info_open {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
     }
 
     fn zoom_at(&self, now: Instant) -> ZoomView {
@@ -163,6 +216,27 @@ impl ViewerState {
 }
 
 impl Gallery {
+    fn visible_tile_rect(&self, path: &Path, window: &Window) -> Option<(f32, f32, f32, f32)> {
+        let bounds = self.tile_bounds.borrow().get(path).copied()?;
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width);
+        let vp_h = f32::from(vp.height);
+        let x = f32::from(bounds.origin.x);
+        let y = f32::from(bounds.origin.y);
+        let w = f32::from(bounds.size.width);
+        let h = f32::from(bounds.size.height);
+        let min_x = if self.wide { SIDEBAR_WIDTH - 4.0 } else { -w };
+        if w > 8.0 && h > 8.0 && y + h > 0.0 && y < vp_h && x + w > min_x && x < vp_w {
+            Some((x, y, w, h))
+        } else {
+            None
+        }
+    }
+
+    fn tile_corner_radius(&self) -> f32 {
+        if self.wide { 8.0 } else { MIN_RADIUS + 1.0 }
+    }
+
     pub(super) fn open_viewer(
         &mut self,
         vis_index: usize,
@@ -172,7 +246,19 @@ impl Gallery {
         if vis_index >= self.visible.len() {
             return;
         }
-        self.viewer = Some(ViewerState::new(vis_index));
+        let tile_rect = self
+            .visible
+            .get(vis_index)
+            .and_then(|&idx| self.items.get(idx))
+            .and_then(|item| self.visible_tile_rect(&item.path, window));
+        let hero = HeroAnim {
+            phase: HeroPhase::Opening,
+            tile_rect,
+            tile_radius: self.tile_corner_radius(),
+            from_rect: None,
+            tween: self.look.tween(motion::SLIDE),
+        };
+        self.viewer = Some(ViewerState::new(vis_index, hero));
         self.sheet = None;
         window.focus(&self.focus_handle, cx);
         self.sync_viewer_images(window);
@@ -183,10 +269,49 @@ impl Gallery {
     }
 
     pub(super) fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Pressing Back a second time while closing finishes immediately.
+        if self.viewer.as_ref().is_some_and(ViewerState::is_closing) {
+            self.finish_close_viewer(window);
+            cx.notify();
+            return;
+        }
+        let now = Instant::now();
+        let area = self.stage_area(window);
+        let current_path = self.viewer_current_path();
+        let tile_rect = current_path
+            .as_deref()
+            .and_then(|p| self.visible_tile_rect(p, window));
+        let from_rect = self.displayed_photo_rect(area, now);
+        let tile_radius = self.tile_corner_radius();
+
+        self.sheet = None;
+        if let Some(viewer) = &mut self.viewer {
+            if viewer.info_open {
+                viewer.info_open = false;
+                viewer.info_tween = Some(self.look.tween(motion::OUT));
+            }
+            viewer._single_tap = None;
+            viewer.touch_pan = None;
+            viewer.mouse_pan = None;
+            viewer.dragging_swipe = false;
+            viewer.hero = Some(HeroAnim {
+                phase: HeroPhase::Closing,
+                tile_rect,
+                tile_radius,
+                from_rect,
+                tween: self.look.tween(motion::IN),
+            });
+            if viewer.close_finished(now) {
+                self.finish_close_viewer(window);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_close_viewer(&mut self, window: &mut Window) {
         self.viewer = None;
         self.sheet = None;
         self.sync_viewer_images(window);
-        cx.notify();
     }
 
     pub(super) fn viewer_current_item(&self) -> Option<&MediaItem> {
@@ -214,7 +339,7 @@ impl Gallery {
 
     pub(super) fn wanted_full(&self) -> Option<PathBuf> {
         let viewer = self.viewer.as_ref()?;
-        if !viewer.zoom.zoomed() {
+        if !viewer.zoom.zoomed() || viewer.is_closing() {
             return None;
         }
         let item = self.viewer_current_item()?;
@@ -268,6 +393,9 @@ impl Gallery {
         let Some(viewer) = &mut self.viewer else {
             return;
         };
+        if viewer.is_closing() {
+            return;
+        }
         let Some(next) = viewer.index.checked_add_signed(delta) else {
             return;
         };
@@ -275,6 +403,7 @@ impl Gallery {
             return;
         }
         viewer.index = next;
+        viewer.hero = None;
         viewer.reset_zoom();
         viewer.dragging_swipe = false;
         viewer.swipe_offset = 0.0;
@@ -287,6 +416,9 @@ impl Gallery {
     }
 
     pub(super) fn toggle_viewer_info(&mut self, cx: &mut Context<Self>) {
+        if self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
+            return;
+        }
         let Some(path) = self.viewer_current_path() else {
             return;
         };
@@ -294,6 +426,7 @@ impl Gallery {
         if self.wide {
             if let Some(viewer) = &mut self.viewer {
                 viewer.info_open = !viewer.info_open;
+                viewer.info_tween = Some(self.look.tween(motion::SLIDE));
                 cx.notify();
             }
         } else {
@@ -306,23 +439,79 @@ impl Gallery {
         }
     }
 
+    pub(super) fn close_viewer_info(&mut self, cx: &mut Context<Self>) {
+        if let Some(viewer) = &mut self.viewer
+            && viewer.info_open
+        {
+            viewer.info_open = false;
+            viewer.info_tween = Some(self.look.tween(motion::SLIDE));
+            cx.notify();
+        }
+    }
+
+    /// Full viewport stage: the right Info panel is an overlay and never
+    /// reduces the space available to the photo.
     fn stage_area(&self, window: &Window) -> (f32, f32) {
         let vp = window.viewport_size();
-        let info_w = if self.wide && self.viewer.as_ref().is_some_and(|v| v.info_open) {
-            SIDE_INFO_WIDTH
-        } else {
-            0.0
-        };
-        ((f32::from(vp.width) - info_w).max(200.0), f32::from(vp.height).max(200.0))
+        (
+            f32::from(vp.width).max(200.0),
+            f32::from(vp.height).max(200.0),
+        )
     }
 
     fn fitted_current(&self, area: (f32, f32)) -> Option<(f32, f32)> {
-        let path = self.viewer_current_path()?;
-        let image = self.screens.get(&path)?;
-        let size = image.size(0);
-        let (w, h) = (size.width.0.max(1) as f32, size.height.0.max(1) as f32);
+        let item = self.viewer_current_item()?;
+        let path = &item.path;
+        let (w, h) = if let Some(image) = self.screens.get(path) {
+            let size = image.size(0);
+            (size.width.0.max(1) as f32, size.height.0.max(1) as f32)
+        } else if item.width > 0 && item.height > 0 {
+            (item.width as f32, item.height as f32)
+        } else if let Some((dw, dh)) = self
+            .details_cache
+            .get(path)
+            .and_then(|d| d.width.zip(d.height))
+        {
+            (dw.max(1) as f32, dh.max(1) as f32)
+        } else if let Some(thumb) = self.thumbnails.get(path) {
+            let size = thumb.size(0);
+            (size.width.0.max(1) as f32, size.height.0.max(1) as f32)
+        } else {
+            return None;
+        };
         let fit = (area.0 / w).min(area.1 / h);
         Some((w * fit, h * fit))
+    }
+
+    /// Current screen-space `(x, y, w, h)` of the displayed photo, accounting
+    /// for zoom, pan and any active opening hero flight.
+    fn displayed_photo_rect(&self, area: (f32, f32), now: Instant) -> Option<(f32, f32, f32, f32)> {
+        let viewer = self.viewer.as_ref()?;
+        let (fw, fh) = self.fitted_current(area)?;
+        let target = ((area.0 - fw) / 2.0, (area.1 - fh) / 2.0, fw, fh);
+        if let Some(hero) = viewer.hero
+            && hero.phase == HeroPhase::Opening
+            && hero.tween.running(now)
+            && let Some((sx, sy, sw, sh)) = hero.tile_rect
+        {
+            let t = decelerate(hero.tween.progress(now));
+            return Some((
+                lerp(sx, target.0, t),
+                lerp(sy, target.1, t),
+                lerp(sw, target.2, t),
+                lerp(sh, target.3, t),
+            ));
+        }
+        let z = viewer.zoom_at(now);
+        let sw = fw * z.scale;
+        let sh = fh * z.scale;
+        let offset = viewer.current_swipe_offset(now);
+        Some((
+            (area.0 - sw) / 2.0 + z.x + offset,
+            (area.1 - sh) / 2.0 + z.y,
+            sw,
+            sh,
+        ))
     }
 
     pub(super) fn viewer_zoom_step(
@@ -331,6 +520,9 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
+            return;
+        }
         let area = self.stage_area(window);
         let Some(fitted) = self.fitted_current(area) else {
             return;
@@ -357,7 +549,9 @@ impl Gallery {
     }
 
     pub(super) fn viewer_zoom_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(viewer) = &mut self.viewer {
+        if let Some(viewer) = &mut self.viewer
+            && !viewer.is_closing()
+        {
             viewer.animate_zoom(ZoomView::default(), &self.look);
         }
         self.sync_full_image(window);
@@ -372,6 +566,9 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
+            return;
+        }
         let area = self.stage_area(window);
         let Some(fitted) = self.fitted_current(area) else {
             return;
@@ -404,7 +601,7 @@ impl Gallery {
     }
 
     fn on_viewer_click(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_some() {
+        if self.sheet.is_some() || self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
             return;
         }
         if let Some(viewer) = &mut self.viewer
@@ -440,7 +637,9 @@ impl Gallery {
     }
 
     fn toggle_viewer_bars(&mut self, cx: &mut Context<Self>) {
-        if let Some(viewer) = &mut self.viewer {
+        if let Some(viewer) = &mut self.viewer
+            && !viewer.is_closing()
+        {
             viewer.bare = !viewer.bare;
             viewer.bars_tween = Some(self.look.tween(motion::GROUP_FADE));
             cx.notify();
@@ -454,6 +653,9 @@ impl Gallery {
         let Some(viewer) = &self.viewer else {
             return;
         };
+        if viewer.is_closing() {
+            return;
+        }
         if event.phase == TouchPhase::Moved {
             let cur = viewer.zoom_at(Instant::now()).scale;
             let next = (cur * (1.0 + event.delta)).clamp(1.0, MAX_ZOOM);
@@ -467,7 +669,7 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sheet.is_some() {
+        if self.sheet.is_some() || self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
             return;
         }
         let is_photo = self
@@ -551,6 +753,7 @@ impl Gallery {
                 {
                     viewer.index += 1;
                     viewer.swipe_offset += width;
+                    viewer.hero = None;
                     viewer.reset_zoom();
                 } else if commit
                     && viewer.swipe_offset > width * TURN_FRACTION
@@ -558,6 +761,7 @@ impl Gallery {
                 {
                     viewer.index -= 1;
                     viewer.swipe_offset -= width;
+                    viewer.hero = None;
                     viewer.reset_zoom();
                 }
                 viewer.swipe_settle = Some((viewer.swipe_offset, self.look.tween(motion::SLIDE)));
@@ -576,7 +780,7 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.sheet.is_some() {
+        if self.sheet.is_some() || self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
             return false;
         }
         let area = self.stage_area(window);
@@ -646,7 +850,10 @@ impl Gallery {
     }
 
     fn on_viewer_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        if event.button != MouseButton::Left || self.sheet.is_some() {
+        if event.button != MouseButton::Left
+            || self.sheet.is_some()
+            || self.viewer.as_ref().is_none_or(ViewerState::is_closing)
+        {
             return;
         }
         if let Some(viewer) = &mut self.viewer
@@ -718,166 +925,268 @@ impl Gallery {
         let zview = viewer.zoom_at(now);
         let fitted = self.fitted_current(area);
 
-        let pages = (-1isize..=1).filter_map(|step| {
-            let at = viewer.index.checked_add_signed(step)?;
-            let &item_idx = self.visible.get(at)?;
-            let item = self.items.get(item_idx)?;
-            let page = div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(offset + step as f32 * (width + GAP)))
-                .w(px(width));
-
-            if item.kind == MediaKind::Video {
-                let thumb = self.thumbnails.get(&item.path).cloned();
-                let video_path = item.path.clone();
-                let play_card = div()
-                    .size_full()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .children(thumb.map(|image| {
-                        img(image)
-                            .size_full()
-                            .object_fit(ObjectFit::Contain)
-                            .opacity(0.85)
-                    }))
-                    .child(
-                        dark_smoke(look)
-                            .id(("play-video", at))
-                            .px(px(22.))
-                            .py(px(14.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .cursor_pointer()
-                            .hover(|b| b.opacity(0.9))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if let Err(error) = crate::external::open_system_default(&video_path)
-                                {
-                                    this.show_notice(
-                                        fill(
-                                            "Could not open app: {error}",
-                                            &[("error", &error.to_string())],
-                                        ),
-                                        cx,
-                                    );
-                                }
-                            }))
-                            .child(glyph(Glyph::Play, px(22.), solid(palette::DARK.foreground)))
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(solid(palette::DARK.foreground))
-                                    .child(tr("Play video")),
-                            ),
-                    );
-                return Some(page.child(play_card));
-            }
-
-            let screen = self.screens.get(&item.path).cloned();
-            let fallback = self.thumbnails.get(&item.path).cloned();
-            Some(match (step, fitted) {
-                (0, Some((fw, fh))) => {
-                    let image = self
-                        .full
-                        .as_ref()
-                        .filter(|(p, _)| p == &item.path)
-                        .map(|(_, img)| img.clone())
-                        .or(screen)
-                        .or(fallback);
-                    let (sw, sh) = (fw * zview.scale, fh * zview.scale);
-                    page.children(image.map(|image| {
-                        img(image)
-                            .absolute()
-                            .left(px((width - sw) / 2.0 + zview.x))
-                            .top(px((area.1 - sh) / 2.0 + zview.y))
-                            .w(px(sw))
-                            .h(px(sh))
-                    }))
+        // Compute active hero flight parameters if opening or closing.
+        let active_hero = viewer
+            .hero
+            .filter(|h| h.tween.running(now) || h.phase == HeroPhase::Closing);
+        let (backdrop_alpha, hero_bars_alpha) = match active_hero {
+            Some(hero) => {
+                let t = decelerate(hero.tween.progress(now));
+                match hero.phase {
+                    HeroPhase::Opening => (t, ((t - 0.32) / 0.68).clamp(0.0, 1.0)),
+                    HeroPhase::Closing => (1.0 - t, (1.0 - t * 2.6).clamp(0.0, 1.0)),
                 }
-                _ => page.children(
-                    screen
-                        .or(fallback)
-                        .map(|image| img(image).size_full().object_fit(ObjectFit::Contain)),
-                ),
-            })
-        });
+            }
+            None => (1.0, 1.0),
+        };
 
-        let this_touch = cx.entity().downgrade();
-        let this_mouse_down = cx.entity().downgrade();
-        let this_mouse_move = cx.entity().downgrade();
-        let this_mouse_up = cx.entity().downgrade();
-        let drag_surface = canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |_, hitbox, window, _| {
-                let hb = hitbox.clone();
-                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble
-                        || (event.phase == TouchPhase::Started && !hb.is_hovered(window))
-                    {
-                        return;
-                    }
-                    let claimed = this_touch
-                        .update(cx, |view, cx| view.on_viewer_touch_drag(event, window, cx))
-                        .unwrap_or(false);
-                    if claimed && event.phase == TouchPhase::Started {
-                        window.prevent_default();
-                    }
-                });
-                let hb2 = hitbox.clone();
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble && hb2.is_hovered(window) {
-                        let _ = this_mouse_down.update(cx, |v, cx| v.on_viewer_mouse_down(event, cx));
-                    }
-                });
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble {
-                        let _ = this_mouse_move
-                            .update(cx, |v, cx| v.on_viewer_mouse_move(event, window, cx));
-                    }
-                });
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble {
-                        let _ = this_mouse_up.update(cx, |v, cx| v.on_viewer_mouse_up(cx));
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size_full();
+        let stage_content = if let Some(hero) = active_hero {
+            let t = decelerate(hero.tween.progress(now));
+            let current_item = self.viewer_current_item();
+            let image = current_item.and_then(|item| {
+                self.full
+                    .as_ref()
+                    .filter(|(p, _)| p == &item.path)
+                    .map(|(_, img)| img.clone())
+                    .or_else(|| self.screens.get(&item.path).cloned())
+                    .or_else(|| self.thumbnails.get(&item.path).cloned())
+            });
+            let (fw, fh) = fitted.unwrap_or((area.0 * 0.8, area.1 * 0.8));
+            let fitted_rect = ((area.0 - fw) / 2.0, (area.1 - fh) / 2.0, fw, fh);
 
-        let stage = div()
-            .id("viewer-stage")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .relative()
-            .overflow_hidden()
-            .children(pages)
-            .child(drag_surface)
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
-                this.on_viewer_scroll(event, window, cx);
-            }))
-            .on_pinch(cx.listener(|this, event: &PinchEvent, window, cx| {
-                this.on_viewer_pinch(event, window, cx);
-            }))
-            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                this.on_viewer_click(event, window, cx);
-            }));
+            let (rect, radius, item_opacity) = match hero.phase {
+                HeroPhase::Opening => match hero.tile_rect {
+                    Some((sx, sy, sw, sh)) => (
+                        (
+                            lerp(sx, fitted_rect.0, t),
+                            lerp(sy, fitted_rect.1, t),
+                            lerp(sw, fitted_rect.2, t),
+                            lerp(sh, fitted_rect.3, t),
+                        ),
+                        lerp(hero.tile_radius, 0.0, t),
+                        1.0,
+                    ),
+                    None => {
+                        let scale = lerp(0.90, 1.0, t);
+                        let (w, h) = (fw * scale, fh * scale);
+                        (((area.0 - w) / 2.0, (area.1 - h) / 2.0, w, h), 0.0, t)
+                    }
+                },
+                HeroPhase::Closing => {
+                    let start = hero.from_rect.unwrap_or(fitted_rect);
+                    match hero.tile_rect {
+                        Some((dx, dy, dw, dh)) => (
+                            (
+                                lerp(start.0, dx, t),
+                                lerp(start.1, dy, t),
+                                lerp(start.2, dw, t),
+                                lerp(start.3, dh, t),
+                            ),
+                            lerp(0.0, hero.tile_radius, t),
+                            1.0,
+                        ),
+                        None => {
+                            let scale = lerp(1.0, 0.88, t);
+                            let (w, h) = (start.2 * scale, start.3 * scale);
+                            let cx_mid = start.0 + start.2 / 2.0;
+                            let cy_mid = start.1 + start.3 / 2.0;
+                            ((cx_mid - w / 2.0, cy_mid - h / 2.0, w, h), 0.0, 1.0 - t)
+                        }
+                    }
+                }
+            };
 
-        let opacity = viewer.bars_opacity(now);
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .children(image.map(|image| {
+                    div()
+                        .absolute()
+                        .left(px(rect.0))
+                        .top(px(rect.1))
+                        .w(px(rect.2.max(1.0)))
+                        .h(px(rect.3.max(1.0)))
+                        .rounded(px(radius))
+                        .overflow_hidden()
+                        .opacity(item_opacity)
+                        .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                }))
+                .into_any_element()
+        } else {
+            let pages = (-1isize..=1).filter_map(|step| {
+                let at = viewer.index.checked_add_signed(step)?;
+                let &item_idx = self.visible.get(at)?;
+                let item = self.items.get(item_idx)?;
+                let page = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(offset + step as f32 * (width + GAP)))
+                    .w(px(width));
+
+                if item.kind == MediaKind::Video {
+                    let thumb = self.thumbnails.get(&item.path).cloned();
+                    let video_path = item.path.clone();
+                    let play_card = div()
+                        .size_full()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(thumb.map(|image| {
+                            img(image)
+                                .size_full()
+                                .object_fit(ObjectFit::Contain)
+                                .opacity(0.85)
+                        }))
+                        .child(
+                            dark_smoke(look)
+                                .id(("play-video", at))
+                                .px(px(22.))
+                                .py(px(14.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .cursor_pointer()
+                                .hover(|b| b.opacity(0.9))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Err(error) =
+                                        crate::external::open_system_default(&video_path)
+                                    {
+                                        this.show_notice(
+                                            fill(
+                                                "Could not open app: {error}",
+                                                &[("error", &error.to_string())],
+                                            ),
+                                            cx,
+                                        );
+                                    }
+                                }))
+                                .child(glyph(Glyph::Play, px(22.), solid(palette::DARK.foreground)))
+                                .child(
+                                    div()
+                                        .text_size(px(15.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(solid(palette::DARK.foreground))
+                                        .child(tr("Play video")),
+                                ),
+                        );
+                    return Some(page.child(play_card));
+                }
+
+                let screen = self.screens.get(&item.path).cloned();
+                let fallback = self.thumbnails.get(&item.path).cloned();
+                Some(match (step, fitted) {
+                    (0, Some((fw, fh))) => {
+                        let image = self
+                            .full
+                            .as_ref()
+                            .filter(|(p, _)| p == &item.path)
+                            .map(|(_, img)| img.clone())
+                            .or(screen)
+                            .or(fallback);
+                        let (sw, sh) = (fw * zview.scale, fh * zview.scale);
+                        page.children(image.map(|image| {
+                            img(image)
+                                .absolute()
+                                .left(px((width - sw) / 2.0 + zview.x))
+                                .top(px((area.1 - sh) / 2.0 + zview.y))
+                                .w(px(sw))
+                                .h(px(sh))
+                        }))
+                    }
+                    _ => page.children(
+                        screen
+                            .or(fallback)
+                            .map(|image| img(image).size_full().object_fit(ObjectFit::Contain)),
+                    ),
+                })
+            });
+
+            let this_touch = cx.entity().downgrade();
+            let this_mouse_down = cx.entity().downgrade();
+            let this_mouse_move = cx.entity().downgrade();
+            let this_mouse_up = cx.entity().downgrade();
+            let drag_surface = canvas(
+                |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                move |_, hitbox, window, _| {
+                    let hb = hitbox.clone();
+                    window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble
+                            || (event.phase == TouchPhase::Started && !hb.is_hovered(window))
+                        {
+                            return;
+                        }
+                        let claimed = this_touch
+                            .update(cx, |view, cx| view.on_viewer_touch_drag(event, window, cx))
+                            .unwrap_or(false);
+                        if claimed && event.phase == TouchPhase::Started {
+                            window.prevent_default();
+                        }
+                    });
+                    let hb2 = hitbox.clone();
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble && hb2.is_hovered(window) {
+                            let _ = this_mouse_down
+                                .update(cx, |v, cx| v.on_viewer_mouse_down(event, cx));
+                        }
+                    });
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            let _ = this_mouse_move
+                                .update(cx, |v, cx| v.on_viewer_mouse_move(event, window, cx));
+                        }
+                    });
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            let _ = this_mouse_up.update(cx, |v, cx| v.on_viewer_mouse_up(cx));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full();
+
+            div()
+                .id("viewer-stage")
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .children(pages)
+                .child(drag_surface)
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                    this.on_viewer_scroll(event, window, cx);
+                }))
+                .on_pinch(cx.listener(|this, event: &PinchEvent, window, cx| {
+                    this.on_viewer_pinch(event, window, cx);
+                }))
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                    this.on_viewer_click(event, window, cx);
+                }))
+                .into_any_element()
+        };
+
+        let opacity = viewer.bars_opacity(now) * hero_bars_alpha;
+        let info_p = if self.wide {
+            viewer.info_progress(now)
+        } else {
+            0.0
+        };
         let has_prev = viewer.index > 0;
         let has_next = viewer.index + 1 < self.visible.len();
         let current_item = self.viewer_current_item();
         let is_photo = current_item.is_some_and(|i| i.kind == MediaKind::Photo);
         let is_fav = current_item.is_some_and(|i| i.favorite);
         let current_path = current_item.map(|i| i.path.clone());
+        let top_y = if self.wide {
+            INSET
+        } else {
+            self.status_top + INSET
+        };
+        let bottom_y = if self.wide { 16.0 } else { GESTURE_INSET };
 
         let bars = (opacity > 0.01).then(|| {
             let fg = palette::DARK.foreground;
@@ -907,12 +1216,6 @@ impl Gallery {
                     )
                 }
                 None => (String::new(), String::new()),
-            };
-
-            let top_y = if self.wide {
-                INSET
-            } else {
-                self.status_top + INSET
             };
             let zoom_pct = format!("{}%", (zview.scale * 100.0).round() as u32);
 
@@ -997,8 +1300,6 @@ impl Gallery {
                                 })),
                         )
                 }));
-
-            let bottom_y = if self.wide { 16.0 } else { GESTURE_INSET };
 
             let bottom_bar = dark_smoke(look)
                 .h(px(BOTTOM_BAR))
@@ -1090,6 +1391,7 @@ impl Gallery {
                         },
                     ))
                 });
+
             let bottom_wrap = div()
                 .absolute()
                 .left(px(INSET))
@@ -1099,7 +1401,8 @@ impl Gallery {
                 .justify_center()
                 .child(bottom_bar);
 
-            // Desktop left/right edge navigation arrows when not zoomed.
+            // Desktop left/right edge navigation arrows when not zoomed;
+            // the right arrow glides smoothly beside the sliding Info overlay.
             let nav_arrows = (self.wide && !zview.zoomed()).then(|| {
                 let prev = has_prev.then(|| {
                     dark_smoke(look)
@@ -1120,11 +1423,12 @@ impl Gallery {
                         }))
                         .child(icon(Icon::Back, px(22.), solid(fg)))
                 });
+                let next_right = 16.0 + info_p * (SIDE_INFO_WIDTH + INSET);
                 let next = has_next.then(|| {
                     dark_smoke(look)
                         .id("viewer-next-btn")
                         .absolute()
-                        .right(px(16.))
+                        .right(px(next_right))
                         .top(px((area.1 - 48.0) / 2.0))
                         .size(px(48.))
                         .rounded_full()
@@ -1154,30 +1458,42 @@ impl Gallery {
             overlay
         });
 
-        let side_info = (self.wide && viewer.info_open)
-            .then(|| self.viewer_current_item().map(|item| self.render_info_sidebar(item, cx)))
+        let info_overlay = (self.wide && info_p > 0.005)
+            .then(|| {
+                current_item.map(|item| {
+                    self.render_info_overlay(
+                        item,
+                        top_y + GROUP_HEIGHT + INSET,
+                        bottom_y + BOTTOM_BAR + INSET,
+                        info_p * hero_bars_alpha,
+                        cx,
+                    )
+                })
+            })
             .flatten();
 
         div()
             .absolute()
             .inset_0()
             .occlude()
-            .bg(solid(0x0A0A0A))
-            .flex()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .relative()
-                    .child(stage)
-                    .children(bars),
-            )
-            .children(side_info)
+            .bg(color(0x0A0A0A, backdrop_alpha))
+            .child(stage_content)
+            .children(bars)
+            .children(info_overlay)
     }
 
-    fn render_info_sidebar(&self, item: &MediaItem, cx: &mut Context<Self>) -> Div {
-        let dark = palette::DARK;
+    /// Frosted glass Info card sliding in from the right edge as an overlay,
+    /// blurring the photo behind it without changing the photo's size.
+    fn render_info_overlay(
+        &self,
+        item: &MediaItem,
+        top: f32,
+        bottom: f32,
+        progress: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let look = &self.look;
+        let palette = &look.palette;
         let details = self.details_cache.get(&item.path);
         let row = |label: &'static str, value: String| {
             div()
@@ -1187,13 +1503,13 @@ impl Gallery {
                 .child(
                     div()
                         .text_size(px(12.))
-                        .text_color(solid(dark.secondary))
+                        .text_color(solid(palette.secondary))
                         .child(tr(label)),
                 )
                 .child(
                     div()
                         .text_size(px(14.))
-                        .text_color(solid(dark.foreground))
+                        .text_color(solid(palette.foreground))
                         .child(value),
                 )
         };
@@ -1232,42 +1548,49 @@ impl Gallery {
             }
         }
 
-        div()
+        let slide_x = (1.0 - progress) * (SIDE_INFO_WIDTH + 24.0);
+
+        glass_group(look)
+            .id("viewer-info-overlay")
+            .bg(color(palette.glass, look.chip_alpha()))
+            .absolute()
+            .top(px(top))
+            .bottom(px(bottom))
+            .right(px(INSET - slide_x))
             .w(px(SIDE_INFO_WIDTH))
-            .flex_none()
-            .h_full()
-            .occlude()
-            .bg(solid(dark.canvas))
-            .border_l(px(1.))
-            .border_color(color(dark.foreground, 0.10))
+            .opacity(progress)
+            .overflow_hidden()
             .flex()
             .flex_col()
+            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .h(px(GROUP_HEIGHT + INSET))
+                    .h(px(52.))
                     .px(px(16.))
-                    .pt(px(INSET))
                     .flex()
                     .items_center()
                     .justify_between()
                     .border_b(px(1.))
-                    .border_color(color(dark.foreground, 0.08))
+                    .border_color(color(palette.separator, palette.separator_alpha))
                     .child(
                         div()
                             .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(solid(dark.foreground))
+                            .text_color(solid(palette.foreground))
                             .child(tr("Info")),
                     )
                     .child(
-                        dark_icon_button("close-side-info", Icon::Close, dark.foreground)
-                            .size(px(36.))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(v) = &mut this.viewer {
-                                    v.info_open = false;
-                                    cx.notify();
-                                }
-                            })),
+                        super::parts::icon_button(
+                            look,
+                            "close-side-info",
+                            Icon::Close,
+                            palette.foreground,
+                        )
+                        .size(px(36.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_viewer_info(cx);
+                        })),
                     ),
             )
             .child(body)

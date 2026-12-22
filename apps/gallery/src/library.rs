@@ -54,6 +54,9 @@ pub struct MediaItem {
     /// Unix seconds for sorting.
     pub timestamp: i64,
     pub bytes: u64,
+    /// Oriented pixel dimensions when known (0 when unknown, e.g. videos).
+    pub width: u32,
+    pub height: u32,
     pub favorite: bool,
 }
 
@@ -232,6 +235,10 @@ struct CachedMeta {
     mtime: i64,
     taken: [u32; 5],
     timestamp: i64,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
 }
 
 fn load_index_cache() -> HashMap<String, CachedMeta> {
@@ -320,13 +327,34 @@ pub fn scan(extra_roots: &[PathBuf], favorites: &HashSet<PathBuf>) -> LibrarySna
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs() as i64);
         let key = path.to_string_lossy().into_owned();
-        let (taken, timestamp) = match prev_cache.get(&key) {
-            Some(hit) if hit.len == bytes && hit.mtime == mtime_secs => {
+        let (taken, timestamp, width, height) = match prev_cache.get(&key) {
+            Some(hit)
+                if hit.len == bytes
+                    && hit.mtime == mtime_secs
+                    && (kind == MediaKind::Video || (hit.width > 0 && hit.height > 0)) =>
+            {
                 next_cache.insert(key, hit.clone());
-                (hit.taken, hit.timestamp)
+                (hit.taken, hit.timestamp, hit.width, hit.height)
             }
             _ => {
-                let (taken, timestamp) = ExifInfo::fast_timestamp(&path, mtime);
+                let (taken, timestamp, orientation) =
+                    ExifInfo::fast_timestamp_and_orientation(&path, mtime);
+                let (width, height) = if kind == MediaKind::Photo {
+                    image::ImageReader::open(&path)
+                        .ok()
+                        .and_then(|r| r.with_guessed_format().ok())
+                        .and_then(|r| r.into_dimensions().ok())
+                        .map(|(w, h)| {
+                            if matches!(orientation, 5..=8) {
+                                (h, w)
+                            } else {
+                                (w, h)
+                            }
+                        })
+                        .unwrap_or((0, 0))
+                } else {
+                    (0, 0)
+                };
                 next_cache.insert(
                     key,
                     CachedMeta {
@@ -334,10 +362,12 @@ pub fn scan(extra_roots: &[PathBuf], favorites: &HashSet<PathBuf>) -> LibrarySna
                         mtime: mtime_secs,
                         taken,
                         timestamp,
+                        width,
+                        height,
                     },
                 );
                 cache_dirty = true;
-                (taken, timestamp)
+                (taken, timestamp, width, height)
             }
         };
         let name_str = path
@@ -365,6 +395,8 @@ pub fn scan(extra_roots: &[PathBuf], favorites: &HashSet<PathBuf>) -> LibrarySna
             taken,
             timestamp,
             bytes,
+            width,
+            height,
             favorite,
         });
     }
@@ -918,6 +950,8 @@ mod tests {
             taken: [2026, 12, 21, 10, 0],
             timestamp: ts,
             bytes: 1024,
+            width: 1920,
+            height: 1080,
             favorite: false,
         };
         let items = vec![

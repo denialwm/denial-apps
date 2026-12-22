@@ -28,9 +28,9 @@ use denial_look::{Look, SettingsWatch, Tween, motion};
 use denial_look_gpui::input::TextInput;
 use denial_look_gpui::{backing, keep_count, list_state, solid};
 use gpui::{
-    AnyView, App, AsyncApp, AsyncWindowContext, Context, Entity, FocusHandle, Focusable, Font,
-    KeyboardInset, ListState, RenderImage, SharedString, StyleRefinement, Subscription, Task,
-    WeakEntity, Window, actions, div, prelude::*, px,
+    AnyView, App, AsyncApp, AsyncWindowContext, Bounds, Context, Entity, FocusHandle, Focusable,
+    Font, KeyboardInset, ListState, Pixels, RenderImage, SharedString, StyleRefinement,
+    Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
 };
 use crate::editor::EditSpec;
 use crate::exif::{MediaDetails, day_label};
@@ -221,6 +221,9 @@ pub struct Gallery {
     pub(super) sidebar_albums_list: ListState,
     pub(super) scroll_away: ScrollAway,
     tab_slide: Option<(usize, usize, Tween)>,
+    /// Last painted window bounds of visible grid tiles, keyed by path, for
+    /// hero open and close transitions.
+    pub(super) tile_bounds: Rc<RefCell<HashMap<PathBuf, Bounds<Pixels>>>>,
 
     // Cached browse entity
     browse_layer: Entity<BrowseLayer>,
@@ -337,6 +340,7 @@ impl Gallery {
             sidebar_albums_list: list_state(0),
             scroll_away: ScrollAway::default(),
             tab_slide: None,
+            tile_bounds: Rc::new(RefCell::new(HashMap::new())),
 
             browse_layer,
 
@@ -686,6 +690,7 @@ impl Gallery {
             indices.reverse();
         }
         self.visible = indices;
+        self.tile_bounds.borrow_mut().clear();
         self.rebuild_grid_rows();
         self.rebuild_album_lists();
     }
@@ -1045,10 +1050,9 @@ impl Gallery {
             self.close_editor(window, cx);
             return;
         }
-        if let Some(viewer) = &mut self.viewer {
+        if let Some(viewer) = &self.viewer {
             if viewer.info_open {
-                viewer.info_open = false;
-                cx.notify();
+                self.close_viewer_info(cx);
                 return;
             }
             self.close_viewer(window, cx);
@@ -1266,6 +1270,10 @@ impl Render for Gallery {
             self.browse_layer.update(cx, |_, cx| cx.notify());
         } else if self.tab_slide.is_some() || self.keyboard.running(now) {
             self.browse_layer.update(cx, |_, cx| cx.notify());
+        }
+
+        if self.viewer.as_ref().is_some_and(|v| v.close_finished(now)) {
+            self.finish_close_viewer(window);
         }
 
         let look = self.look.clone();

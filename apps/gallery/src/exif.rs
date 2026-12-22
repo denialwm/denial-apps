@@ -69,13 +69,14 @@ impl ExifInfo {
         info
     }
 
-    /// Reads only the capture timestamp from EXIF headers when scanning the
-    /// library; falls back to filename patterns and file mtime.
-    pub fn fast_timestamp(path: &Path, mtime: Option<SystemTime>) -> ([u32; 5], i64) {
-        if let Some(taken) = filename_timestamp(path) {
-            let ts = local_parts_to_unix(taken).unwrap_or_else(|| mtime_unix(mtime));
-            return (taken, ts);
-        }
+    /// Reads capture timestamp and EXIF orientation from file headers for
+    /// background library scanning; falls back to filename patterns and mtime.
+    pub fn fast_timestamp_and_orientation(
+        path: &Path,
+        mtime: Option<SystemTime>,
+    ) -> ([u32; 5], i64, u16) {
+        let mut orientation = 1u16;
+        let mut exif_taken = None;
         if is_exif_container(path)
             && let Ok(mut file) = File::open(path)
         {
@@ -87,14 +88,20 @@ impl ExifInfo {
                     ..Self::default()
                 };
                 parse_tiff(tiff, &mut info);
-                if let Some(taken) = info.taken {
-                    let ts = local_parts_to_unix(taken).unwrap_or_else(|| mtime_unix(mtime));
-                    return (taken, ts);
-                }
+                orientation = info.orientation;
+                exif_taken = info.taken;
             }
         }
+        if let Some(taken) = filename_timestamp(path) {
+            let ts = local_parts_to_unix(taken).unwrap_or_else(|| mtime_unix(mtime));
+            return (taken, ts, orientation);
+        }
+        if let Some(taken) = exif_taken {
+            let ts = local_parts_to_unix(taken).unwrap_or_else(|| mtime_unix(mtime));
+            return (taken, ts, orientation);
+        }
         let ts = mtime_unix(mtime);
-        (local_datetime(ts), ts)
+        (local_datetime(ts), ts, orientation)
     }
 
     /// Friendly camera string combining Make and Model without duplicating the

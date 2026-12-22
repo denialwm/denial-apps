@@ -8,7 +8,9 @@ use std::time::Instant;
 use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, TAB_BAR, content_bottom};
 use denial_look::{INSET, MIN_RADIUS, palette};
 use denial_look_gpui::{Icon, chip, color, control_fill, icon, island_run, solid};
-use gpui::{AnyElement, Context, Div, FontWeight, ObjectFit, div, img, list, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, ObjectFit, canvas, div, img, list, prelude::*, px,
+};
 
 use super::parts::{empty_island, item_count_label, secondary};
 use super::{Gallery, GridRow, Section};
@@ -211,6 +213,16 @@ impl Gallery {
                     let is_video = item.kind == MediaKind::Video;
                     let is_fav = item.favorite;
                     let badge_bg = color(0x000000, 0.56);
+                    let bounds_map = self.tile_bounds.clone();
+                    let tile_path = item.path.clone();
+                    let bounds_tracker = canvas(
+                        move |bounds, _, _| {
+                            bounds_map.borrow_mut().insert(tile_path.clone(), bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0();
 
                     let cell = div()
                         .id(("tile", vis_idx))
@@ -226,6 +238,7 @@ impl Gallery {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_viewer(vis_idx, window, cx);
                         }))
+                        .child(bounds_tracker)
                         .child(match thumb {
                             Some(image) => img(image)
                                 .size_full()
