@@ -373,9 +373,19 @@ function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
 
 /** Writes what a tab shows to a file, as rows of RGBA. */
 async function sendPreview(tab, browser, path, scale) {
-  const image = await browser.browsingContext.currentWindowGlobal.drawSnapshot(
-    null,
-    window.devicePixelRatio * scale,
+  const page = browser.browsingContext.currentWindowGlobal;
+  // By itself Firefox draws a window's worth of the page in its own size, which
+  // is a corner of one that is made smaller to fit, as those for computers are.
+  const seen = await page
+    .getActor("Denial")
+    .sendQuery("seen")
+    .catch(() => null);
+  const zoomed = seen && Math.abs(seen.scale - 1) > 0.01;
+  const image = await page.drawSnapshot(
+    zoomed
+      ? new DOMRect(seen.pageLeft, seen.pageTop, seen.width, seen.height)
+      : null,
+    window.devicePixelRatio * scale * (zoomed ? seen.scale : 1),
     "white"
   );
   const { width, height } = image;

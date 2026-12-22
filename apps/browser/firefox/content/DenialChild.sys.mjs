@@ -52,12 +52,18 @@ export class DenialChild extends JSWindowActorChild {
 
   receiveMessage({ name }) {
     switch (name) {
+      // What of the page is on screen, and how much larger than it is.
+      case "seen": {
+        const { pageLeft, pageTop, width, height, scale } =
+          this.contentWindow.visualViewport;
+        return { pageLeft, pageTop, width, height, scale };
+      }
       // The keyboard is up: the field it is for has to be over it, and clear
       // of what a page keeps at its bottom.
       case "reveal": {
         const field = this.document?.activeElement;
         if (!field || field == this.document.body) {
-          return;
+          return undefined;
         }
         const { top, bottom } = field.getBoundingClientRect();
         const { innerHeight } = this.contentWindow;
@@ -69,5 +75,6 @@ export class DenialChild extends JSWindowActorChild {
         break;
       }
     }
+    return undefined;
   }
 }
