@@ -1,0 +1,407 @@
+//! What a page or Firefox asks, on a sheet over the page: the list of a
+//! dropdown, a page's dialog, a sign-in, a permission. The page goes under
+//! our window while it is up (`Page::cover`), whose transparent parts show it.
+
+use std::time::Instant;
+
+use denial_look::mobile::{TOUCH, bottom_inset};
+use denial_look::{Look, PRESSED_FILL, Tween, decelerate, motion};
+use denial_look_gpui::input::{Submitted, TextInput};
+use denial_look_gpui::{
+    Icon, color, control_fill, control_radius, icon, list_state, modal_layer, modal_sheet, say,
+    solid,
+};
+use gpui::{
+    AnyElement, Context, Div, Entity, Focusable, FontWeight, ListState, Stateful, Subscription,
+    Window, div, list, prelude::*, px,
+};
+
+use crate::browser::Browser;
+use crate::engine::{Answer, Ask};
+
+/// How much of the window a sheet may take, and a list on it.
+const HEIGHT: f32 = 0.8;
+const PAD: f32 = 16.0;
+const ROW: f32 = TOUCH;
+
+pub struct Sheet {
+    pub ask: Ask,
+    motion: Tween,
+    leaving: bool,
+    fields: Vec<Entity<TextInput>>,
+    checked: bool,
+    chosen: Option<i64>,
+    options: ListState,
+    _submits: Vec<Subscription>,
+}
+
+impl Sheet {
+    pub fn new(ask: Ask, look: &Look, window: &mut Window, cx: &mut Context<Browser>) -> Self {
+        let fields: Vec<_> = ask
+            .fields
+            .iter()
+            .map(|field| {
+                cx.new(|cx| {
+                    let mut input = TextInput::new(say(field.label.clone()), look, 1, cx);
+                    input.set_secret(field.secret, cx);
+                    input.set_text(field.value.clone(), cx);
+                    input
+                })
+            })
+            .collect();
+        let submits = (0..fields.len())
+            .map(|at| {
+                cx.subscribe_in(
+                    &fields[at],
+                    window,
+                    move |this: &mut Browser, _, _: &Submitted, window, cx| {
+                        this.field_done(at, window, cx)
+                    },
+                )
+            })
+            .collect();
+        if let Some(first) = fields.first() {
+            window.focus(&first.focus_handle(cx), cx);
+        }
+        let options = list_state(ask.options.len());
+        let chosen = ask
+            .options
+            .iter()
+            .position(|option| Some(option.value) == ask.chosen);
+        if let Some(at) = chosen {
+            // The choice, with a little of what is over it.
+            options.scroll_to(gpui::ListOffset {
+                item_ix: at.saturating_sub(2),
+                offset_in_item: px(0.),
+            });
+        }
+        Self {
+            motion: look.tween(motion::SLIDE),
+            leaving: false,
+            fields,
+            checked: ask.check.as_ref().is_some_and(|(_, on)| *on),
+            chosen: ask.chosen,
+            options,
+            _submits: submits,
+            ask,
+        }
+    }
+
+    /// The question changed while it is up.
+    pub fn change(&mut self, ask: Ask) {
+        if ask.options.len() != self.ask.options.len() {
+            self.options.reset(ask.options.len());
+        }
+        self.chosen = ask.chosen;
+        self.ask = ask;
+    }
+
+    pub fn leave(&mut self, look: &Look) {
+        if !self.leaving {
+            self.leaving = true;
+            self.motion = look.tween(motion::VANISH);
+        }
+    }
+
+    pub fn moving(&self) -> bool {
+        self.motion.running(Instant::now())
+    }
+
+    pub fn gone(&self) -> bool {
+        self.leaving && !self.moving()
+    }
+
+    /// How much of it is up, 0 to 1.
+    fn up(&self) -> f32 {
+        let at = decelerate(self.motion.progress(Instant::now()));
+        if self.leaving { 1.0 - at } else { at }
+    }
+
+    pub fn leaving(&self) -> bool {
+        self.leaving
+    }
+}
+
+impl Browser {
+    /// Enter in one of the sheet's fields: on to the next, or yes.
+    fn field_done(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = &self.sheet else {
+            return;
+        };
+        match sheet.fields.get(at + 1) {
+            Some(next) => window.focus(&next.focus_handle(cx), cx),
+            None => self.answer(Some(0), None, window, cx),
+        }
+    }
+
+    /// Answers the question on the sheet, which goes.
+    pub(crate) fn answer(
+        &mut self,
+        button: Option<usize>,
+        option: Option<i64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sheet) = self.sheet.as_ref().filter(|sheet| !sheet.leaving) else {
+            return;
+        };
+        let answer = Answer {
+            button,
+            option: option.or(sheet.chosen.filter(|_| button.is_some())),
+            fields: sheet
+                .fields
+                .iter()
+                .map(|field| field.read(cx).text().to_owned())
+                .collect(),
+            check: sheet.checked,
+        };
+        let id = sheet.ask.id;
+        self.asks.retain(|ask| ask.id != id);
+        if let Some(engine) = &self.engine {
+            engine.answer(id, answer);
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn sheet_element(
+        &self,
+        sheet: &Sheet,
+        keyboard: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let up = sheet.up();
+        let ask = &sheet.ask;
+        let height = f32::from(window.viewport_size().height) - keyboard;
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .px(px(PAD))
+            .pt(px(PAD))
+            .when(!ask.title.is_empty(), |body| {
+                body.child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(say(ask.title.clone())),
+                )
+            })
+            .when(!ask.text.is_empty(), |body| {
+                body.child(
+                    div()
+                        .id("text")
+                        .max_h(px(height * HEIGHT * 0.5))
+                        .overflow_y_scroll()
+                        .child(say(ask.text.clone())),
+                )
+            })
+            .children(sheet.fields.iter().enumerate().map(|(at, field)| {
+                let focus = field.focus_handle(cx);
+                div()
+                    .id(("field", at))
+                    .h(px(TOUCH))
+                    .flex()
+                    .items_center()
+                    .px(px(12.))
+                    .rounded(control_radius(&self.look))
+                    .bg(control_fill(&self.look))
+                    .on_click(move |_, window, cx| window.focus(&focus, cx))
+                    .child(div().flex_1().min_w_0().child(field.clone()))
+            }));
+        let list = (!ask.options.is_empty()).then(|| {
+            let tall = ask.options.len() as f32 * ROW;
+            div()
+                .h(px(tall.min(height * HEIGHT - 2.0 * TOUCH)))
+                .px(px(PAD - 8.0))
+                .child(
+                    list(
+                        sheet.options.clone(),
+                        cx.processor(|this, at, _, cx| this.option(at, cx)),
+                    )
+                    .size_full(),
+                )
+        });
+        let check = ask.check.as_ref().map(|(label, _)| {
+            let mark = div()
+                .size(px(22.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .map(|mark| {
+                    if !sheet.checked {
+                        return mark
+                            .border(px(1.8))
+                            .border_color(solid(self.look.palette.secondary));
+                    }
+                    mark.bg(solid(self.look.accent)).child(icon(
+                        Icon::Read,
+                        px(16.),
+                        solid(self.look.on_accent),
+                    ))
+                });
+            div()
+                .id("check")
+                .min_h(px(TOUCH))
+                .mx(px(PAD))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(sheet) = &mut this.sheet {
+                        sheet.checked = !sheet.checked;
+                        cx.notify();
+                    }
+                }))
+                .child(mark)
+                .child(div().flex_1().min_w_0().child(say(label.clone())))
+        });
+        let buttons = (!ask.buttons.is_empty()).then(|| {
+            // Side by side as they are said: no, then yes. Three are a column.
+            let column = ask.buttons.len() > 2;
+            let mut buttons: Vec<_> = (0..ask.buttons.len())
+                .map(|at| self.sheet_button(ask, at, cx))
+                .collect();
+            if !column {
+                buttons.reverse();
+            }
+            div()
+                .flex()
+                .when(column, |buttons| buttons.flex_col())
+                .gap(px(8.))
+                .px(px(PAD))
+                .pt(px(4.))
+                .children(buttons)
+        });
+        let sheet = modal_sheet(&self.look)
+            // The page under it is another surface, which no blur of ours
+            // reaches: nearly opaque keeps the text readable.
+            .bg(color(self.look.palette.glass, 0.97))
+            .id("sheet")
+            .relative()
+            .top(px((1.0 - up) * height * 0.25))
+            .opacity(up)
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .when(ask.is_plain(), |sheet| sheet.pt(px(8.)))
+            .pb(px(bottom_inset(keyboard)))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .when(!ask.is_plain(), |sheet| sheet.child(body))
+            .children(list)
+            .children(check)
+            .children(buttons);
+        modal_layer(motion::DIM_ALPHA * up)
+            .id("asked")
+            .flex()
+            .flex_col()
+            .justify_end()
+            .on_click(cx.listener(|this, _, window, cx| this.answer(None, None, window, cx)))
+            .child(sheet)
+            .into_any_element()
+    }
+
+    fn sheet_button(&self, ask: &Ask, at: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = ask.buttons[at].clone().unwrap_or_else(|| {
+            if at == 0 {
+                "OK".into()
+            } else {
+                "Cancel".into()
+            }
+        });
+        let (fill, text) = if at == 0 {
+            (solid(self.look.accent), solid(self.look.on_accent))
+        } else {
+            (
+                control_fill(&self.look),
+                solid(self.look.palette.foreground),
+            )
+        };
+        div()
+            .id(("answer", at))
+            .flex_1()
+            .min_w_0()
+            .min_h(px(TOUCH))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(control_radius(&self.look))
+            .bg(fill)
+            .text_color(text)
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .active(|style| style.opacity(0.8))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.answer(Some(at), None, window, cx)
+            }))
+            .child(say(label))
+    }
+
+    fn option(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(sheet) = &self.sheet else {
+            return div().into_any_element();
+        };
+        let Some(option) = sheet.ask.options.get(at) else {
+            return div().into_any_element();
+        };
+        let row = div()
+            .w_full()
+            .h(px(ROW))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(12.));
+        if option.heading {
+            return row
+                .items_end()
+                .pb(px(8.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(solid(self.look.accent_text))
+                .child(div().truncate().child(option.label.clone()))
+                .into_any_element();
+        }
+        let foreground = self.look.palette.foreground;
+        let chosen = sheet.chosen == Some(option.value);
+        let direct = sheet.ask.buttons.is_empty();
+        let value = option.value;
+        row.id(("option", at))
+            .rounded(control_radius(&self.look))
+            .children(
+                option
+                    .icon
+                    .map(|glyph| icon(glyph, px(20.), solid(foreground))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(say(option.label.clone())),
+            )
+            .children(chosen.then(|| icon(Icon::Read, px(20.), solid(self.look.accent_text))))
+            .map(|row| {
+                if option.disabled {
+                    return row.opacity(0.4);
+                }
+                row.cursor_pointer()
+                    .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if direct {
+                            return this.answer(None, Some(value), window, cx);
+                        }
+                        if let Some(sheet) = &mut this.sheet {
+                            sheet.chosen = Some(value);
+                            cx.notify();
+                        }
+                    }))
+            })
+            .into_any_element()
+    }
+}

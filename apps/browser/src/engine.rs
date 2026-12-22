@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use denial_look_gpui::Icon;
 use gpui::SharedString;
 use serde_json::{Value, json};
 
@@ -53,6 +54,12 @@ pub enum Event {
     Searched(String),
     /// The browsing data is deleted.
     Cleared,
+    /// A page or Firefox asks something, or asks it otherwise.
+    Ask(Ask),
+    /// It needs no answer any more.
+    Unask(i64),
+    /// The page takes the whole screen, or gives it back.
+    Fullscreen(bool),
     /// Firefox is gone.
     Stopped,
 }
@@ -65,6 +72,54 @@ pub struct Settings {
     pub strict: bool,
     pub https_only: bool,
     pub version: SharedString,
+}
+
+/// A question for the person, at a tab. See content/asks.js.
+#[derive(Clone, Default)]
+pub struct Ask {
+    pub id: i64,
+    pub tab: i64,
+    pub title: SharedString,
+    pub text: SharedString,
+    /// One of these. Without buttons a tap on one is the answer.
+    pub options: Vec<Choice>,
+    pub chosen: Option<i64>,
+    pub fields: Vec<Field>,
+    pub check: Option<(SharedString, bool)>,
+    /// The one that agrees is first. One without a label is OK, or Cancel.
+    pub buttons: Vec<Option<SharedString>>,
+}
+
+impl Ask {
+    /// It is only a list.
+    pub fn is_plain(&self) -> bool {
+        self.title.is_empty() && self.text.is_empty() && self.fields.is_empty()
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Choice {
+    pub label: SharedString,
+    pub value: i64,
+    pub icon: Option<Icon>,
+    /// Over the ones after it, and no choice itself.
+    pub heading: bool,
+    pub disabled: bool,
+}
+
+#[derive(Clone)]
+pub struct Field {
+    pub label: SharedString,
+    pub value: String,
+    pub secret: bool,
+}
+
+/// What the person said. Neither a button nor an option: they turned away.
+pub struct Answer {
+    pub button: Option<usize>,
+    pub option: Option<i64>,
+    pub fields: Vec<String>,
+    pub check: bool,
 }
 
 /// Closing it closes Firefox: it leaves when its socket does.
@@ -193,6 +248,22 @@ impl Engine {
     /// Changes a setting; the settings come back as they are then.
     pub fn set(&self, name: &str, value: impl Into<Value>) {
         self.send(json!({ "cmd": "set", "name": name, "value": value.into() }));
+    }
+
+    /// Has the page give the screen back.
+    pub fn leave_fullscreen(&self) {
+        self.send(json!({ "cmd": "leaveFullscreen" }));
+    }
+
+    pub fn answer(&self, id: i64, answer: Answer) {
+        self.send(json!({
+            "cmd": "answer",
+            "id": id,
+            "button": answer.button,
+            "option": answer.option,
+            "fields": answer.fields,
+            "check": answer.check,
+        }));
     }
 
     /// Deletes cookies, site data, caches and history.
@@ -342,7 +413,44 @@ fn parse(line: &str) -> Option<Event> {
         }),
         "searched" => Event::Searched(text("text")?),
         "cleared" => Event::Cleared,
+        "ask" => Event::Ask(parse_ask(&value)?),
+        "fullscreen" => Event::Fullscreen(on("on")?),
+        "unask" => Event::Unask(value["id"].as_i64()?),
         _ => return None,
+    })
+}
+
+fn parse_ask(value: &Value) -> Option<Ask> {
+    let text = |value: &Value| SharedString::from(value.as_str().unwrap_or_default().to_owned());
+    let list = |name: &str| value[name].as_array().into_iter().flatten();
+    Some(Ask {
+        id: value["id"].as_i64()?,
+        tab: value["tab"].as_i64()?,
+        title: text(&value["title"]),
+        text: text(&value["text"]),
+        options: list("options")
+            .map(|option| Choice {
+                label: text(&option["label"]),
+                value: option["value"].as_i64().unwrap_or(-1),
+                icon: None,
+                heading: option["heading"] == true,
+                disabled: option["disabled"] == true,
+            })
+            .collect(),
+        chosen: value["chosen"].as_i64(),
+        fields: list("fields")
+            .map(|field| Field {
+                label: text(&field["label"]),
+                value: field["value"].as_str().unwrap_or_default().to_owned(),
+                secret: field["secret"] == true,
+            })
+            .collect(),
+        check: value["check"]
+            .is_object()
+            .then(|| (text(&value["check"]["label"]), value["check"]["on"] == true)),
+        buttons: list("buttons")
+            .map(|button| button.as_str().map(|label| label.to_owned().into()))
+            .collect(),
     })
 }
 
@@ -370,6 +478,17 @@ mod tests {
             ),
             Some(Event::Settings(Settings { engines, engine, https_only: true, .. }))
                 if engines.len() == 2 && engine == "B"
+        ));
+        assert!(matches!(
+            parse(
+                r#"{"event":"ask","id":4,"tab":1,"title":"a.b","text":"Sure?","chosen":null,
+                "options":[{"label":"One","value":0}],"buttons":[null,"No"],
+                "fields":[{"label":"Password","value":"","secret":true}],
+                "check":{"label":"Again","on":true}}"#
+            ),
+            Some(Event::Ask(Ask { id: 4, tab: 1, options, chosen: None, fields, check: Some((_, true)), buttons, .. }))
+                if options.len() == 1 && fields[0].secret && buttons[0].is_none()
+                    && buttons[1].as_deref() == Some("No")
         ));
         assert!(parse(r#"{"event":"loading","on":false}"#).is_none());
         assert!(parse("nonsense").is_none());

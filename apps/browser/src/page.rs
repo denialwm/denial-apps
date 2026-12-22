@@ -10,6 +10,8 @@
 //!
 //! The page hangs from a surface of our own, the holder. Taking the holder's
 //! one transparent pixel away hides the page and everything under it at once.
+//! It lies over our window, or under it while something of ours has to come up
+//! over the page.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
@@ -17,7 +19,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -76,6 +78,7 @@ fn passed_on(name: &str) -> Option<&'static Interface> {
 const HIDDEN_FRAME: Duration = Duration::from_millis(16);
 
 const MAXIMIZED: u32 = 1;
+const FULLSCREEN: u32 = 2;
 const ACTIVATED: u32 = 4;
 
 /// A rectangle in our window, in surface units.
@@ -90,7 +93,15 @@ pub struct Rect {
 enum Command {
     Place(Rect),
     Show(bool),
+    Cover(bool),
     Quit,
+}
+
+/// The holder's place among our window's surfaces, once it has one.
+struct Stacking {
+    host: Host,
+    subsurface: client::ObjectId,
+    window: client::ObjectId,
 }
 
 /// The page's place in our window. Dropping it takes the page out of it,
@@ -101,6 +112,8 @@ pub struct Page {
     thread: Option<JoinHandle<()>>,
     placed: Rect,
     shown: bool,
+    stacking: Arc<OnceLock<Stacking>>,
+    covered: bool,
 }
 
 impl Page {
@@ -124,21 +137,26 @@ impl Page {
         woken.set_nonblocking(true)?;
         let (commands, received) = channel();
         let host = unsafe { Host::from_foreign_display(display.cast()) };
+        let stacking = Arc::new(OnceLock::new());
         let window = unsafe { client::ObjectId::from_ptr(WlSurface::interface(), surface.cast()) }
             .map_err(io::Error::other)?;
-        let thread = std::thread::Builder::new()
-            .name("page".into())
-            .spawn(move || {
-                if let Err(error) = run(host, window, listener, woken, received, rect) {
+        let thread = std::thread::Builder::new().name("page".into()).spawn({
+            let stacking = stacking.clone();
+            move || {
+                let ran = run(host, window, listener, woken, received, rect, &stacking);
+                if let Err(error) = ran {
                     eprintln!("browser: the page's display: {error}");
                 }
-            })?;
+            }
+        })?;
         Ok(Self {
             commands,
             wake,
             thread: Some(thread),
             placed: rect,
             shown: false,
+            stacking,
+            covered: false,
         })
     }
 
@@ -154,6 +172,30 @@ impl Page {
             self.shown = shown;
             self.send(Command::Show(shown));
         }
+    }
+
+    pub fn shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Puts the page under our window, whose transparent parts show it then,
+    /// or back over it. Firefox has no keyboard while it is under. The change
+    /// is the window's next frame's: call it while that is drawn.
+    pub fn cover(&mut self, covered: bool) {
+        if self.covered == covered {
+            return;
+        }
+        let Some(stacking) = self.stacking.get() else {
+            return;
+        };
+        self.covered = covered;
+        let opcode = if covered { 3 } else { 2 }; // place_below, place_above
+        let window = Argument::Object(stacking.window.clone());
+        let request = message(stacking.subsurface.clone(), opcode, [window]);
+        if let Err(error) = stacking.host.send_request(request, None, None) {
+            eprintln!("browser: moving the page: {error}");
+        }
+        self.send(Command::Cover(covered));
     }
 
     fn send(&mut self, command: Command) {
@@ -229,6 +271,13 @@ impl server::ObjectData<Display> for Role {
             Role::Passed => display.pass_on(handle, message),
             Role::WmBase => wm_base(message),
             Role::XdgSurface(ref surface) => display.xdg_surface(handle, surface, message),
+            Role::Toplevel => {
+                // set_fullscreen, unset_fullscreen
+                if let 11 | 12 = message.opcode {
+                    display.fill_screen(handle, &message.sender_id, message.opcode == 11);
+                }
+                None
+            }
             _ => None,
         };
         role.map(|role| Arc::new(role) as _)
@@ -290,6 +339,8 @@ struct Toplevel {
     xdg_surface: server::ObjectId,
     surface: server::ObjectId,
     subsurface: client::ObjectId,
+    /// A page has the whole screen: the browser makes room for it.
+    fullscreen: bool,
 }
 
 struct Display {
@@ -306,6 +357,7 @@ struct Display {
     toplevels: Vec<Toplevel>,
     rect: Rect,
     shown: bool,
+    covered: bool,
     focus: Vec<Focus>,
     touches: HashSet<(server::ObjectId, i32)>,
     pointer: bool,
@@ -486,9 +538,10 @@ impl Display {
                     xdg_surface: request.sender_id,
                     surface: surface.clone(),
                     subsurface,
+                    fullscreen: false,
                 });
                 self.lay_out(handle);
-                if self.shown {
+                if self.typed_in() {
                     self.give_focus(handle);
                 }
                 Some(Role::Toplevel)
@@ -502,13 +555,26 @@ impl Display {
         }
     }
 
+    fn fill_screen(&mut self, handle: &Handle, id: &server::ObjectId, fullscreen: bool) {
+        let window = self.toplevels.iter_mut().find(|window| window.id == *id);
+        if let Some(window) = window {
+            window.fullscreen = fullscreen;
+            self.lay_out(handle);
+        }
+    }
+
     /// Gives Firefox's windows the page's place and size.
     fn lay_out(&mut self, handle: &Handle) {
-        let states: Vec<u8> = [MAXIMIZED, ACTIVATED]
-            .into_iter()
-            .flat_map(u32::to_ne_bytes)
-            .collect();
         for toplevel in &self.toplevels {
+            let size = if toplevel.fullscreen {
+                FULLSCREEN
+            } else {
+                MAXIMIZED
+            };
+            let states: Vec<u8> = [size, ACTIVATED]
+                .into_iter()
+                .flat_map(u32::to_ne_bytes)
+                .collect();
             self.request(
                 &toplevel.subsurface,
                 1,
@@ -521,7 +587,7 @@ impl Display {
                 [
                     Argument::Int(self.rect.width),
                     Argument::Int(self.rect.height),
-                    Argument::Array(Box::new(states.clone())),
+                    Argument::Array(Box::new(states)),
                 ],
             ));
             let _ = handle.send_event(message(
@@ -537,6 +603,7 @@ impl Display {
         if self.shown == shown {
             return;
         }
+        let typed_in = self.typed_in();
         self.shown = shown;
         let buffer = if shown {
             self.pixel.clone()
@@ -554,10 +621,25 @@ impl Display {
             [0, 0, 1, 1].map(Argument::Int), // damage
         );
         self.request(&self.holder, 6, []);
-        if shown {
-            self.give_focus(handle);
-        } else {
-            self.take_focus(handle);
+        self.move_focus(typed_in, handle);
+    }
+
+    fn cover(&mut self, covered: bool, handle: &Handle) {
+        let typed_in = self.typed_in();
+        self.covered = covered;
+        self.move_focus(typed_in, handle);
+    }
+
+    /// Whether keys and text input are Firefox's while our window has them.
+    fn typed_in(&self) -> bool {
+        self.shown && !self.covered
+    }
+
+    fn move_focus(&mut self, had: bool, handle: &Handle) {
+        match (had, self.typed_in()) {
+            (false, true) => self.give_focus(handle),
+            (true, false) => self.take_focus(handle),
+            _ => {}
         }
     }
 
@@ -631,7 +713,7 @@ impl Display {
                         args,
                     },
                 });
-                if self.shown {
+                if self.typed_in() {
                     let mut others = std::mem::take(&mut self.focus);
                     self.focus.extend(others.pop());
                     self.give_focus(handle);
@@ -642,7 +724,7 @@ impl Display {
             }
             ("wl_keyboard" | "zwp_text_input_v3", "leave") => {
                 self.focus.retain(|focus| focus.id != target);
-                if self.shown
+                if self.typed_in()
                     && let Some(surface) = self.focused()
                 {
                     self.serial += 1;
@@ -650,7 +732,7 @@ impl Display {
                 }
                 return;
             }
-            ("wl_keyboard", "key") if !self.shown => return,
+            ("wl_keyboard", "key") if !self.typed_in() => return,
             ("wl_touch", "down") => {
                 if ours {
                     return;
@@ -848,7 +930,7 @@ fn make_holder(
     display: &mut Display,
     window: &client::ObjectId,
     name: &HashMap<String, (u32, u32)>,
-) -> io::Result<()> {
+) -> io::Result<client::ObjectId> {
     let bind = |interface: &'static Interface| {
         let (name, version) = name
             .get(interface.name)
@@ -897,7 +979,7 @@ fn make_holder(
     display.subcompositor = subcompositor;
     display.holder = holder;
     display.pixel = pixel;
-    Ok(())
+    Ok(subsurface)
 }
 
 fn run(
@@ -907,6 +989,7 @@ fn run(
     mut woken: UnixStream,
     commands: Receiver<Command>,
     rect: Rect,
+    stacking: &OnceLock<Stacking>,
 ) -> io::Result<()> {
     let inbox = Arc::new(Inbox::default());
     let registry = host
@@ -951,13 +1034,19 @@ fn run(
         toplevels: Vec::new(),
         rect,
         shown: false,
+        covered: false,
         focus: Vec::new(),
         touches: HashSet::new(),
         pointer: false,
         hidden_frames: Vec::new(),
         serial: 0,
     };
-    make_holder(&mut display, &window, &names)?;
+    let subsurface = make_holder(&mut display, &window, &names)?;
+    let _ = stacking.set(Stacking {
+        host: host.clone(),
+        subsurface,
+        window,
+    });
     for event in globals {
         display.global(&handle, event);
     }
@@ -1033,6 +1122,7 @@ fn run(
                         display.lay_out(&handle);
                     }
                     Command::Show(shown) => display.show(shown, &handle),
+                    Command::Cover(covered) => display.cover(covered, &handle),
                     Command::Quit => {
                         display.show(false, &handle);
                         let _ = host.flush();

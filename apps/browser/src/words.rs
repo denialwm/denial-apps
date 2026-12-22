@@ -47,4 +47,10 @@ pub static CHINESE: &[(&str, &str)] = &[
         "Firefox has stopped. Open the browser again.",
         "Firefox 已停止运行，请重新打开浏览器。",
     ),
+    ("OK", "确定"),
+    ("Username", "用户名"),
+    ("Password", "密码"),
+    ("Allow", "允许"),
+    ("Don't allow", "不允许"),
+    ("Remember for this website", "记住此网站的选择"),
 ];

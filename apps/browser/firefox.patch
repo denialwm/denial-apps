@@ -66,6 +66,689 @@ index 0000000000..2632b8c900
 +        'categories': {'command-line-handler': 'c-denial'},
 +    },
 +]
+diff --git a/browser/denial/content/DenialChild.sys.mjs b/browser/denial/content/DenialChild.sys.mjs
+new file mode 100644
+index 0000000000..1669050dd8
+--- /dev/null
++++ b/browser/denial/content/DenialChild.sys.mjs
+@@ -0,0 +1,56 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/** What DenialParent needs done inside a page, and knows from it. */
++export class DenialChild extends JSWindowActorChild {
++  #height = 0;
++
++  handleEvent({ type, target }) {
++    const { contentWindow: page, document } = this;
++    switch (type) {
++      // Firefox gives a page the keyboard with the click, which is too late
++      // for what only the focused page may do. A field that would bring the
++      // keyboard up again waits for a finger on itself.
++      case "pointerdown": {
++        const { activeElement } = document;
++        if (
++          !document.hasFocus() &&
++          (!activeElement || activeElement == document.body)
++        ) {
++          this.sendAsyncMessage("focus");
++        }
++        break;
++      }
++      case "resize":
++        if (target == page) {
++          if (page.innerHeight < this.#height && this.browsingContext.top == this.browsingContext) {
++            this.sendAsyncMessage("shrunk");
++          }
++          this.#height = page.innerHeight;
++        }
++        break;
++    }
++  }
++
++  receiveMessage({ name }) {
++    switch (name) {
++      // The keyboard is up: the field it is for has to be over it, and clear
++      // of what a page keeps at its bottom.
++      case "reveal": {
++        const field = this.document?.activeElement;
++        if (!field || field == this.document.body) {
++          return;
++        }
++        const { top, bottom } = field.getBoundingClientRect();
++        const { innerHeight } = this.contentWindow;
++        const inFrame = this.browsingContext.parent;
++        // In one taller than the page Firefox follows the caret.
++        if (inFrame || (bottom - top < innerHeight && bottom > innerHeight * 0.8)) {
++          field.scrollIntoView({ block: "center", behavior: "smooth" });
++        }
++        break;
++      }
++    }
++  }
++}
+diff --git a/browser/denial/content/DenialParent.sys.mjs b/browser/denial/content/DenialParent.sys.mjs
+new file mode 100644
+index 0000000000..d0ebce2236
+--- /dev/null
++++ b/browser/denial/content/DenialParent.sys.mjs
+@@ -0,0 +1,23 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++export class DenialParent extends JSWindowActorParent {
++  receiveMessage({ name }) {
++    const browser = this.browsingContext?.top.embedderElement;
++    if (browser?.documentGlobal.gBrowser?.selectedBrowser != browser) {
++      return;
++    }
++    switch (name) {
++      case "focus":
++        browser.focus();
++        break;
++      // A field in a frame may be in another process than the page.
++      case "shrunk":
++        Services.focus.focusedContentBrowsingContext?.currentWindowGlobal
++          ?.getActor("Denial")
++          .sendAsyncMessage("reveal");
++        break;
++    }
++  }
++}
+diff --git a/browser/denial/content/asks.js b/browser/denial/content/asks.js
+new file mode 100644
+index 0000000000..59fa520a04
+--- /dev/null
++++ b/browser/denial/content/asks.js
+@@ -0,0 +1,418 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/**
++ * What a page or Firefox itself asks the person: Denial's browser shows it,
++ * and answers. Firefox's own code finds here what it uses of its window: page
++ * dialogs `DialogBox`, permissions `PopupNotifications`. The
++ * lists of <select> and the choice of a camera are answered in place of the
++ * popups that code would build.
++ *
++ * Out: {event: "ask", id, tab, title, text, options, chosen, fields, check,
++ *       buttons}, again with the same id when it changes, {event: "unask", id}
++ *      options: [{label, value, heading, disabled}]; without buttons, a tap on
++ *      one is the answer. fields: [{label, value, secret}]. check: {label, on}.
++ *      buttons: labels, the one that agrees first; null is OK or Cancel.
++ * In:  {cmd: "answer", id, button, option, fields, check}; button and option
++ *      are null when the person turned away.
++ */
++
++/* import-globals-from window.js */
++
++"use strict";
++
++const asks = new Map();
++let asked = 0;
++
++/**
++ * Asks something of the person at `browser`'s tab. `answer` resolves to what
++ * they said, or to null when nobody is left to ask.
++ */
++function ask(browser, question) {
++  const id = ++asked;
++  const say = changed =>
++    control.send({ event: "ask", id, tab: tabOf(browser), ...changed });
++  const { promise, resolve } = Promise.withResolvers();
++  asks.set(id, { browser, resolve });
++  say(question);
++  return {
++    answer: promise,
++    change: say,
++    cancel() {
++      if (asks.delete(id)) {
++        control.send({ event: "unask", id });
++        resolve(null);
++      }
++    },
++  };
++}
++
++function answered({ id, ...answer }) {
++  const at = asks.get(id);
++  asks.delete(id);
++  at?.resolve(answer);
++}
++
++/** A tab is closed: nobody answers what it asked. */
++function dropAsks(browser) {
++  for (const [id, at] of asks) {
++    if (at.browser == browser) {
++      asks.delete(id);
++      control.send({ event: "unask", id });
++      at.resolve(null);
++    }
++  }
++}
++
++/** Whose page it is, as the person knows it. */
++function siteOf(principal) {
++  try {
++    return principal.isNullPrincipal
++      ? ""
++      : principal.addonPolicy?.name || principal.URI.displayHostPort;
++  } catch {
++    return "";
++  }
++}
++
++/** A label without the mark of its access key. */
++function plainLabel(label) {
++  return label
++    ?.replace(/ *\(&[^&]\)(:?)$/, "$1")
++    .replace(/&(&?)/g, "$1");
++}
++
++// Page dialogs, sign-ins and Firefox's own questions about a tab.
++
++const DIALOG_BUTTONS = { alert: 1, confirmEx: 0, select: 2 };
++
++class DialogBox {
++  constructor(browser) {
++    this.browser = browser;
++  }
++
++  open(uri, { modalType }, bag) {
++    const args = {};
++    for (const { name, value } of bag.enumerator) {
++      args[name] = value;
++    }
++    const type = args.promptType;
++    let count = DIALOG_BUTTONS[type] ?? 2;
++    const labels = [0, 1, 2, 3].map(at => plainLabel(args[`button${at}Label`]));
++    if (type == "confirmEx") {
++      count = labels.findLastIndex(label => label) + 1;
++    }
++    const secret = { label: "Password", value: args.pass ?? "", secret: true };
++    const fields = {
++      prompt: [{ label: "", value: args.value ?? "" }],
++      promptUserAndPass: [{ label: "Username", value: args.user ?? "" }, secret],
++      promptPassword: [secret],
++    }[type];
++    const isPages = modalType == Services.prompt.MODAL_TYPE_CONTENT;
++    const question = ask(this.browser, {
++      title: isPages
++        ? siteOf(args.promptPrincipal)
++        : (args.channel?.URI.displayHostPort ?? args.title),
++      text: args.text?.slice(0, 10000),
++      options: args.list?.map((label, value) => ({ label, value })),
++      chosen: args.list && 0,
++      fields,
++      check: args.checkLabel && {
++        label: plainLabel(args.checkLabel),
++        on: !!args.checked,
++      },
++      buttons: Array.from({ length: count }, (_, at) => labels[at] ?? null),
++    });
++    const closedPromise = question.answer.then(answer => {
++      const button = answer?.button ?? 1;
++      const said = { ok: button == 0, buttonNumClicked: button };
++      if (!answer) {
++        said.promptAborted = true;
++      } else if (said.ok) {
++        const [first, second] = answer.fields ?? [];
++        Object.assign(
++          said,
++          {
++            prompt: { value: first },
++            promptUserAndPass: { user: first, pass: second },
++            promptPassword: { pass: first },
++            select: { selected: answer.option },
++          }[type]
++        );
++      }
++      if (answer && args.checkLabel) {
++        said.checked = answer.check;
++      }
++      for (const [name, value] of Object.entries(said)) {
++        bag.setProperty(name, value);
++      }
++    });
++    return { dialog: { abort: () => question.cancel() }, closedPromise };
++  }
++}
++
++// Permissions, and what else Firefox asks beside a page's address.
++
++window.gReduceMotion = true;
++
++window.PopupNotifications = {
++  open: new Set(),
++
++  show(browser, id, message, anchor, mainAction, secondaryActions, options) {
++    this.getNotification(id, browser)?.remove();
++    const notification = {
++      id,
++      browser,
++      message,
++      mainAction,
++      secondaryActions: secondaryActions ?? [],
++      options: options ?? {},
++      anchorElement: null,
++      owner: this,
++      dismissed: !!options?.dismissed,
++      say(topic, ...more) {
++        return this.options.eventCallback?.call(this, topic, ...more);
++      },
++      remove(turnedAway = false) {
++        if (PopupNotifications.open.delete(this)) {
++          this.question?.cancel();
++          this.say("removed", undefined, turnedAway);
++        }
++      },
++    };
++    this.open.add(notification);
++    // What Firefox would only put an icon up for is not worth a question.
++    if (!notification.dismissed && !notification.say("showing")) {
++      this.ask(notification);
++    }
++    return notification;
++  },
++
++  async ask(notification) {
++    const { browser, message, mainAction, secondaryActions, options } =
++      notification;
++    const names = [options.name, options.secondName];
++    const text = message
++      .replace("<>", names[0] ?? "")
++      .replace("{}", names[1] ?? "");
++    const actions = [mainAction, ...secondaryActions].filter(action => action);
++    const { checkbox } = options;
++    notification.question = ask(browser, {
++      title: options.displayURI?.asciiHost ? options.displayURI.displayHostPort : "",
++      text,
++      check: checkbox?.show !== false && checkbox?.label && {
++        label: checkbox.label,
++        on: !!checkbox.checked,
++      },
++      buttons: actions.map(action => action.label),
++    });
++    notification.say("shown");
++    const answer = await notification.question.answer;
++    const action = actions[answer?.button];
++    if (!action) {
++      notification.remove(true);
++      return;
++    }
++    action.callback?.({ checkboxChecked: !!answer.check, source: "button" });
++    notification.remove();
++  },
++
++  getNotification(id, browser = gBrowser.selectedBrowser) {
++    const at = [...this.open].filter(one => one.browser == browser);
++    return Array.isArray(id)
++      ? at.filter(one => id.includes(one.id))
++      : (at.find(one => one.id == id) ?? null);
++  },
++
++  remove(notifications, turnedAway = false) {
++    for (const one of [notifications].flat()) {
++      one?.remove(turnedAway);
++    }
++  },
++
++  /** A tab went to another page. */
++  locationChange(browser) {
++    for (const one of [...this.open]) {
++      if (one.browser == browser && !one.options.persistWhileVisible) {
++        one.remove(true);
++      }
++    }
++  },
++};
++
++// The list of a <select>.
++
++const { SelectParentHelper } = ChromeUtils.importESModule(
++  "moz-src:///toolkit/actors/SelectParent.sys.mjs"
++);
++
++function selectOptions(items, disabled = false) {
++  return items
++    .filter(item => !item.isHR && item.display != "none")
++    .flatMap(item => {
++      const option = {
++        label: item.textContent,
++        value: item.index,
++        heading: item.isOptGroup,
++        disabled: disabled || item.disabled,
++      };
++      return [option, ...selectOptions(item.children, option.disabled)];
++    });
++}
++
++Object.assign(SelectParentHelper, {
++  populate(menulist, items, styles, chosen) {
++    this.denialList = { options: selectOptions(items), chosen };
++  },
++
++  async open(browser, menulist, rect, touched, actor) {
++    this.denialQuestion?.cancel();
++    const question = ask(browser, this.denialList);
++    this.denialQuestion = question;
++    const answer = await question.answer;
++    if (this.denialQuestion == question) {
++      this.denialQuestion = null;
++    }
++    try {
++      if (typeof answer?.option == "number") {
++        actor.sendAsyncMessage("Forms:SelectDropDownItem", {
++          value: answer.option,
++          closedWithEnter: false,
++        });
++      }
++      actor.sendAsyncMessage("Forms:DismissedDropDown", {});
++    } catch {
++      // The page is gone.
++    }
++  },
++
++  hide() {
++    this.denialQuestion?.cancel();
++  },
++
++  receiveMessage(browser, { name, data }) {
++    if (name == "Forms:UpdateDropDown") {
++      this.populate(null, data.options.options, null, data.selectedIndex);
++      this.denialQuestion?.change(this.denialList);
++    }
++  },
++});
++
++// The camera and the microphone.
++
++const { WebRTCParent } = ChromeUtils.importESModule(
++  "resource:///actors/WebRTCParent.sys.mjs"
++);
++
++async function askDevices(actor, request) {
++  const { SitePermissions } = ChromeUtils.importESModule(
++    "resource:///modules/SitePermissions.sys.mjs"
++  );
++  const browser = actor.getBrowser();
++  const principal =
++    Services.scriptSecurityManager.createContentPrincipalFromOrigin(
++      request.origin
++    );
++  const { audioInputDevices: microphones, videoInputDevices: cameras } = request;
++  const kinds = [cameras.length && "camera", microphones.length && "microphone"];
++  const wanted = kinds.filter(kind => kind);
++  const state = kind =>
++    SitePermissions.getForPrincipal(principal, kind, browser).state;
++  // Neither the screen nor a choice of speakers is offered.
++  if (
++    !browser ||
++    !wanted.length ||
++    request.sharingScreen ||
++    request.sharingAudio ||
++    wanted.some(kind => state(kind) == SitePermissions.BLOCK)
++  ) {
++    actor.denyRequest(request);
++    return;
++  }
++  if (actor.checkRequestAllowed(request, principal, browser)) {
++    return;
++  }
++  const words = new Localization(["browser/webrtcIndicator.ftl"], true);
++  const site = siteOf(principal);
++  const question = ask(browser, {
++    title: site,
++    text: words.formatValueSync(
++      `webrtc-allow-share-${wanted.join("-and-")}`,
++      { origin: site }
++    ),
++    options:
++      cameras.length > 1
++        ? cameras.map(({ name, deviceIndex }) => ({
++            label: name,
++            value: deviceIndex,
++          }))
++        : undefined,
++    chosen: cameras[0]?.deviceIndex,
++    check: { label: "Remember for this website", on: false },
++    buttons: ["Allow", "Don't allow"],
++  });
++  devicesAsked.set(request.callID, question);
++  const answer = await question.answer;
++  devicesAsked.delete(request.callID);
++  const allowed = answer?.button === 0;
++  if (answer && answer.button !== null) {
++    for (const kind of wanted) {
++      if (answer.check || !allowed) {
++        SitePermissions.setForPrincipal(
++          principal,
++          kind,
++          allowed ? SitePermissions.ALLOW : SitePermissions.BLOCK,
++          answer.check
++            ? SitePermissions.SCOPE_PERSISTENT
++            : SitePermissions.SCOPE_TEMPORARY,
++          browser
++        );
++      }
++    }
++  }
++  if (!allowed) {
++    actor.denyRequest(request);
++    return;
++  }
++  const camera =
++    cameras.find(({ deviceIndex }) => deviceIndex == answer.option) ??
++    cameras[0];
++  if (camera) {
++    Services.perms.addFromPrincipal(
++      principal,
++      "MediaManagerVideo",
++      Services.perms.ALLOW_ACTION,
++      Services.perms.EXPIRE_SESSION
++    );
++  }
++  const devices = [camera, microphones[0]].filter(device => device);
++  for (const { mediaSource, rawId } of devices) {
++    actor.activateDevicePerm(request.windowID, mediaSource, rawId);
++  }
++  actor.sendAsyncMessage("webrtc:Allow", {
++    callID: request.callID,
++    windowID: request.windowID,
++    devices: devices.map(({ deviceIndex }) => deviceIndex),
++  });
++}
++
++const devicesAsked = new Map();
++const receiveDevices = WebRTCParent.prototype.receiveMessage;
++
++WebRTCParent.prototype.receiveMessage = function (message) {
++  const { name, data } = message;
++  if (name == "webrtc:Request") {
++    data.origin = this.manager.topWindowContext.documentPrincipal.origin;
++    askDevices(this, data).catch(error => {
++      console.error(error);
++      this.denyRequest(data);
++    });
++    return undefined;
++  }
++  if (name == "webrtc:CancelRequest") {
++    devicesAsked.get(data)?.cancel();
++    return undefined;
++  }
++  return receiveDevices.call(this, message);
++};
+diff --git a/browser/denial/content/fullscreen.js b/browser/denial/content/fullscreen.js
+new file mode 100644
+index 0000000000..1e97d7e5f0
+--- /dev/null
++++ b/browser/denial/content/fullscreen.js
+@@ -0,0 +1,99 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/**
++ * A page's element that takes the whole screen, as DOMFullscreenParent asks
++ * of its window: frames in other processes are told one after the other, from
++ * the outermost to the one that asked.
++ *
++ * Out: {event: "fullscreen", on}
++ * In:  {cmd: "leaveFullscreen"}
++ */
++
++/* import-globals-from window.js */
++
++"use strict";
++
++window.FullScreen = {
++  enterDomFullscreen(browser, actor) {
++    if (!document.fullscreenElement) {
++      actor.requestOrigin = null;
++      return;
++    }
++    const [target, remoteFrameBC] = this.next(actor, false);
++    if (!target) {
++      leaveFullscreen();
++      return;
++    }
++    target.waitingForChildEnterFullscreen = true;
++    target.sendAsyncMessage("DOMFullscreen:Entered", { remoteFrameBC });
++    if (remoteFrameBC) {
++      return;
++    }
++    if (gBrowser.selectedBrowser != browser) {
++      leaveFullscreen();
++      return;
++    }
++    document.documentElement.setAttribute("inDOMFullscreen", true);
++  },
++
++  /** Whether a page still has to say that it left. */
++  cleanupDomFullscreen(actor) {
++    const [target, remoteFrameBC] = this.next(actor, true);
++    if (target) {
++      target.waitingForChildExitFullscreen = true;
++      target.sendAsyncMessage("DOMFullscreen:CleanUp", { remoteFrameBC });
++    }
++    if (!remoteFrameBC) {
++      document.documentElement.removeAttribute("inDOMFullscreen");
++    }
++    return !!target;
++  },
++
++  /**
++   * The actor to tell next: that of the closest frame around this one's in
++   * another process, with the frame in it, or else the one that asked.
++   */
++  next(actor, cached) {
++    const usable = one =>
++      one && !one.hasBeenDestroyed() && !one.windowContext?.isInBFCache;
++    for (let at = cached && actor.nextMsgRecipient; at; ) {
++      if (usable(at[0]) && at[0].windowContext) {
++        return at;
++      }
++      at = at[0].nextMsgRecipient;
++    }
++    if (actor.hasBeenDestroyed()) {
++      return [null, null];
++    }
++    let child = actor.browsingContext;
++    let { parent } = child;
++    while (
++      parent &&
++      child.currentWindowGlobal &&
++      child.currentWindowGlobal.osPid == parent.currentWindowGlobal?.osPid
++    ) {
++      child = parent;
++      ({ parent } = child);
++    }
++    const around = parent?.currentWindowGlobal?.getActor("DOMFullscreen");
++    if (around) {
++      actor.nextMsgRecipient = [around, child];
++    }
++    const next = around ? [around, child] : [actor.requestOrigin, null];
++    return usable(next[0]) ? next : [null, null];
++  },
++};
++
++// Denial's browser says how to leave, as its pages have no other way out.
++window.PointerlockFsWarning = { showFullScreen() {}, close() {} };
++
++function leaveFullscreen() {
++  // Not while the change that calls this is still going on.
++  setTimeout(() => document.exitFullscreen().catch(() => {}));
++}
++
++document.addEventListener("fullscreenchange", () =>
++  control.send({ event: "fullscreen", on: !!document.fullscreenElement })
++);
+diff --git a/browser/denial/content/gbrowser.js b/browser/denial/content/gbrowser.js
+new file mode 100644
+index 0000000000..6547b2bb08
+--- /dev/null
++++ b/browser/denial/content/gbrowser.js
+@@ -0,0 +1,57 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/**
++ * The tabs as Firefox's own code knows them: `gBrowser`, with an element for
++ * each tab, which is drawn nowhere. Only what that code uses here is there.
++ */
++
++/* import-globals-from asks.js */
++/* import-globals-from window.js */
++
++"use strict";
++
++window.gBrowser = new (class extends EventTarget {
++  get tabContainer() {
++    return document.getElementById("tabbrowser-tabs");
++  }
++  get tabs() {
++    return [...this.tabContainer.children];
++  }
++  get selectedTab() {
++    return this.getTabForBrowser(this.selectedBrowser);
++  }
++  set selectedTab(tab) {
++    show(tabOf(tab.linkedBrowser));
++  }
++  get selectedBrowser() {
++    return tabs.get(shown);
++  }
++  get browsers() {
++    return [...tabs.values()];
++  }
++
++  getTabForBrowser(browser) {
++    return browser?.denialTab ?? null;
++  }
++
++  getBrowserForTab(tab) {
++    return tab.linkedBrowser;
++  }
++
++  getTabDialogBox(browser) {
++    return new DialogBox(browser);
++  }
++
++  setTabLabelForAuthPrompts() {}
++  updateBrowserSharing() {}
++})();
++
++/** The element for a tab. */
++function tabElement(number, browser) {
++  const tab = document.createXULElement("box");
++  Object.assign(tab, { number, linkedBrowser: browser, permanentKey: {} });
++  gBrowser.tabContainer.append(tab);
++  return tab;
++}
 diff --git a/browser/denial/content/window.css b/browser/denial/content/window.css
 new file mode 100644
 index 0000000000..ab09500798
@@ -84,10 +767,10 @@ index 0000000000..ab09500798
 +}
 diff --git a/browser/denial/content/window.js b/browser/denial/content/window.js
 new file mode 100644
-index 0000000000..4cd4604938
+index 0000000000..e94265dbf0
 --- /dev/null
 +++ b/browser/denial/content/window.js
-@@ -0,0 +1,425 @@
+@@ -0,0 +1,467 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -102,7 +785,9 @@ index 0000000000..4cd4604938
 + *      {cmd: "select", tab} (null: none is on screen), {cmd: "close", tab},
 + *      {cmd: "back" | "forward" | "reload" | "stop", tab},
 + *      {cmd: "preview", tab, path, scale},
-+ *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"}
++ *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"},
++ *      {cmd: "answer", ...} (see asks.js),
++ *      {cmd: "leaveFullscreen"} (see fullscreen.js)
 + * Out: {event: "location", tab, url, back, forward}, {event: "title", tab, title},
 + *      {event: "loading", tab, on}, {event: "shown", tab},
 + *      {event: "preview", tab, path, width, height},
@@ -110,8 +795,13 @@ index 0000000000..4cd4604938
 + *      {event: "gone", tab} (its process died: its page has to load again),
 + *      {event: "settings", engines, engine, strict, httpsOnly, version},
 + *      {event: "searched", text} (what was loaded is no address: it was
-+ *      looked up), {event: "cleared"}
++ *      looked up), {event: "cleared"}, {event: "ask"}, {event: "unask"} (see
++ *      asks.js), {event: "fullscreen"} (see fullscreen.js)
 + */
++
++/* import-globals-from asks.js */
++/* import-globals-from fullscreen.js */
++/* import-globals-from gbrowser.js */
 +
 +"use strict";
 +
@@ -189,7 +879,8 @@ index 0000000000..4cd4604938
 +  }
 +}
 +
-+async function command({ cmd, tab, text, name, value, path, scale }) {
++async function command(message) {
++  const { cmd, tab, text, name, value, path, scale } = message;
 +  const browser = tabs.get(tab);
 +  switch (cmd) {
 +    case "load":
@@ -240,6 +931,12 @@ index 0000000000..4cd4604938
 +      await set(name, value);
 +      await sendSettings();
 +      break;
++    case "leaveFullscreen":
++      leaveFullscreen();
++      break;
++    case "answer":
++      answered(message);
++      break;
 +    case "clear":
 +      Services.clearData.deleteData(
 +        Ci.nsIClearDataService.CLEAR_COOKIES_AND_SITE_DATA |
@@ -265,12 +962,19 @@ index 0000000000..4cd4604938
 +  }
 +}
 +
++/** The number of a <browser>'s tab. */
++function tabOf(browser) {
++  return browser?.denialTab?.number;
++}
++
 +function addTab(tab, openWindowInfo = null) {
 +  const browser = document.createXULElement("browser");
 +  for (const [name, value] of Object.entries({
 +    type: "content",
 +    nodefaultsrc: "true",
 +    maychangeremoteness: "true",
++    // What Firefox does for the pages of its own tabs.
++    messagemanagergroup: "browsers",
 +    remote: "true",
 +    remoteType: ChromeUtils.predictRemoteTypeForURI(null, { window }),
 +  })) {
@@ -279,6 +983,7 @@ index 0000000000..4cd4604938
 +  if (openWindowInfo) {
 +    browser.openWindowInfo = openWindowInfo;
 +  }
++  browser.denialTab = tabElement(tab, browser);
 +  tabs.set(tab, browser);
 +  document.getElementById("tabs").appendChild(browser);
 +  // The browser holds it weakly.
@@ -331,7 +1036,9 @@ index 0000000000..4cd4604938
 +    return;
 +  }
 +  tabs.delete(tab);
++  dropAsks(browser);
 +  browser.removeProgressListener(browser.denialProgress);
++  browser.denialTab.remove();
 +  browser.remove();
 +}
 +
@@ -415,7 +1122,11 @@ index 0000000000..4cd4604938
 +      "nsISupportsWeakReference",
 +    ]),
 +
-+    onLocationChange(webProgress, request, location) {
++    onLocationChange(webProgress, request, location, flags) {
++      const { LOCATION_CHANGE_SAME_DOCUMENT } = Ci.nsIWebProgressListener;
++      if (webProgress.isTopLevel && !(flags & LOCATION_CHANGE_SAME_DOCUMENT)) {
++        PopupNotifications.locationChange(browser);
++      }
 +      if (webProgress.isTopLevel && location.spec != "about:blank") {
 +        control.send({
 +          event: "location",
@@ -505,6 +1216,20 @@ index 0000000000..4cd4604938
 +  },
 +};
 +
++ChromeUtils.registerWindowActor("Denial", {
++  parent: { esModuleURI: "chrome://denial/content/DenialParent.sys.mjs" },
++  child: {
++    esModuleURI: "chrome://denial/content/DenialChild.sys.mjs",
++    events: {
++      pointerdown: { capture: true, passive: true, mozSystemGroup: true },
++      resize: { capture: true, mozSystemGroup: true },
++    },
++  },
++  allFrames: true,
++  messageManagerGroups: ["browsers"],
++  safeForUntrustedWebProcess: true,
++});
++
 +window.addEventListener(
 +  "load",
 +  () => {
@@ -515,10 +1240,10 @@ index 0000000000..4cd4604938
 +);
 diff --git a/browser/denial/content/window.xhtml b/browser/denial/content/window.xhtml
 new file mode 100644
-index 0000000000..42c43f61f3
+index 0000000000..afef852b4a
 --- /dev/null
 +++ b/browser/denial/content/window.xhtml
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,32 @@
 +<?xml version="1.0"?>
 +<!-- This Source Code Form is subject to the terms of the Mozilla Public
 +   - License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -530,17 +1255,33 @@ index 0000000000..42c43f61f3
 +  id="main-window"
 +  windowtype="navigator:denial"
 +  customtitlebar="true"
++  xmlns:html="http://www.w3.org/1999/xhtml"
 +  xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
 +>
++  <linkset>
++    <html:link rel="localization" href="branding/brand.ftl" />
++    <html:link rel="localization" href="browser/browser.ftl" />
++  </linkset>
++  <script src="chrome://denial/content/asks.js" />
++  <script src="chrome://denial/content/fullscreen.js" />
++  <script src="chrome://denial/content/gbrowser.js" />
 +  <script src="chrome://denial/content/window.js" />
 +  <stack id="tabs" flex="1" />
++  <box id="tabbrowser-tabs" hidden="true" />
++  <!-- Buttons Firefox's own code turns on and off. -->
++  <box hidden="true">
++    <box id="picture-in-picture-button" />
++    <box id="reader-mode-button" />
++    <box id="menu_readerModeItem" />
++    <box id="key_toggleReaderMode" />
++  </box>
 +</window>
 diff --git a/browser/denial/denial.js b/browser/denial/denial.js
 new file mode 100644
-index 0000000000..3cd4d803dc
+index 0000000000..26317c0d1d
 --- /dev/null
 +++ b/browser/denial/denial.js
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,49 @@
 +#filter substitution
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -587,18 +1328,26 @@ index 0000000000..3cd4d803dc
 +pref("browser.startup.blankWindow", false);
 +pref("browser.shell.checkDefaultBrowser", false);
 +pref("datareporting.policy.dataSubmissionEnabled", false);
++
++// There is no window for a picture in a picture.
++pref("media.videocontrols.picture-in-picture.enabled", false);
 diff --git a/browser/denial/jar.mn b/browser/denial/jar.mn
 new file mode 100644
-index 0000000000..80cc166a27
+index 0000000000..ab9e38c3c2
 --- /dev/null
 +++ b/browser/denial/jar.mn
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,14 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
 +
 +browser.jar:
 +%   content denial %content/denial/
++    content/denial/asks.js        (content/asks.js)
++    content/denial/DenialChild.sys.mjs (content/DenialChild.sys.mjs)
++    content/denial/DenialParent.sys.mjs (content/DenialParent.sys.mjs)
++    content/denial/fullscreen.js  (content/fullscreen.js)
++    content/denial/gbrowser.js    (content/gbrowser.js)
 +    content/denial/window.css     (content/window.css)
 +    content/denial/window.xhtml   (content/window.xhtml)
 +    content/denial/window.js      (content/window.js)

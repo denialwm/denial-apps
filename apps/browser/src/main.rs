@@ -8,6 +8,7 @@ mod page;
 mod preview;
 mod searches;
 mod settings_view;
+mod sheet;
 mod tabs;
 mod tabs_view;
 mod words;

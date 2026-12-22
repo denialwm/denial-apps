@@ -4,9 +4,9 @@
 //! under it. The home is ours and shows at once, while Firefox starts behind
 //! it. Each tab has a home of its own: an empty one shows nothing else.
 //! The tabs and the settings are screens of ours too (`tabs_view`,
-//! `settings_view`): Firefox's page lies over the window, so nothing of ours
-//! can come up over it, and it is hidden while they show. The menu is a
-//! popup window, which does come up over it (`menu`).
+//! `settings_view`): Firefox's page lies over the window, and it is hidden
+//! while they show. The menu is a popup window, which does come up over it
+//! (`menu`). While a sheet is up (`sheet`) the page lies under the window.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
-use denial_look::{INSET, Look, PRESSED_FILL, SettingsWatch};
+use denial_look::{INSET, Look, PRESSED_FILL, SettingsWatch, Tween, decelerate, lerp};
 use denial_look_gpui::input::{Submitted, TextInput};
 use denial_look_gpui::{
     Icon, backing, color, control_fill, control_radius, glass_group, icon, island, say, solid,
@@ -29,13 +29,14 @@ use gpui::{
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
-use crate::engine::{Engine, Event, Settings, Sockets};
+use crate::engine::{Ask, Engine, Event, Settings, Sockets};
 use crate::hero::{CardPlace, Hero};
 use crate::home::{self, COLUMN, Site, sites};
 use crate::menu::{self, Choice, Menu};
 use crate::page::{Page, Rect};
 use crate::preview;
 use crate::searches::Searches;
+use crate::sheet::Sheet;
 use crate::tabs::{self, Tab};
 
 actions!(browser, [Back]);
@@ -84,7 +85,7 @@ enum Wait {
 pub struct Browser {
     pub(crate) look: Rc<Look>,
     font: Font,
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     search: gpui::Entity<TextInput>,
     /// The search has the keyboard, or had it as the home was left.
     searching: bool,
@@ -121,15 +122,46 @@ pub struct Browser {
     pub(crate) settings: Option<Settings>,
     pub(crate) setting_list: ListState,
     pub(crate) clearing: Clearing,
+    /// What the tabs ask, each shown when its tab is.
+    pub(crate) asks: Vec<Ask>,
+    pub(crate) sheet: Option<Sheet>,
     /// Why there are no pages, once there are none.
     failure: Option<SharedString>,
     page: Option<Page>,
     pub(crate) engine: Option<Engine>,
     pub(crate) status_top: f32,
+    keyboard: Keyboard,
+    /// The page has the whole screen, without the bar.
+    fullscreen: bool,
     saving: Task<()>,
     _settings: Task<()>,
     _events: Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The on-screen keyboard, which Denial tells the height of: what is at the
+/// window's bottom rides on it, and the page ends over it.
+struct Keyboard {
+    from: f32,
+    to: f32,
+    motion: Tween,
+}
+
+impl Keyboard {
+    fn height(&self) -> f32 {
+        let at = decelerate(self.motion.progress(Instant::now()));
+        lerp(self.from, self.to, at)
+    }
+
+    fn moving(&self) -> bool {
+        self.motion.running(Instant::now())
+    }
+
+    /// What it takes of the page: all it will once it is up, and nothing
+    /// before, so that the page is laid out once each way.
+    fn over_page(&self) -> f32 {
+        if self.moving() { 0.0 } else { self.to }
+    }
 }
 
 /// Where deleting the browsing data is.
@@ -167,6 +199,17 @@ impl Browser {
             cx.observe(&search, |this, _, cx| this.find_searches(cx)),
             cx.observe_window_bounds(window, |_, _, cx| cx.notify()),
         ];
+        if window.handle_keyboard_inset() {
+            subscriptions.push(cx.observe_keyboard_inset(window, |this, window, cx| {
+                let inset = window.keyboard_inset();
+                this.keyboard = Keyboard {
+                    from: this.keyboard.height(),
+                    to: f32::from(inset.height),
+                    motion: this.look.tween(inset.duration.as_millis() as u64),
+                };
+                cx.notify();
+            }));
+        }
         let (status_top, insets) =
             denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
         subscriptions.extend(insets);
@@ -177,8 +220,15 @@ impl Browser {
         tabs.push(Tab::new(current, ""));
         let keys: Vec<_> = tabs.iter().map(|tab| (tab.id, tab.key)).collect();
         let columns = Self::columns(window);
+        let keyboard = Keyboard {
+            from: 0.0,
+            to: 0.0,
+            motion: look.tween(0),
+        };
         let mut browser = Self {
             look,
+            keyboard,
+            fullscreen: false,
             font,
             focus_handle: cx.focus_handle(),
             search,
@@ -206,6 +256,8 @@ impl Browser {
             settings: None,
             setting_list: list_state(0),
             clearing: Clearing::No,
+            asks: Vec::new(),
+            sheet: None,
             failure: None,
             page: None,
             engine: None,
@@ -422,8 +474,27 @@ impl Browser {
                 self.find_searches(cx);
             }
             Event::Cleared => self.clearing = Clearing::Done,
+            Event::Ask(ask) => match self.asks.iter_mut().find(|other| other.id == ask.id) {
+                Some(other) => {
+                    if let Some(sheet) = &mut self.sheet
+                        && sheet.ask.id == ask.id
+                    {
+                        sheet.change(ask.clone());
+                    }
+                    *other = ask;
+                }
+                None => self.asks.push(ask),
+            },
+            Event::Fullscreen(on) => {
+                self.fullscreen = on;
+                if window.is_fullscreen() != on {
+                    window.toggle_fullscreen();
+                }
+            }
+            Event::Unask(id) => self.asks.retain(|ask| ask.id != id),
             Event::Stopped => {
                 self.engine = None;
+                self.asks.clear();
                 self.failure = Some(say("Firefox has stopped. Open the browser again."));
                 self.go(View::Home, cx);
             }
@@ -663,6 +734,7 @@ impl Browser {
             return;
         };
         let tab = self.tabs.remove(at);
+        self.asks.retain(|ask| ask.tab != id);
         let keys: Vec<_> = self.tabs.iter().map(|tab| tab.key).collect();
         cx.background_spawn(async move { preview::keep_only(&keys) })
             .detach();
@@ -807,7 +879,15 @@ impl Browser {
         if self.menu.is_some() {
             return self.close_menu(cx);
         }
+        if self.sheet.as_ref().is_some_and(|sheet| !sheet.leaving()) {
+            return self.answer(None, None, window, cx);
+        }
         match self.view {
+            View::Page if self.fullscreen => {
+                if let Some(engine) = &self.engine {
+                    engine.leave_fullscreen();
+                }
+            }
             View::Page => self.page_back(window, cx),
             View::Settings if self.clearing == Clearing::Asked => {
                 self.clearing = Clearing::No;
@@ -936,12 +1016,18 @@ impl Browser {
     fn page_rect(&self, window: &Window) -> Rect {
         let zoom = gpui::app_zoom();
         let size = window.viewport_size();
-        let top = ((self.status_top + INSET + GROUP_HEIGHT + INSET) * zoom).round() as i32;
+        let top = if self.fullscreen {
+            0.0
+        } else {
+            self.status_top + INSET + GROUP_HEIGHT + INSET
+        };
+        let top = (top * zoom).round() as i32;
+        let bottom = f32::from(size.height) - self.keyboard.over_page();
         Rect {
             x: 0,
             y: top,
             width: ((f32::from(size.width) * zoom).round() as i32).max(1),
-            height: ((f32::from(size.height) * zoom).round() as i32 - top).max(1),
+            height: ((bottom * zoom).round() as i32 - top).max(1),
         }
     }
 
@@ -1076,6 +1162,38 @@ impl Browser {
                 });
             })
             .detach();
+        }
+    }
+
+    /// Brings up what the current tab asks and lets the sheet go once it is
+    /// answered. The page is under the window from the first frame of the one
+    /// to the last of the other.
+    fn advance_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let arrived = self.hero.is_none() && self.view == View::Page;
+        let wanted = self
+            .asks
+            .iter()
+            .find(|ask| arrived && ask.tab == self.current);
+        if let Some(sheet) = &mut self.sheet {
+            if wanted.is_none_or(|ask| ask.id != sheet.ask.id) {
+                sheet.leave(&self.look);
+            }
+            if sheet.gone() || self.view != View::Page {
+                self.sheet = None;
+            }
+        }
+        if self.sheet.is_none()
+            && let Some(ask) = wanted.cloned()
+        {
+            let look = self.look.clone();
+            self.sheet = Some(Sheet::new(ask, &look, window, cx));
+        }
+        if let Some(sheet) = &self.sheet {
+            // One frame more than it moves takes it away.
+            motion::drive(window, sheet.moving() || sheet.leaving());
+        }
+        if let Some(page) = &mut self.page {
+            page.cover(self.sheet.is_some());
         }
     }
 
@@ -1296,10 +1414,20 @@ impl Browser {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.advance_sheet(window, cx);
+        // The page follows with the frame after the last it moves in.
+        if self.keyboard.moving() {
+            motion::drive(window, true);
+        }
         let rect = self.page_rect(window);
-        if let Some(page) = &mut self.page {
+        // The keyboard that comes up for a sheet leaves the page as it is.
+        if self.sheet.is_none()
+            && let Some(page) = &mut self.page
+        {
             page.place(rect);
         }
+        // Where the page is under the window, it shows through it.
+        let through = self.sheet.is_some() && self.page.as_ref().is_some_and(Page::shown);
         let columns = Self::columns(window);
         if self.columns != columns {
             self.columns = columns;
@@ -1329,7 +1457,14 @@ impl Render for Browser {
             .on_action(cx.listener(Self::back))
             .relative()
             .size_full()
-            .bg(backing(&self.look))
+            .map(|root| {
+                let backing = backing(&self.look);
+                if !through {
+                    return root.bg(backing);
+                }
+                let bar = div().absolute().top_0().left_0().right_0();
+                root.child(bar.h(place.origin.y).bg(backing))
+            })
             .font(self.font.clone())
             .text_size(px(15.))
             .text_color(solid(self.look.palette.foreground))
@@ -1373,10 +1508,15 @@ impl Render for Browser {
                 View::Settings => Some(self.settings_screen(cx)),
                 View::Page | View::Tabs => None,
             })
-            .child(self.bar(cx))
+            .children((!self.fullscreen).then(|| self.bar(cx)))
             .children(
                 (self.view == View::Settings && self.clearing == Clearing::Asked)
                     .then(|| self.clear_dialog(cx)),
+            )
+            .children(
+                self.sheet
+                    .as_ref()
+                    .map(|sheet| self.sheet_element(sheet, self.keyboard.height(), window, cx)),
             )
     }
 }
