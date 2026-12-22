@@ -29,6 +29,7 @@ use denial_look::mobile::{
 use denial_look::{
     INSET, Look, SettingsWatch, Tween, decelerate, ease_in_cubic, ease_out_cubic, motion, stagger,
 };
+use denial_look_gpui::motion::{Notice as NoticeMotion, Overlay as OverlayMotion};
 use denial_look_gpui::{Icon, backing, glass_group, modal_layer, modal_sheet, solid};
 use futures_lite::{Stream, StreamExt};
 use gpui::{
@@ -333,9 +334,11 @@ pub struct Messages {
     /// The status bar's height over the window, where Messages lays itself
     /// out under it.
     status_top: f32,
-    overlay: Option<(Overlay, Tween)>,
+    overlay: OverlayMotion<Overlay>,
     /// A short note above the bottom zone, until its task hides it.
-    notice: Option<(SharedString, Tween, Task<()>)>,
+    notice: NoticeMotion<SharedString>,
+    notice_seq: u64,
+    _notice_timer: Task<()>,
     screen: Screen,
     arrival: Arrival,
     /// The on-screen keyboard, which the composer rides on.
@@ -459,8 +462,10 @@ impl Messages {
             searching: false,
             top_away: ScrollAway::default(),
             status_top,
-            overlay: None,
-            notice: None,
+            overlay: OverlayMotion::default(),
+            notice: NoticeMotion::default(),
+            notice_seq: 0,
+            _notice_timer: Task::ready(()),
             screen,
             arrival,
             keyboard,
@@ -1305,7 +1310,7 @@ impl Messages {
             return;
         }
         self.keep_draft(cx);
-        self.overlay = None;
+        self.overlay.dismiss_now();
         let leaving = std::mem::replace(&mut self.screen, screen.clone());
         self.top_away = ScrollAway::shown(self.scrolled(&screen).unwrap_or(0.0));
         // One thread to another shares the thread's list: it changes at once.
@@ -1393,7 +1398,7 @@ impl Messages {
     /// clears; then the screen pops; on the list, the window closes. Drafts
     /// stay.
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay.is_some() {
+        if self.overlay.is_open() {
             self.dismiss(cx);
         } else if self.screen == Screen::List && self.searching {
             self.searching = false;
@@ -1690,26 +1695,28 @@ impl Messages {
     /// Lifts `held`, or drops it when it is lifted already.
     fn hold(&mut self, held: Held, cx: &mut Context<Self>) {
         let overlay = Overlay::Held(held);
-        self.overlay = match &self.overlay {
-            Some((shown, _)) if *shown == overlay => None,
-            _ => Some((overlay, self.look.tween(0))),
-        };
+        if self.overlay.active() == Some(&overlay) {
+            self.overlay.close_with(motion::OUT, &self.look);
+        } else {
+            self.overlay.open_with(overlay, motion::DIM, &self.look);
+        }
         cx.notify();
     }
 
     fn show(&mut self, overlay: Overlay, cx: &mut Context<Self>) {
-        self.overlay = Some((overlay, self.look.tween(0)));
+        self.overlay.open_with(overlay, motion::DIM, &self.look);
         cx.notify();
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if self.overlay.take().is_some() {
+        if self.overlay.is_open() {
+            self.overlay.close_with(motion::OUT, &self.look);
             cx.notify();
         }
     }
 
     fn confirmed(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
-        self.overlay = None;
+        self.overlay.close_with(motion::OUT, &self.look);
         match confirm {
             Confirm::DeleteMessage(id) => self.delete_message(id, cx),
             Confirm::DeleteConversation(peer) => self.delete_conversation(peer, cx),
@@ -1721,7 +1728,7 @@ impl Messages {
     /// A tap on a message: on a link, number or code in it, or anywhere on a
     /// failed one to send it again. Over a long press, it drops the press.
     fn tap_message(&mut self, id: u64, at: Option<usize>, cx: &mut Context<Self>) {
-        if self.overlay.is_some() {
+        if self.overlay.is_open() {
             return self.dismiss(cx);
         }
         let Some(message) = self.message(id) else {
@@ -1746,16 +1753,20 @@ impl Messages {
 
     /// Shows `note` on a chip above the bottom zone for a moment.
     fn note(&mut self, note: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let hide = cx.spawn(async move |this, cx| {
+        self.notice_seq = self.notice_seq.wrapping_add(1);
+        let seq = self.notice_seq;
+        self.notice.show(note.into(), &self.look);
+        self._notice_timer = cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(motion::NOTICE))
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.notice = None;
-                cx.notify();
+                if view.notice_seq == seq {
+                    view.notice.dismiss(&view.look);
+                    cx.notify();
+                }
             });
         });
-        self.notice = Some((note.into(), self.look.tween(motion::CHIP_FADE), hide));
         cx.notify();
     }
 
@@ -1780,15 +1791,10 @@ impl Messages {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        let tweens = [
-            self.overlay
-                .as_ref()
-                .map(|(_, lift)| lift.segment(0, motion::DIM)),
-            self.notice.as_ref().map(|(_, fade, _)| *fade),
-            Some(self.keyboard.motion),
-        ];
         self.arrival.running(now)
-            || tweens.iter().flatten().any(|tween| tween.running(now))
+            || self.overlay.running(now)
+            || self.notice.running(now)
+            || self.keyboard.motion.running(now)
             || self.conversations.iter().any(|conversation| {
                 conversation
                     .read_fade
@@ -1804,9 +1810,7 @@ impl Messages {
 
     /// How far the rest of the screen is dimmed behind an overlay, 0 to 1.
     fn dim(&self, now: Instant) -> f32 {
-        self.overlay
-            .as_ref()
-            .map_or(0.0, |(_, lift)| lift.segment(0, motion::DIM).progress(now))
+        self.overlay.progress(now)
     }
 
     /// Item `index` of a screen's content: where it is while the screen comes
@@ -1890,7 +1894,7 @@ impl Messages {
         now: Instant,
         cx: &mut Context<Self>,
     ) -> Div {
-        let confirming = layer.live() && matches!(self.overlay, Some((Overlay::Confirm(_), _)));
+        let confirming = layer.live() && matches!(self.overlay.shown(), Some(Overlay::Confirm(_)));
         let content = match confirming {
             true => None,
             false => match screen {
@@ -1904,22 +1908,20 @@ impl Messages {
                 | Screen::Blocked => None,
             },
         };
-        let notice = self
-            .notice
-            .as_ref()
-            .filter(|_| layer.live())
-            .map(|(note, fade, _)| {
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(gpui::relative(1.))
-                    .pb(px(INSET))
-                    .flex()
-                    .justify_center()
-                    .opacity(fade.progress(now))
-                    .child(denial_look_gpui::chip(&self.look).child(note.clone()))
-            });
+        let notice = self.notice.value().filter(|_| layer.live()).map(|note| {
+            let p = self.notice.progress(now);
+            let dy = self.notice.offset(now);
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(gpui::relative(1.))
+                .pb(px((INSET - dy).max(0.0)))
+                .flex()
+                .justify_center()
+                .opacity(p)
+                .child(denial_look_gpui::chip(&self.look).child(note.clone()))
+        });
         // The composer's height, measured as it is drawn, for the thread's
         // last bubble to clear it.
         let measured = matches!(screen, Screen::Thread(_)) && layer.live() && !confirming;
@@ -1978,17 +1980,20 @@ impl Messages {
     /// the touches around it, so the tap that closes it never also presses
     /// what is under the finger. The screen under it dims itself.
     fn confirm_sheet(&self, now: Instant, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let Some((Overlay::Confirm(confirm), lift)) = &self.overlay else {
+        let Some(Overlay::Confirm(confirm)) = self.overlay.shown() else {
             return None;
         };
-        let appear = decelerate(lift.segment(0, motion::DIM).progress(now));
+        let appear = self.overlay.progress(now);
+        let live = self.overlay.is_open();
         Some(
             modal_layer(0.0)
                 .id("confirm")
                 .flex()
                 .flex_col()
                 .justify_end()
-                .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))
+                .when(live, |layer| {
+                    layer.on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))
+                })
                 .child(
                     modal_sheet(&self.look)
                         .id("confirm-sheet")
@@ -2146,6 +2151,8 @@ fn unavailable(error: &zbus::Error) -> &'static str {
 impl Render for Messages {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
+        self.overlay.tick(now);
+        self.notice.tick(now);
         if self.animating(now) {
             window.request_animation_frame();
         }

@@ -6,8 +6,11 @@
 //! Finishing the tour, or leaving it, records that it is done
 //! (`crate::welcome`) and closes the app.
 
-use denial_look::INSET;
+use std::time::Instant;
+
 use denial_look::words::{Language, language};
+use denial_look::{INSET, Look, lerp_rgb};
+use denial_look_gpui::motion::{ContentEnter, Launch};
 use denial_look_gpui::{Icon, color, control_fill, control_radius, icon, island, say, solid};
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px};
 use serde_json::{Value, json};
@@ -94,13 +97,39 @@ const TILING: [&str; 12] = [
 ];
 
 /// Where the tour is.
-#[derive(Default)]
 pub(super) struct Welcome {
     step: usize,
     /// Leaving at the first step asks once before it does.
     leaving: bool,
     /// Why finishing did not close the tour.
     error: Option<&'static str>,
+    launch: Launch,
+    step_enter: ContentEnter,
+    commands_enter: ContentEnter,
+}
+
+impl Welcome {
+    pub(super) fn new(look: &Look) -> Self {
+        Self {
+            step: 0,
+            leaving: false,
+            error: None,
+            launch: Launch::start(look, 4),
+            step_enter: ContentEnter::default(),
+            commands_enter: ContentEnter::default(),
+        }
+    }
+
+    pub(super) fn tick(&mut self, now: Instant) {
+        self.step_enter.tick(now);
+        self.commands_enter.tick(now);
+    }
+
+    pub(super) fn animating(&self, now: Instant) -> bool {
+        self.launch.running(now)
+            || self.step_enter.running(now)
+            || self.commands_enter.running(now)
+    }
 }
 
 /// One line of a shortcuts list: what it does and the keys bound to it.
@@ -112,8 +141,31 @@ struct Binding {
 impl Settings {
     /// The whole Welcome window: the steps' strip, the step shown, and the
     /// commands under it.
-    pub(super) fn welcome_layout(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
-        let step = self.welcome.as_ref().map_or(0, |welcome| welcome.step);
+    pub(super) fn welcome_layout(
+        &mut self,
+        width: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (step, step_dx, step_dy, step_op, cmd_dy, cmd_op, strip_op, launch_items) =
+            match &self.welcome {
+                Some(welcome) => {
+                    let (dx, dy) = welcome.step_enter.offset(now);
+                    let (_, cdy) = welcome.commands_enter.offset(now);
+                    let launch = welcome.launch;
+                    (
+                        welcome.step,
+                        dx,
+                        dy,
+                        welcome.step_enter.opacity(now),
+                        cdy,
+                        welcome.commands_enter.opacity(now),
+                        launch.group(now),
+                        Some(launch),
+                    )
+                }
+                None => (0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, None),
+            };
         let scroll = self.scrolls.entry(SCROLLS[step]).or_default().clone();
         let column = (width - 2.0 * INSET).min(COLUMN);
         let parts = match step {
@@ -127,10 +179,18 @@ impl Settings {
             .w_full()
             .max_w(px(column))
             .mx_auto()
+            .relative()
+            .left(px(step_dx))
+            .top(px(step_dy))
+            .opacity(step_op)
             .flex()
             .flex_col()
             .gap(px(INSET))
-            .children(parts);
+            .children(parts.into_iter().enumerate().map(|(ix, part)| {
+                let (op, dy) = launch_items.map_or((1.0, 0.0), |l| l.item(ix, now));
+                part.relative().top(px(dy)).opacity(op)
+            }));
+        let (cmd_launch_op, cmd_launch_dy) = launch_items.map_or((1.0, 0.0), |l| l.item(2, now));
         div()
             .size_full()
             .flex()
@@ -140,6 +200,7 @@ impl Settings {
                     .flex_none()
                     .px(px(INSET))
                     .pt(px(INSET))
+                    .opacity(strip_op)
                     .child(self.welcome_steps(step)),
             )
             .child(self.marked(
@@ -152,6 +213,9 @@ impl Settings {
                     .flex_none()
                     .px(px(INSET))
                     .pb(px(INSET))
+                    .relative()
+                    .top(px(cmd_dy + cmd_launch_dy))
+                    .opacity(cmd_op * cmd_launch_op)
                     .child(self.welcome_commands(step, cx)),
             )
     }
@@ -159,40 +223,42 @@ impl Settings {
     /// The strip of steps: each a numbered circle over its name, the one
     /// shown in the accent, the ones done marked.
     fn welcome_steps(&self, current: usize) -> Div {
-        let accent = solid(self.look.accent);
-        let secondary = solid(self.look.palette.secondary);
+        let accent = self.look.accent;
+        let on_accent = self.look.on_accent;
+        let accent_text = self.look.accent_text;
+        let fg = self.look.palette.foreground;
+        let sec = self.look.palette.secondary;
+        let fill = control_fill(&self.look);
         STEPS.iter().enumerate().fold(
             island(&self.look).px(px(ROW_PAD)).py(px(12.)).flex(),
             |strip, (ix, name)| {
-                let circle = div()
-                    .size(px(30.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD);
-                let circle = if ix == current {
-                    circle
-                        .bg(accent)
-                        .text_color(solid(self.look.on_accent))
-                        .child((ix + 1).to_string())
-                } else if ix < current {
-                    circle.bg(control_fill(&self.look)).child(icon(
-                        Icon::Read,
-                        px(16.),
-                        solid(self.look.accent_text),
-                    ))
-                } else {
-                    circle
-                        .bg(control_fill(&self.look))
-                        .text_color(secondary)
-                        .child((ix + 1).to_string())
-                };
-                strip.child(
+                let active = ix == current;
+                let done = ix < current;
+                let label = *name;
+                let circle_and_label = self.eased(("welcome-step", ix), active, move |t| {
+                    let bg = if t > 0.01 {
+                        fill.blend(color(accent, t))
+                    } else {
+                        fill
+                    };
+                    let ink = lerp_rgb(sec, on_accent, t);
+                    let label_ink = lerp_rgb(sec, fg, t);
+                    let circle = div()
+                        .size(px(30.))
+                        .rounded_full()
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD);
+                    let circle = if done && !active {
+                        circle.child(icon(Icon::Read, px(16.), solid(accent_text)))
+                    } else {
+                        circle.text_color(solid(ink)).child((ix + 1).to_string())
+                    };
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .w_full()
                         .flex()
                         .flex_col()
                         .items_center()
@@ -203,11 +269,16 @@ impl Settings {
                                 .max_w_full()
                                 .truncate()
                                 .text_size(px(13.))
-                                .when(ix == current, |name| name.font_weight(FontWeight::SEMIBOLD))
-                                .when(ix != current, |name| name.text_color(secondary))
-                                .child(say(*name)),
-                        ),
-                )
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(solid(label_ink))
+                                .child(say(label)),
+                        )
+                });
+                strip.child(div().flex_1().min_w_0().child(circle_and_label))
             },
         )
     }
@@ -402,23 +473,29 @@ impl Settings {
         cx: &mut Context<Self>,
         choose: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let mark = div()
-            .flex_none()
-            .size(px(24.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center();
-        let mark = if chosen {
-            mark.bg(solid(self.look.accent)).child(icon(
-                Icon::Read,
-                px(14.),
-                solid(self.look.on_accent),
-            ))
-        } else {
-            mark.border_2()
-                .border_color(color(self.look.palette.foreground, 0.25))
-        };
+        let accent = self.look.accent;
+        let on_accent = self.look.on_accent;
+        let ring = self.look.palette.foreground;
+        let mark = self.eased((id, 1usize), chosen, move |t| {
+            let mut circle = div()
+                .flex_none()
+                .size(px(24.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_2()
+                .border_color(color(ring, 0.25 * (1.0 - t)).blend(color(accent, t)))
+                .bg(color(accent, t));
+            if t > 0.05 {
+                circle = circle.child(
+                    div()
+                        .opacity(t)
+                        .child(icon(Icon::Read, px(14.), solid(on_accent))),
+                );
+            }
+            circle
+        });
         let row = self
             .row(id, glyph, title, detail.map(say), ends)
             .child(mark);
@@ -699,9 +776,18 @@ impl Settings {
     }
 
     fn welcome_to(&mut self, step: usize, cx: &mut Context<Self>) {
+        let next = step.min(STEPS.len() - 1);
         if let Some(welcome) = &mut self.welcome {
-            welcome.step = step.min(STEPS.len() - 1);
-            welcome.leaving = false;
+            let prev = welcome.step;
+            welcome.step = next;
+            if next != prev {
+                let dir = if next > prev { 1.0 } else { -1.0 };
+                welcome.step_enter.slide(dir, 32.0, 220, &self.look);
+            }
+            if welcome.leaving {
+                welcome.leaving = false;
+                welcome.commands_enter.rise(&self.look);
+            }
             welcome.error = None;
             cx.notify();
         }
@@ -716,7 +802,10 @@ impl Settings {
 
     fn welcome_leaving(&mut self, leaving: bool, cx: &mut Context<Self>) {
         if let Some(welcome) = &mut self.welcome {
-            welcome.leaving = leaving;
+            if welcome.leaving != leaving {
+                welcome.leaving = leaving;
+                welcome.commands_enter.rise(&self.look);
+            }
             cx.notify();
         }
     }

@@ -285,7 +285,7 @@ impl Settings {
                     })
             })
             .collect::<Vec<_>>();
-        let active = live && self.dialog.is_none() && !self.output_modes.applying;
+        let active = live && !self.dialog.is_open() && !self.output_modes.applying;
         let controls = div().flex().flex_none().gap(px(6.)).children([
             self.arrangement_button(
                 "arrangement-zoom-out",

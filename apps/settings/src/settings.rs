@@ -52,6 +52,7 @@ use denial_look::mobile::{
 };
 use denial_look::{INSET, Look, SettingsWatch, Tween, decelerate, ease_out_cubic, motion, stagger};
 use denial_look_gpui::input::{Submitted, TextInput};
+use denial_look_gpui::motion::{ContentEnter, Notice, Overlay};
 use denial_look_gpui::{
     Icon, backing, chip, color, control_radius, glass_group, icon, modal_layer, say, shadow, solid,
 };
@@ -423,7 +424,7 @@ enum Dialog {
     /// the dialog any way stops it.
     RecordShortcut {
         existing: Option<(String, serde_json::Value)>,
-        _recording: Rc<Task<()>>,
+        _recording: Option<Rc<Task<()>>>,
     },
     Pick {
         title: SharedString,
@@ -614,6 +615,8 @@ struct Wallpapers {
     /// The tab the pictures come from.
     tab: wallpapers::Tab,
     lock_screen: bool,
+    target_enter: ContentEnter,
+    tab_enter: ContentEnter,
     status: Option<Vec<String>>,
     status_task: Option<Task<()>>,
     /// What Wallhaven offers.
@@ -756,7 +759,7 @@ pub struct Settings {
     /// Each screen's scroll position, by `Screen::key`. A page opened afresh
     /// starts at its top; one gone back to is where it was left.
     scrolls: HashMap<&'static str, ScrollHandle>,
-    dialog: Option<(Dialog, Tween)>,
+    dialog: Overlay<Dialog>,
     /// The password dialog's field, and whether it shows what is typed.
     password: Entity<TextInput>,
     revealed: bool,
@@ -794,7 +797,9 @@ pub struct Settings {
     /// The key of the slider the finger holds.
     sliding: Option<ElementId>,
     /// A short note above the gesture zone, until its task hides it.
-    notice: Option<(SharedString, Tween, Task<()>)>,
+    notice: Notice<SharedString>,
+    notice_seq: u64,
+    _notice_timer: Task<()>,
     screen: Screen,
     arrival: Arrival,
     /// The on-screen keyboard, while a field has it.
@@ -1047,6 +1052,7 @@ impl Settings {
             to: 0.0,
             motion: look.tween(0),
         };
+        let welcome_state = welcome.then(|| welcome::Welcome::new(&look));
         let mut settings = Self {
             look,
             input,
@@ -1066,7 +1072,7 @@ impl Settings {
             environment_name,
             environment_value,
             shortcuts: shortcuts::Shortcuts::default(),
-            welcome: welcome.then(welcome::Welcome::default),
+            welcome: welcome_state,
             expanded_sections: HashSet::new(),
             cursors: cursor::Cursors::default(),
             nested: std::cell::Cell::new(false),
@@ -1074,7 +1080,7 @@ impl Settings {
             top_away: ScrollAway::default(),
             top_bar_offset: ScrollHandle::new(),
             scrolls: HashMap::new(),
-            dialog: None,
+            dialog: Overlay::default(),
             password,
             revealed: false,
             hidden_name,
@@ -1094,7 +1100,9 @@ impl Settings {
             push_auth_field,
             layout_field,
             sliding: None,
-            notice: None,
+            notice: Notice::default(),
+            notice_seq: 0,
+            _notice_timer: Task::ready(()),
             screen,
             arrival,
             keyboard,
@@ -1370,7 +1378,10 @@ impl Settings {
         if screen == self.screen {
             return;
         }
-        self.dialog = None;
+        if let Some(Dialog::RecordShortcut { _recording, .. }) = self.dialog.shown_mut() {
+            *_recording = None;
+        }
+        self.dialog.dismiss_now();
         self.sliding = None;
         let leaving = std::mem::replace(&mut self.screen, screen);
         if !back {
@@ -1604,7 +1615,7 @@ impl Settings {
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
         if self.welcome.is_some() {
             self.welcome_back(cx);
-        } else if self.dialog.is_some() {
+        } else if self.dialog.is_open() {
             self.dismiss(window, cx);
         } else if (self.searching || (self.wide && !self.search.read(cx).text().is_empty()))
             && (self.screen == Screen::Home
@@ -1659,22 +1670,33 @@ impl Settings {
     }
 
     fn show(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
-        self.dialog = Some((dialog, self.look.tween(0)));
+        if let Some(Dialog::RecordShortcut { _recording, .. }) = self.dialog.shown_mut() {
+            *_recording = None;
+        }
+        self.dialog.open_with(dialog, motion::DIM, &self.look);
         cx.notify();
+    }
+
+    pub(super) fn close_dialog(&mut self) {
+        if let Some(Dialog::RecordShortcut { _recording, .. }) = self.dialog.shown_mut() {
+            *_recording = None;
+        }
+        self.dialog.close_with(motion::OUT, &self.look);
     }
 
     /// Closes the dialog, and the keyboard with it. A password or PIN typed
     /// in it goes too.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Closing a pairing question answers it: no.
-        if matches!(self.dialog, Some((Dialog::Pairing { .. }, _))) {
+        if matches!(self.dialog.active(), Some(Dialog::Pairing { .. })) {
             return self.answer_pairing(None, window, cx);
         }
         // Closing the refresh-rate question goes back to the old rate.
-        if let Some((Dialog::Keep { token, .. }, _)) = self.dialog {
+        if let Some(Dialog::Keep { token, .. }) = self.dialog.active().cloned() {
             return self.answer_keep(token, false, window, cx);
         }
-        if self.dialog.take().is_some() {
+        if self.dialog.is_open() {
+            self.close_dialog();
             self.clear_secrets(cx);
             window.focus(&self.focus_handle, cx);
             cx.notify();
@@ -1683,16 +1705,20 @@ impl Settings {
 
     /// Shows `note` on a chip above the gesture zone for a moment.
     fn note(&mut self, note: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let hide = cx.spawn(async move |this, cx| {
+        self.notice_seq = self.notice_seq.wrapping_add(1);
+        let seq = self.notice_seq;
+        self.notice.show(say(note), &self.look);
+        self._notice_timer = cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(motion::NOTICE))
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.notice = None;
-                cx.notify();
+                if view.notice_seq == seq {
+                    view.notice.dismiss(&view.look);
+                    cx.notify();
+                }
             });
         });
-        self.notice = Some((say(note), self.look.tween(motion::CHIP_FADE), hide));
         cx.notify();
     }
 
@@ -1717,21 +1743,18 @@ impl Settings {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        let tweens = [
-            self.dialog
-                .as_ref()
-                .map(|(_, shown)| shown.segment(0, motion::DIM)),
-            self.notice.as_ref().map(|(_, fade, _)| *fade),
-            Some(self.keyboard.motion),
-        ];
-        self.arrival.running(now) || tweens.iter().flatten().any(|tween| tween.running(now))
+        self.arrival.running(now)
+            || self.dialog.running(now)
+            || self.notice.running(now)
+            || self.keyboard.motion.running(now)
+            || self.wallpapers.target_enter.running(now)
+            || self.wallpapers.tab_enter.running(now)
+            || self.welcome.as_ref().is_some_and(|w| w.animating(now))
     }
 
     /// How far the screen is dimmed behind a dialog, 0 to 1.
     fn dim(&self, now: Instant) -> f32 {
-        self.dialog.as_ref().map_or(0.0, |(_, shown)| {
-            shown.segment(0, motion::DIM).progress(now)
-        })
+        self.dialog.progress(now)
     }
 
     /// Island `index` of a screen: where it is while the window launches,
@@ -1760,6 +1783,7 @@ impl Settings {
         screen: &Screen,
         layer: Layer,
         width: f32,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
         match screen {
@@ -1825,7 +1849,7 @@ impl Settings {
             Screen::Network { id, .. } => self.network(id, layer, cx),
             Screen::Device { path } => self.device_screen(path, layer, cx),
             Screen::Wallpapers | Screen::MonitorWallpapers => {
-                self.wallpapers_screen(width, layer, cx)
+                self.wallpapers_screen(width, layer, now, cx)
             }
             Screen::Fingers => self.fingers_screen(layer, cx),
             Screen::Zones => self.zones_screen(layer, cx),
@@ -1853,7 +1877,7 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let scroll = self.scroll(screen);
-        let parts = self.screen_parts(screen, layer, width, cx);
+        let parts = self.screen_parts(screen, layer, width, now, cx);
         let sliding = self.arrival.gone(now).is_some();
         let this = cx.entity().downgrade();
         let content = div()
@@ -1915,7 +1939,7 @@ impl Settings {
                 // Under a dialog the screen only dims; this takes the touches
                 // over it, so a tap that closes the dialog never also moves
                 // the slider or presses the row under the finger.
-                .when(self.dialog.is_some(), |layer_div| {
+                .when(self.dialog.is_open(), |layer_div| {
                     layer_div.child(modal_layer(0.0).id("dialog-dim").on_click(
                         cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
                     ))
@@ -1929,16 +1953,18 @@ impl Settings {
     /// What sits on the gesture zone, or rides on the keyboard while it is
     /// up: a dialog, and a notice chip above it.
     fn bottom_zone(&self, inset: f32, now: Instant, cx: &mut Context<Self>) -> Div {
-        let notice = self.notice.as_ref().map(|(note, fade, _)| {
+        let notice = self.notice.value().map(|note| {
+            let p = self.notice.progress(now);
+            let dy = self.notice.offset(now);
             div()
                 .absolute()
                 .left_0()
                 .right_0()
                 .bottom(gpui::relative(1.))
-                .pb(px(INSET))
+                .pb(px((INSET - dy).max(0.0)))
                 .flex()
                 .justify_center()
-                .opacity(fade.progress(now))
+                .opacity(p)
                 .child(chip(&self.look).child(note.clone()))
         });
         let zone = div()
@@ -1947,11 +1973,14 @@ impl Settings {
             .right_0()
             .bottom_0()
             .children(notice);
-        match &self.dialog {
+        match self.dialog.shown() {
             // On the window's edge, the whole width.
-            Some((dialog, shown)) => {
-                zone.child(self.dialog_sheet(dialog, *shown, now, inset, cx))
-            }
+            Some(dialog) => zone.child(self.dialog_sheet(
+                dialog,
+                self.dialog.progress(now),
+                inset,
+                cx,
+            )),
             None => zone
                 .px(px(INSET))
                 .pb(px(inset))
@@ -1964,7 +1993,7 @@ impl Settings {
     /// is seen arriving. Faint while they cannot be carried out; away
     /// under a dialog.
     fn apply_button(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.dialog.is_some() {
+        if self.dialog.is_visible() {
             return None;
         }
         let (live, displays) = if self.screen.is_page("displays") {
@@ -2233,7 +2262,7 @@ impl Settings {
             // top. What a page opens has no row: it keeps its name, and
             // the way back.
             let opened = !matches!(screen, Screen::Page(_));
-            let parts = self.screen_parts(&screen, layer, page_width, cx);
+            let parts = self.screen_parts(&screen, layer, page_width, now, cx);
             let header = opened.then(|| {
                 div()
                     .flex_none()
@@ -2303,6 +2332,13 @@ impl Render for Settings {
             (f32::from(viewport.width) * self.scale).round() as u32,
             (f32::from(viewport.height) * self.scale).round() as u32,
         );
+        self.dialog.tick(now);
+        self.notice.tick(now);
+        self.wallpapers.target_enter.tick(now);
+        self.wallpapers.tab_enter.tick(now);
+        if let Some(welcome) = &mut self.welcome {
+            welcome.tick(now);
+        }
         self.follow_turn(cx);
         if self.animating(now) {
             window.request_animation_frame();
@@ -2359,7 +2395,7 @@ impl Settings {
             .font(self.font.clone())
             .text_color(solid(self.look.palette.foreground));
         if self.welcome.is_some() {
-            return root.child(self.welcome_layout(width, cx));
+            return root.child(self.welcome_layout(width, now, cx));
         }
         if self.wide {
             return root

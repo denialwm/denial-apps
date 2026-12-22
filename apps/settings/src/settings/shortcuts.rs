@@ -192,7 +192,7 @@ impl Settings {
         self.show(
             Dialog::RecordShortcut {
                 existing,
-                _recording: Rc::new(recording),
+                _recording: Some(Rc::new(recording)),
             },
             cx,
         );

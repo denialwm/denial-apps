@@ -2,6 +2,8 @@
 //! the shelves as a grid of cards; with a search, what it found. A card
 //! opens its apps one a row.
 
+use std::time::Instant;
+
 use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP};
 use denial_look::words::{fill, tr};
 use denial_look::{INSET, PRESSED_FILL, lerp_rgb, on, palette};
@@ -41,7 +43,12 @@ impl Packages {
     /// frame moved instead of drawing again (GPUI's scroll replay, as
     /// Settings scrolls). Its shelves are too many tiles to lay out and
     /// paint each frame of a swipe.
-    pub(super) fn discover_list(&self, bottom: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn discover_list(
+        &self,
+        bottom: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let items: Vec<AnyElement> = self
             .discover
             .iter()
@@ -60,6 +67,16 @@ impl Packages {
                 DiscoverItem::Updates => Some(self.updates_strip(cx).into_any_element()),
                 DiscoverItem::Essentials => Some(self.essentials_island(cx).into_any_element()),
                 DiscoverItem::Shelves => Some(self.shelf_grid(cx).into_any_element()),
+            })
+            .enumerate()
+            .map(|(ix, item)| {
+                let (op, dy) = self.launch.item(ix, now);
+                div()
+                    .relative()
+                    .top(px(dy))
+                    .opacity(op)
+                    .child(item)
+                    .into_any_element()
             })
             .collect();
         div()

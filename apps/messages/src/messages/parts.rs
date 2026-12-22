@@ -6,7 +6,7 @@ use denial_look::words::{fill, tr};
 use std::time::Instant;
 
 use denial_look::mobile::{AVATAR, TOUCH};
-use denial_look::{INSET, PRESSED_FILL, lerp_rgb, motion, on, palette};
+use denial_look::{INSET, PRESSED_FILL, lerp_rgb, on, palette};
 use denial_look_gpui::{
     Icon, color, control_fill, control_radius, glass_group, icon, island, solid,
 };
@@ -187,10 +187,8 @@ impl Messages {
 
     /// The overlay's lift, 0 to 1, when it is `held`.
     pub(super) fn lift(&self, held: &Held, now: Instant) -> Option<f32> {
-        match &self.overlay {
-            Some((super::Overlay::Held(shown), lift)) if shown == held => Some(
-                denial_look::ease_out_cubic(lift.segment(0, motion::LIFT).progress(now)),
-            ),
+        match self.overlay.shown() {
+            Some(super::Overlay::Held(shown)) if shown == held => Some(self.overlay.progress(now)),
             _ => None,
         }
     }

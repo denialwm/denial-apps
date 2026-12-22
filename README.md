@@ -28,6 +28,10 @@ profile changes.
 | [`vector5`](apps/vector5) | Vector5, a web browser for phones and computers, in beta: our own window over Mozilla's Firefox |
 | [`calls`](apps/calls) | Phone and contacts app, on Phonewave's dmail |
 | [`camera`](apps/camera) | Camera app: our own raw pipeline, burst photos, front and back cameras |
+| [`clock`](apps/clock) | Desktop and mobile clock app: alarms (with `s2idle` hardware RTC wake), world clock, timers and stopwatch |
+| [`clock-service`](apps/clock-service) | `denial-clockd` (session alarm/timer daemon) and `denial-clock-wake` (`CAP_WAKE_ALARM` system wake helper for `s2idle`) |
+| [`files`](apps/files) | Denial's file manager for desktop and mobile: Places, Bookmarks, Storage, List and Grid views, thumbnails, previews, search, FreeDesktop Trash |
+| [`gallery`](apps/gallery) | Photo and video gallery for desktop and phones: timeline, albums, favorites, basic editor and Denial wallpaper |
 | [`settings`](apps/settings) | Denial's Settings and Welcome, on the desktop and the phones; Denial builds and packages it |
 | [`polkit`](apps/polkit) | Denial's Polkit agent, its password and PIN dialog, and denial-portal's Access dialog; Denial builds and packages it |
 | [`packages`](apps/packages) | Denial's package manager: search, install, update and remove the repositories' packages, apps named and drawn from AppStream |
@@ -38,6 +42,7 @@ profile changes.
 
 | Name | Purpose |
 |---|---|
+| [`denial-clock`](libraries/denial-clock) | Alarm/timer data model, offline `/usr/share/zoneinfo` timezone reader, recurrence math, synthesized alarm tones and D-Bus proxies |
 | [`denial-contacts`](libraries/denial-contacts) | The contacts folder of vCard files, number matching as dmail does, inotify following |
 | [`denial-look`](libraries/denial-look) | Denial's application look: dark and light palettes, floors, radii, motion timings, curves and springs, mobile layout tokens, live settings |
 | [`denial-packages`](libraries/denial-packages) | What `denial-packages` says over D-Bus and its client proxy, for Packages and the notifier |
@@ -84,9 +89,9 @@ Each app's launcher icon, `apps/<name>/org.denialwm.<Name>.png`, comes from
 the [Yaru](https://github.com/ubuntu/yaru) icon theme (commit `7f18973e`),
 whose icons are under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). They retain
-that license. Calls, Camera, Messages, Packages, Settings
-and Sensors are Yaru's `calls-app`, `camera-app`, `messaging-app`,
-`packages-app`, `settings-app` and `system-monitor-app` from `icons/src/fullcolor/default/apps/`. Each is the 256-unit drawing of its
+that license. Calls, Camera, Files, Messages, Packages, Settings
+and Sensors are Yaru's `calls-app`, `camera-app`, `filemanager-app`, `messaging-app`,
+`packages-app`, `settings-app` and `system-monitor-app` from `icons/src/fullcolor/default/apps/` (and `accented/apps/` for `filemanager-app`). Each is the 256-unit drawing of its
 source sheet, with the viewBox cropped to the drawing so it fills its square
 as Android's icons do, rendered at 512 px with `rsvg-convert`. Messages and
 Calls are recolored: every hex color with HSL saturation of at least 0.25

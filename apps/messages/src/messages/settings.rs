@@ -6,12 +6,14 @@ use denial_look::words::tr;
 use std::time::Instant;
 
 use denial_look::mobile::{AVATAR, CONTENT_EDGE, ISLAND_GAP};
-use denial_look::{INSET, MIN_RADIUS};
+use denial_look::{INSET, MIN_RADIUS, lerp_rgb};
 use denial_look_gpui::{
-    Icon, chip, color, control_fill, control_radius, icon, island, island_run, lifted, solid,
+    Icon, chip, color, control_fill, control_radius, icon, island, island_run, lifted,
+    motion as gpui_motion, solid,
 };
 use gpui::{
-    AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, list, prelude::*, px,
+    AnyElement, Context, Div, ElementId, FontWeight, SharedString, Stateful, div, list,
+    prelude::*, px,
 };
 
 use super::parts::{Face, Fill, ICON, place};
@@ -27,7 +29,10 @@ impl Messages {
     ) -> AnyElement {
         let live = layer.live();
         let reports = self.delivery_reports;
-        let mut report_toggle = self.toggle(reports).id("delivery-reports");
+        let mut report_toggle = div()
+            .id("delivery-reports")
+            .cursor_pointer()
+            .child(self.toggle("delivery-reports-toggle", reports));
         if live {
             report_toggle = report_toggle.on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -99,7 +104,10 @@ impl Messages {
             .child(self.separator())
             .child(folder.rounded_b(px(self.look.group_radius())));
         let shown = self.samples.on();
-        let mut sample_toggle = self.toggle(shown).id("samples");
+        let mut sample_toggle = div()
+            .id("samples")
+            .cursor_pointer()
+            .child(self.toggle("samples-toggle", shown));
         if live {
             sample_toggle = sample_toggle.on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -310,47 +318,79 @@ impl Messages {
         ))
     }
 
-    fn toggle(&self, on: bool) -> Div {
-        let palette = &self.look.palette;
-        let (track, knob) = if on {
-            (solid(self.look.accent), self.look.on_accent)
-        } else {
-            (control_fill(&self.look), palette.secondary)
-        };
-        div()
-            .w(px(45.))
-            .h(px(26.))
-            .p(px(3.))
-            .flex()
-            .when(on, |toggle| toggle.justify_end())
-            .rounded_full()
-            .bg(track)
-            .cursor_pointer()
-            .child(div().size(px(20.)).rounded_full().bg(solid(knob)))
+    fn toggle(&self, id: impl Into<ElementId>, on: bool) -> AnyElement {
+        let track_off = control_fill(&self.look);
+        let accent = self.look.accent;
+        let on_accent = self.look.on_accent;
+        let off_knob = self.look.palette.secondary;
+        gpui_motion::eased(id, &self.look, on, move |t| {
+            let track = if t > 0.01 {
+                track_off.blend(color(accent, t))
+            } else {
+                track_off
+            };
+            let knob = lerp_rgb(off_knob, on_accent, t);
+            div()
+                .w(px(45.))
+                .h(px(26.))
+                .relative()
+                .rounded_full()
+                .bg(track)
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .left(px(3.0 + 19.0 * t))
+                        .size(px(20.))
+                        .rounded_full()
+                        .bg(solid(knob)),
+                )
+        })
     }
 
     /// SIM 1 or SIM 2, as dmail has it; none until dmail says.
     fn sim_choice(&self, live: bool, cx: &mut Context<Self>) -> Div {
+        let inner_radius = denial_look::nested_radius(control_radius(&self.look).as_f32(), 3.0);
+        let accent = self.look.accent;
+        let on_accent = self.look.on_accent;
+        let fg = self.look.palette.foreground;
+        let has_slot = self.sim_slot == 1 || self.sim_slot == 2;
+        let pill = has_slot.then(|| {
+            let target = if self.sim_slot == 2 { 1.0 } else { 0.0 };
+            gpui_motion::sprung("sim-pill", &self.look, target, move |at| {
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .left(px(3.0 + 47.0 * at))
+                    .w(px(44.))
+                    .h(px(34.))
+                    .rounded(px(inner_radius))
+                    .bg(solid(accent))
+            })
+        });
         let segment = |slot: u8, cx: &mut Context<Self>| -> Stateful<Div> {
             let chosen = self.sim_slot == slot;
             let mut segment = div()
                 .id(("sim", slot as usize))
-                .min_w(px(44.))
+                .relative()
+                .w(px(44.))
                 .h(px(34.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(denial_look::nested_radius(
-                    control_radius(&self.look).as_f32(),
-                    3.0,
-                )))
+                .rounded(px(inner_radius))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(slot.to_string());
-            if chosen {
-                segment = segment
-                    .bg(solid(self.look.accent))
-                    .text_color(solid(self.look.on_accent));
-            } else if live {
+                .child(gpui_motion::eased(
+                    ("sim-ink", slot as usize),
+                    &self.look,
+                    chosen,
+                    move |t| {
+                        div()
+                            .text_color(solid(lerp_rgb(fg, on_accent, t)))
+                            .child(slot.to_string())
+                    },
+                ));
+            if !chosen && live {
                 segment = segment
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -361,11 +401,13 @@ impl Messages {
             segment
         };
         div()
+            .relative()
             .flex()
             .p(px(3.))
             .gap(px(3.))
             .rounded(control_radius(&self.look))
             .bg(control_fill(&self.look))
+            .children(pill)
             .child(segment(1, cx))
             .child(segment(2, cx))
     }

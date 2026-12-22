@@ -12,7 +12,7 @@ use denial_look::{INSET, lerp_rgb, motion};
 use denial_look_gpui::{
     Icon, bar_fill, color, control_fill, control_radius, glass_group, icon, solid,
 };
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative};
+use gpui::{Context, Div, FontWeight, Transformation, div, prelude::*, px, radians, relative};
 
 use super::parts::{Face, Fill, ICON, button, secondary};
 use super::{Back, How, Packages, Page, Shown, Tab, Updates};
@@ -48,18 +48,18 @@ impl Packages {
             group = group
                 .child(layer(
                     "group-leaving",
-                    self.group_contents(&moving.leaving, cx),
+                    self.group_contents(&moving.leaving, now, cx),
                     1.0 - out,
                 ))
                 .child(layer(
                     "group-shown",
-                    self.group_contents(&self.shown(), cx),
+                    self.group_contents(&self.shown(), now, cx),
                     come,
                 ));
         } else {
             group = group.child(layer(
                 "group-shown",
-                self.group_contents(&self.shown(), cx),
+                self.group_contents(&self.shown(), now, cx),
                 1.0,
             ));
         }
@@ -69,11 +69,12 @@ impl Packages {
             .left(px(INSET))
             .right(px(INSET))
             .h(px(GROUP_HEIGHT))
+            .opacity(self.launch.group(now))
             .child(group)
     }
 
     /// What the top group holds for `shown`.
-    fn group_contents(&self, shown: &Shown, cx: &mut Context<Self>) -> Div {
+    fn group_contents(&self, shown: &Shown, now: Instant, cx: &mut Context<Self>) -> Div {
         let look = self.look.clone();
         let row = div()
             .size_full()
@@ -142,18 +143,42 @@ impl Packages {
                             },
                         )
                     })),
-                Tab::Updates => row
-                    .pl(px(14.))
-                    .child(title(tr("Updates").to_owned()))
-                    .child(button(
-                        &look,
-                        "check",
-                        Face::Icon(Icon::Retry),
-                        Fill::Clear,
-                        !self.refreshing && !self.busy && self.proxy().is_some(),
-                        cx,
-                        |this, _, cx| this.reload(true, cx),
-                    )),
+                Tab::Updates => {
+                    let check_btn = if self.refreshing {
+                        let angle = if look.reduced_motion() {
+                            0.0
+                        } else {
+                            let secs = self.refresh_since.map_or(0.0, |since| {
+                                now.saturating_duration_since(since).as_secs_f32()
+                            });
+                            std::f32::consts::TAU * (secs / 0.85).fract()
+                        };
+                        div()
+                            .id("check")
+                            .flex_none()
+                            .size(px(TOUCH))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                icon(Icon::Retry, px(ICON), secondary(&look))
+                                    .with_transformation(Transformation::rotate(radians(angle))),
+                            )
+                    } else {
+                        button(
+                            &look,
+                            "check",
+                            Face::Icon(Icon::Retry),
+                            Fill::Clear,
+                            !self.busy && self.proxy().is_some(),
+                            cx,
+                            |this, _, cx| this.reload(true, cx),
+                        )
+                    };
+                    row.pl(px(14.))
+                        .child(title(tr("Updates").to_owned()))
+                        .child(check_btn)
+                }
                 Tab::Installed => row.pl(px(14.)).child(title(tr("Installed").to_owned())),
             },
         }
@@ -167,20 +192,21 @@ impl Packages {
         let palette = &look.palette;
         let on_tabs = matches!(self.shown(), Shown::Tab(_));
         // How far down past the window's edge the bar is, 0 to 1, and
-        // where the pill is, in tabs from the left.
-        let (down, pill) = match &self.moving {
+        // where the spring-driven pill is, in tabs from the left.
+        let down = match &self.moving {
             Some(moving) => {
                 let t = moving.done(now);
                 let tab_left = matches!(moving.leaving, Shown::Tab(_));
                 match moving.how {
-                    How::Tabs { from, to } => (0.0, from as f32 + (to as f32 - from as f32) * t),
-                    _ if on_tabs && !tab_left => (1.0 - t, self.tab.index() as f32),
-                    _ if !on_tabs && tab_left => (t, self.tab.index() as f32),
-                    _ => (if on_tabs { 0.0 } else { 1.0 }, self.tab.index() as f32),
+                    How::Tabs { .. } => 0.0,
+                    _ if on_tabs && !tab_left => 1.0 - t,
+                    _ if !on_tabs && tab_left => t,
+                    _ => if on_tabs { 0.0 } else { 1.0 },
                 }
             }
-            None => (if on_tabs { 0.0 } else { 1.0 }, self.tab.index() as f32),
+            None => if on_tabs { 0.0 } else { 1.0 },
         };
+        let pill = self.tab_indicator.value();
         if down >= 1.0 {
             return None;
         }
@@ -202,14 +228,10 @@ impl Packages {
         );
         for (index, (tab, glyph, label)) in TABS.into_iter().enumerate() {
             let selected = self.tab == tab;
-            // The icon takes the pill's ink as the pill comes over it.
+            // The icon and label take the active ink as the pill glides over them.
             let under = (1.0 - (pill - index as f32).abs()).clamp(0.0, 1.0);
             let glyph_ink = lerp_rgb(palette.secondary, look.on_accent, under);
-            let label_ink = if selected {
-                palette.foreground
-            } else {
-                palette.secondary
-            };
+            let label_ink = lerp_rgb(palette.secondary, palette.foreground, under);
             let badge = (tab == Tab::Updates && waiting > 0).then(|| {
                 div()
                     .absolute()
@@ -270,6 +292,7 @@ impl Packages {
                 .left_0()
                 .right_0()
                 .bottom(px(-(TAB_BAR + GESTURE_INSET) * down))
+                .opacity(self.launch.group(now))
                 .occlude()
                 .backdrop_blur(px(floating::BACKDROP_BLUR))
                 .bg(bar_fill(&look))

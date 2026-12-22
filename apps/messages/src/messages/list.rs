@@ -384,7 +384,7 @@ impl Messages {
             let open = peer.clone();
             row = row.on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                if this.overlay.is_some() {
+                if this.overlay.is_open() {
                     return this.dismiss(cx);
                 }
                 this.open(Screen::Thread(open.clone()), window, cx);
@@ -882,16 +882,20 @@ impl Messages {
 
     /// The list's menu under the top group: the archive and settings.
     pub(super) fn menu(&self, now: Instant, cx: &mut Context<Self>) -> Option<Div> {
-        if !matches!(self.overlay, Some((Overlay::Menu, _))) {
+        if !matches!(self.overlay.shown(), Some(Overlay::Menu)) {
             return None;
         }
+        let p = self.overlay.progress(now);
         let archived = self.conversations.iter().filter(|c| c.archived).count();
         Some(
             div()
                 .absolute()
-                .top(px(self.status_top + INSET * 2. - self.top_away.away()) + px(GROUP_HEIGHT))
+                .top(
+                    px(self.status_top + INSET * 2. - self.top_away.away() - 6.0 * (1.0 - p))
+                        + px(GROUP_HEIGHT),
+                )
                 .right(px(INSET))
-                .opacity(self.dim(now))
+                .opacity(p)
                 .child(
                     glass_group(&self.look)
                         .flex()
@@ -937,7 +941,7 @@ fn action(
 ) -> impl Fn(&mut Messages, &mut Window, &mut Context<Messages>) + 'static {
     let peer = peer.to_owned();
     move |this, _, cx| {
-        this.overlay = None;
+        this.overlay.close_with(denial_look::motion::OUT, &this.look);
         run(this, peer.clone(), cx);
         cx.notify();
     }
