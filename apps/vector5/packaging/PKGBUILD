@@ -1,11 +1,14 @@
-# The browser for this computer: `makepkg -si` here. The phones' package is
-# Phonewave's denial-app-browser recipe.
-pkgname=denial-app-browser
+# Vector5 for this computer: `makepkg -si` here. The phones' package is
+# Phonewave's vector5 recipe.
+pkgname=vector5
 pkgver=0.6.0
-pkgrel=5
-pkgdesc="Web browser for Denial, on Firefox's engine (beta, name not final)"
+pkgrel=1
+pkgdesc="Vector5, a web browser on Firefox's engine (beta)"
 arch=(x86_64)
 license=(GPL-3.0-or-later MPL-2.0)
+# Its name before it had one.
+conflicts=(denial-app-browser)
+replaces=(denial-app-browser)
 options=(!strip !debug !lto)
 depends=(glibc gcc-libs libxkbcommon wayland vulkan-icd-loader fontconfig
          gtk3 dbus alsa-lib ffmpeg)
@@ -16,7 +19,7 @@ source=("firefox-$version-$CARCH.tar.xz::https://archive.mozilla.org/pub/firefox
 sha256sums=("$sha256_x86_64")
 
 build() {
-  cargo build --release --locked --manifest-path "$startdir/../../../Cargo.toml" -p browser
+  cargo build --release --locked --manifest-path "$startdir/../../../Cargo.toml" -p vector5
 }
 
 package() {
@@ -24,5 +27,5 @@ package() {
   target=$(cargo metadata --no-deps --format-version 1 \
     --manifest-path "$startdir/../../../Cargo.toml" |
     python -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
-  "$startdir/install" "$pkgdir" "$target/release/browser" "$srcdir/firefox" "$CARCH"
+  "$startdir/install" "$pkgdir" "$target/release/vector5" "$srcdir/firefox" "$CARCH"
 }

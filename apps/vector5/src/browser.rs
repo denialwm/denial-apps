@@ -351,7 +351,7 @@ impl Browser {
         browser.find_searches(cx);
         browser.schedule_previews(cx);
         if let Err(error) = browser.start(events, window) {
-            eprintln!("browser: {error}");
+            eprintln!("vector5: {error}");
             browser.failure = Some(error.to_string().into());
         } else if !address.is_empty() {
             browser.open(address, window, cx);
@@ -513,11 +513,11 @@ impl Browser {
     async fn follow_settings(this: WeakEntity<Self>, cx: &mut AsyncApp) {
         let mut watch = match SettingsWatch::new() {
             Ok(watch) => watch,
-            Err(error) => return eprintln!("browser: following Denial's settings: {error}"),
+            Err(error) => return eprintln!("vector5: following Denial's settings: {error}"),
         };
         loop {
             if let Err(error) = watch.changed().await {
-                return eprintln!("browser: following Denial's settings: {error}");
+                return eprintln!("vector5: following Denial's settings: {error}");
             }
             let look = cx.background_spawn(async { Look::load() }).await;
             let taken = this.update(cx, |view, cx| {
@@ -981,7 +981,7 @@ impl Browser {
                 .await;
             let whole = match taken {
                 Ok(whole) => whole,
-                Err(error) => return eprintln!("browser: a preview: {error}"),
+                Err(error) => return eprintln!("vector5: a preview: {error}"),
             };
             let picture = whole.clone();
             let _ = this.update(cx, |view, cx| {
@@ -1011,7 +1011,7 @@ impl Browser {
             if let Some((image, key)) = save {
                 cx.background_spawn(async move {
                     if let Err(error) = preview::keep(&image, key) {
-                        eprintln!("browser: keeping a preview: {error}");
+                        eprintln!("vector5: keeping a preview: {error}");
                     }
                 })
                 .detach();
@@ -1141,7 +1141,7 @@ impl Browser {
         self.notice_goes = cx.spawn(async move |this, cx| {
             let opened = match opened.await {
                 Ok(opened) => opened,
-                Err(error) => return eprintln!("browser: a notice: {error}"),
+                Err(error) => return eprintln!("vector5: a notice: {error}"),
             };
             let kept = this.update(cx, |view, _| view.notice = Some((opened.into(), act)));
             if kept.is_err() {
@@ -1545,7 +1545,7 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let opened = match opened.await {
                 Ok(opened) => opened,
-                Err(error) => return eprintln!("browser: the menu: {error}"),
+                Err(error) => return eprintln!("vector5: the menu: {error}"),
             };
             let kept = this.update(cx, |view, _| view.menu.replace(opened.into()));
             // Two taps in a row opened two.

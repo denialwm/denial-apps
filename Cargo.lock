@@ -613,26 +613,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "browser"
-version = "0.6.0"
-dependencies = [
- "async-channel",
- "denial-look",
- "denial-look-gpui",
- "futures-lite",
- "gpui",
- "gpui_platform",
- "image",
- "raw-window-handle",
- "rustix",
- "serde_json",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "zbus 5.19.0",
-]
-
-[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5365,6 +5345,26 @@ dependencies = [
  "aligned-vec",
  "num-traits",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "vector5"
+version = "0.6.0"
+dependencies = [
+ "async-channel",
+ "denial-look",
+ "denial-look-gpui",
+ "futures-lite",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "raw-window-handle",
+ "rustix",
+ "serde_json",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "zbus 5.19.0",
 ]
 
 [[package]]

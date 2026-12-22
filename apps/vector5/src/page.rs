@@ -166,7 +166,7 @@ impl Page {
                     };
                     let ran = run(host, window, listener, woken, received, place);
                     if let Err(error) = ran {
-                        eprintln!("browser: the page's display: {error}");
+                        eprintln!("vector5: the page's display: {error}");
                     }
                 }
             })?;
@@ -226,7 +226,7 @@ impl Page {
         let window = Argument::Object(stacking.window.clone());
         let request = message(stacking.subsurface.clone(), opcode, [window]);
         if let Err(error) = stacking.host.send_request(request, None, None) {
-            eprintln!("browser: moving the page: {error}");
+            eprintln!("vector5: moving the page: {error}");
         }
     }
 
@@ -558,7 +558,7 @@ impl Display {
     /// CPU.
     fn answered(&mut self, handle: &Handle) {
         if let Err(error) = round_trip(&self.host) {
-            eprintln!("browser: waiting for Denial: {error}");
+            eprintln!("vector5: waiting for Denial: {error}");
         }
         self.drain(handle);
     }

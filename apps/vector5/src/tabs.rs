@@ -101,13 +101,24 @@ impl Tab {
     }
 }
 
-/// `$XDG_DATA_HOME/denial-browser`: Firefox's profile and the tabs.
+/// `$XDG_DATA_HOME/vector5`: Firefox's profile and the tabs.
 pub fn data_directory() -> io::Result<PathBuf> {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))
-        .map(|data| data.join("denial-browser"))
+        .map(|data| data.join("vector5"))
         .ok_or_else(|| io::Error::other("HOME is not set"))
+}
+
+/// Takes over what the browser kept before it was called Vector5, the first
+/// time it starts under that name.
+pub fn adopt_old_data() -> io::Result<()> {
+    let data = data_directory()?;
+    let old = data.with_file_name("denial-browser");
+    if data.exists() || !old.exists() {
+        return Ok(());
+    }
+    std::fs::rename(old, data)
 }
 
 /// The tabs of the last time, numbered from 1.
@@ -117,7 +128,7 @@ pub fn load() -> Vec<Tab> {
         Ok(text) => parse(&text),
         Err(error) => {
             if error.kind() != io::ErrorKind::NotFound {
-                eprintln!("browser: the last tabs: {error}");
+                eprintln!("vector5: the last tabs: {error}");
             }
             Vec::new()
         }
@@ -151,7 +162,7 @@ pub fn saved(tabs: &[Tab]) -> String {
 
 pub fn save(text: &str) {
     if let Err(error) = write("tabs.json", text) {
-        eprintln!("browser: keeping the tabs: {error}");
+        eprintln!("vector5: keeping the tabs: {error}");
     }
 }
 

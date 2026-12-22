@@ -1,11 +1,11 @@
-# Browser
+# Vector5
 
 A web browser for phones and computers: our own window over Firefox's engine.
 
 **This is a beta.** Expect bugs, and keep nothing in it that you have nowhere
-else. It has no name yet: "Browser" and everything named after it (the
-package `denial-app-browser`, `org.denialwm.Browser`,
-`~/.local/share/denial-browser`) will change later.
+else. Until 2026-12-22 it was called Browser: the package `vector5` replaces
+`denial-app-browser`, and its first start moves `~/.local/share/denial-browser`
+to `~/.local/share/vector5`.
 
 - **Home**: a search bar and the suggestions. It is ours, drawn with GPUI to
   Islands (denial/docs/MOBILE_APP_MATERIALS.md), and shows at once while
@@ -17,7 +17,7 @@ package `denial-app-browser`, `org.denialwm.Browser`,
   their number. The page shrinks into its card and grows out of it. A new
   tab is empty and shows the home; what a page opens in a new tab or window
   gets a tab. All but the empty ones are kept in
-  `~/.local/share/denial-browser/tabs.json` while the browser is closed,
+  `~/.local/share/vector5/tabs.json` while the browser is closed,
   their pictures in `previews/` beside it, and one of the last time loads
   when it is first shown.
 - **Menu**: back, forward, reload or stop, a star, share, new tab, private
@@ -98,8 +98,8 @@ devices.
 
 ## Build
 
-The phones' package is Phonewave's `denial-app-browser` recipe
-(`image/pack denial-app-browser`). For this computer:
+The phones' package is Phonewave's `vector5` recipe
+(`image/pack vector5`). For this computer:
 
 ```sh
 cd packaging && makepkg -si

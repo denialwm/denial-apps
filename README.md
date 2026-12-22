@@ -25,7 +25,7 @@ profile changes.
 | Name | Purpose |
 |---|---|
 | [`messages`](apps/messages) | SMS app, on Phonewave's dmail, and its notifier |
-| [`browser`](apps/browser) | Web browser for phones and computers, a beta without a final name: our own window over Mozilla's Firefox |
+| [`vector5`](apps/vector5) | Vector5, a web browser for phones and computers, in beta: our own window over Mozilla's Firefox |
 | [`calls`](apps/calls) | Phone and contacts app, on Phonewave's dmail |
 | [`camera`](apps/camera) | Camera app: our own raw pipeline, burst photos, front and back cameras |
 | [`settings`](apps/settings) | Denial's Settings and Welcome, on the desktop and the phones; Denial builds and packages it |
@@ -94,7 +94,7 @@ Calls are recolored: every hex color with HSL saturation of at least 0.25
 0.58 for Messages (to green), and by +115° with lightness times 0.84 for
 Calls (to blue).
 
-Browser's is our own drawing, `apps/browser/icon.svg`.
+Vector5's is its own logo, `apps/vector5/icon.svg`, rendered the same way.
 
 On the phone, an app's `.desktop` file goes in `~/.local/share/applications`
 and its icon in `~/.local/share/icons/hicolor/512x512/apps`; the `Icon=` key

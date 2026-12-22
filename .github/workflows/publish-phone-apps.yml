@@ -6,7 +6,7 @@ on:
     branches:
       - main
     paths:
-      - 'apps/browser/**'
+      - 'apps/vector5/**'
       - 'apps/calls/**'
       - 'apps/camera/**'
       - 'apps/messages/**'

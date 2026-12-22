@@ -41,7 +41,7 @@ fn main() {
     let (opener, opens) = async_channel::unbounded();
     let start = Instant::now();
     // The bus name is held for as long as this connection lives.
-    let _bus = loop {
+    let bus = loop {
         match future::block_on(claim(opener.clone())) {
             Ok(bus) => break Some(bus),
             Err(zbus::Error::NameTaken) => match forward(&address) {
@@ -51,16 +51,26 @@ fn main() {
                     std::thread::sleep(Duration::from_millis(30));
                 }
                 Err(error) => {
-                    return eprintln!("browser: opening in the running Browser: {error}");
+                    return eprintln!("vector5: opening in the running Vector5: {error}");
                 }
             },
             Err(error) => {
-                eprintln!("browser: session bus: {error}");
+                eprintln!("vector5: session bus: {error}");
                 break None;
             }
         }
     };
     drop(opener);
+    // An old one that still runs has its Firefox writing there.
+    if let Some(bus) = &bus
+        && future::block_on(old_runs(bus)).unwrap_or(false)
+    {
+        return eprintln!("vector5: close the old Browser first");
+    }
+    if let Err(error) = tabs::adopt_old_data() {
+        // Starting without it would leave it behind for good.
+        return eprintln!("vector5: taking over the old Browser's data: {error}");
+    }
     application()
         .with_assets(denial_look_gpui::Assets)
         // Firefox leaves after the window: see `Browser::close`.
@@ -82,7 +92,7 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_background: WindowBackgroundAppearance::Transparent,
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Browser Beta".into()),
+                        title: Some("Vector5 Beta".into()),
                         ..Default::default()
                     }),
                     app_id: Some(instance::NAME.into()),
@@ -134,17 +144,23 @@ fn main() {
         });
 }
 
-/// Serves `Opener` and takes Browser' bus name, or fails with NameTaken
-/// while another Browser runs.
+/// Serves `Opener` and takes Vector5's bus name, or fails with NameTaken
+/// while another Vector5 runs.
 async fn claim(opener: async_channel::Sender<Request>) -> zbus::Result<zbus::Connection> {
     let bus = zbus::connection::Builder::session()?
         .serve_at(instance::PATH, Opener(opener))?
         .build()
         .await?;
-    // Not queued behind the running Browser: refused at once.
+    // Not queued behind the running Vector5: refused at once.
     bus.request_name_with_flags(instance::NAME, RequestNameFlags::DoNotQueue.into())
         .await?;
     Ok(bus)
+}
+
+/// Whether the browser runs under the name it had before Vector5.
+async fn old_runs(bus: &zbus::Connection) -> zbus::Result<bool> {
+    let names = zbus::fdo::DBusProxy::new(bus).await?;
+    Ok(names.name_has_owner(instance::OLD_NAME.try_into()?).await?)
 }
 
 /// What the browser was started with, as Firefox opens it: a file by its
@@ -156,7 +172,7 @@ fn address(argument: String) -> String {
     }
 }
 
-/// Hands this start's activation token and address to the running Browser.
+/// Hands this start's activation token and address to the running Vector5.
 fn forward(address: &str) -> zbus::Result<()> {
     let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
     future::block_on(async {

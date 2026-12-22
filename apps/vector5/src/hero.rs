@@ -168,7 +168,7 @@ fn paint(
         window.paint_quad(fill(bounds, gpui::white()).corner_radii(corners));
     }
     if let Err(error) = window.paint_image(bounds, image, corners, picture.clone(), 0, false) {
-        eprintln!("browser: a preview: {error}");
+        eprintln!("vector5: a preview: {error}");
     }
 }
 

@@ -1,0 +1,25 @@
+#!/bin/bash
+# install DESTDIR BROWSER FIREFOX ARCH: the files of the browser's package,
+# from its program and Mozilla's own Firefox release, unpacked.
+set -euo pipefail
+app=$(cd "$(dirname "$0")/.." && pwd)
+root=$1 lib=$1/usr/lib/vector5
+install -Dm755 "$2" "$lib/vector5"
+cp -a --no-preserve=ownership "$3" "$lib/firefox"
+"$app/firefox/assemble" "$lib/firefox" "$4"
+desktop=$root/usr/share/applications/org.denialwm.Vector5.desktop
+install -Dm644 "$app/org.denialwm.Vector5.desktop" "$desktop"
+sed -i 's|^Exec=.*|Exec=/usr/lib/vector5/vector5 %u|' "$desktop"
+install -Dm644 "$app/org.denialwm.Vector5.png" \
+  "$root/usr/share/icons/hicolor/512x512/apps/org.denialwm.Vector5.png"
+install -Dm644 "$app/../../LICENSE.md" \
+  "$root/usr/share/licenses/vector5/LICENSE.md"
+# Mozilla's license asks for where its source is.
+. "$app/firefox/RELEASE"
+cat > "$root/usr/share/licenses/vector5/FIREFOX" <<END
+/usr/lib/vector5/firefox is Mozilla's Firefox $version, under the
+Mozilla Public License 2.0, with the changes firefox/assemble makes. It is not
+made or endorsed by Mozilla. Its source:
+https://archive.mozilla.org/pub/firefox/releases/$version/source/firefox-$version.source.tar.xz
+https://github.com/denialwm/denial-apps/tree/main/apps/vector5/firefox
+END

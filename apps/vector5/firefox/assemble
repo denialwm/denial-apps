@@ -147,7 +147,7 @@ archive = firefox / "browser/omni.ja"
 files, preloaded = read(archive)
 files["chrome.manifest"] += MANIFEST
 for name, pattern in BRAND.items():
-    files[name], found = re.subn(pattern, rb"\1Browser", files[name])
+    files[name], found = re.subn(pattern, rb"\1Vector5", files[name])
     assert found, name
 for file in sorted((ours / "content").iterdir()):
     files[f"chrome/denial/{file.name}"] = file.read_bytes()

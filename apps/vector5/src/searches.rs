@@ -21,7 +21,7 @@ impl Searches {
             Ok(text) => Self(Some(parse(&text))),
             Err(error) => {
                 if error.kind() != io::ErrorKind::NotFound {
-                    eprintln!("browser: the last searches: {error}");
+                    eprintln!("vector5: the last searches: {error}");
                 }
                 Self(None)
             }
@@ -103,7 +103,7 @@ pub fn write_snapshot(saved: Option<String>) {
             }),
     };
     if let Err(error) = result {
-        eprintln!("browser: keeping the searches: {error}");
+        eprintln!("vector5: keeping the searches: {error}");
     }
 }
 

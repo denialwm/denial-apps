@@ -135,7 +135,10 @@ impl Browser {
         ];
 
         let about_rows = [
-            ("Browser Beta", SharedString::from(env!("CARGO_PKG_VERSION"))),
+            (
+                "Vector5 Beta",
+                SharedString::from(env!("CARGO_PKG_VERSION")),
+            ),
             ("Firefox", settings.version.clone()),
         ]
         .into_iter()

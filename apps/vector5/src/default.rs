@@ -28,7 +28,7 @@ pub fn make_default() {
         .status();
     match done {
         Ok(status) if status.success() => {}
-        Ok(status) => eprintln!("browser: xdg-mime: {status}"),
-        Err(error) => eprintln!("browser: xdg-mime: {error}"),
+        Ok(status) => eprintln!("vector5: xdg-mime: {status}"),
+        Err(error) => eprintln!("vector5: xdg-mime: {error}"),
     }
 }

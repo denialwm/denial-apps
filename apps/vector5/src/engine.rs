@@ -247,7 +247,7 @@ impl Sockets {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is not set"))?;
         // One browser runs at a time: what is there is a dead one's.
-        let directory = PathBuf::from(runtime).join("denial-browser");
+        let directory = PathBuf::from(runtime).join("vector5");
         match std::fs::remove_dir_all(&directory) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
@@ -282,7 +282,7 @@ impl Engine {
             .name("engine".into())
             .spawn(move || {
                 if let Err(error) = talk(listener, wanted, &events, firefox) {
-                    eprintln!("browser: Firefox: {error}");
+                    eprintln!("vector5: Firefox: {error}");
                 }
                 let _ = events.send_blocking(Event::Stopped);
                 drop(gone);

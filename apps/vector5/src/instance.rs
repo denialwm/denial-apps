@@ -1,12 +1,14 @@
-//! Browser' own name on the session bus, `org.denialwm.Browser`. The running
-//! Browser owns it; a second `browser` raises its window instead of opening
+//! Vector5's own name on the session bus, `org.denialwm.Vector5`. The running
+//! Vector5 owns it; a second `vector5` raises its window instead of opening
 //! another.
 
 use async_channel::Sender;
 use zbus::proxy;
 
-pub const NAME: &str = "org.denialwm.Browser";
-pub const PATH: &str = "/org/denialwm/Browser";
+pub const NAME: &str = "org.denialwm.Vector5";
+pub const PATH: &str = "/org/denialwm/Vector5";
+/// Its bus name before it was called Vector5.
+pub const OLD_NAME: &str = "org.denialwm.Browser";
 
 /// What a second start of the browser wants of the running one.
 #[derive(Clone, Default)]
@@ -17,10 +19,10 @@ pub struct Request {
     pub address: String,
 }
 
-/// `org.denialwm.Browser1` on Browser' bus name; it passes on each request.
+/// `org.denialwm.Vector5.Instance1` on Vector5's bus name; it passes on each request.
 pub struct Opener(pub Sender<Request>);
 
-#[zbus::interface(name = "org.denialwm.Browser1")]
+#[zbus::interface(name = "org.denialwm.Vector5.Instance1")]
 impl Opener {
     /// Fails while the app is quitting.
     async fn open(&self, activation_token: String, address: String) -> zbus::fdo::Result<()> {
@@ -36,9 +38,9 @@ impl Opener {
 }
 
 #[proxy(
-    interface = "org.denialwm.Browser1",
-    default_service = "org.denialwm.Browser",
-    default_path = "/org/denialwm/Browser"
+    interface = "org.denialwm.Vector5.Instance1",
+    default_service = "org.denialwm.Vector5",
+    default_path = "/org/denialwm/Vector5"
 )]
 pub trait Instance {
     /// Raises the window with `activation_token` (an xdg-activation token;
