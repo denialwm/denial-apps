@@ -15,6 +15,8 @@ pub enum Glyph {
     FlipHorizontal,
     FlipVertical,
     Play,
+    Pause,
+    SoundOff,
     Video,
     External,
     Wallpaper,
@@ -24,7 +26,7 @@ pub enum Glyph {
     ZoomOut,
 }
 
-const ALL: [Glyph; 14] = [
+const ALL: [Glyph; 16] = [
     Glyph::HeartFilled,
     Glyph::Crop,
     Glyph::RotateLeft,
@@ -32,6 +34,8 @@ const ALL: [Glyph; 14] = [
     Glyph::FlipHorizontal,
     Glyph::FlipVertical,
     Glyph::Play,
+    Glyph::Pause,
+    Glyph::SoundOff,
     Glyph::Video,
     Glyph::External,
     Glyph::Wallpaper,
@@ -51,6 +55,8 @@ impl Glyph {
             Glyph::FlipHorizontal => "flip-horizontal",
             Glyph::FlipVertical => "flip-vertical",
             Glyph::Play => "play",
+            Glyph::Pause => "pause",
+            Glyph::SoundOff => "sound-off",
             Glyph::Video => "video",
             Glyph::External => "external",
             Glyph::Wallpaper => "wallpaper",
@@ -82,6 +88,10 @@ impl Glyph {
                 r#"<path d="M3.5 12h17M7.5 8.5L17.5 4v4.5zM7.5 15.5L17.5 20v-4.5z"/>"#
             }
             Glyph::Play => r#"<path fill="black" d="M7.5 5.5l11 6.5-11 6.5z"/>"#,
+            Glyph::Pause => {
+                r#"<path fill="black" d="M7.5 6h2.5v12H7.5zM14 6h2.5v12H14z"/>"#
+            }
+            Glyph::SoundOff => r#"<path d="M4 9h4l5-4v14l-5-4H4zM17 9.5l5 5M22 9.5l-5 5"/>"#,
             Glyph::Video => {
                 r#"<rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3"/>"#
             }

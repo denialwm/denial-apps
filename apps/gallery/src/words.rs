@@ -67,7 +67,7 @@ pub const CHINESE: &[(&str, &str)] = &[
     ("Open in external editor", "在外部编辑器中打开"),
     ("External editor", "外部编辑器"),
     ("Open with system app", "使用系统应用打开"),
-    ("Play video", "播放视频"),
+    ("Could not play this video: {error}", "无法播放此视频：{error}"),
     ("Copy path", "复制路径"),
     ("Path copied", "已复制路径"),
     ("Wallpaper updated", "壁纸已更新"),

@@ -22,13 +22,15 @@ use gpui::{
     prelude::*, px,
 };
 
+use super::playback::{self, Hole};
 use super::parts::{dark_glyph_button, dark_icon_button, dark_smoke};
 use super::{Gallery, SIDEBAR_WIDTH, Sheet};
 use crate::exif::{day_label, file_size, long_date};
-use crate::icons::{Glyph, glyph};
+use crate::icons::Glyph;
 use crate::library::{DecodeRequest, MediaItem, MediaKind};
 
 const GAP: f32 = 20.0;
+pub(super) const BACKDROP: u32 = 0x0A0A0A;
 const TURN_FRACTION: f32 = 0.16;
 const EDGE_GIVE: f32 = 0.32;
 const BOTTOM_BAR: f32 = 56.0;
@@ -121,6 +123,8 @@ pub(super) struct ViewerState {
     touch_pan: Option<PanTrack>,
     mouse_pan: Option<(f32, f32)>,
     mouse_dragged: bool,
+    /// A video opened from outside plays without a tap.
+    pub(super) play_when_open: bool,
     _single_tap: Option<Task<()>>,
 }
 
@@ -142,6 +146,7 @@ impl ViewerState {
             touch_pan: None,
             mouse_pan: None,
             mouse_dragged: false,
+            play_when_open: false,
             _single_tap: None,
         }
     }
@@ -149,6 +154,17 @@ impl ViewerState {
     pub(super) fn is_closing(&self) -> bool {
         self.hero
             .is_some_and(|hero| hero.phase == HeroPhase::Closing)
+    }
+
+    /// Whether it is on its way between a tile and the whole window.
+    pub(super) fn flying(&self, now: Instant) -> bool {
+        self.hero
+            .is_some_and(|hero| hero.phase == HeroPhase::Closing || hero.tween.running(now))
+    }
+
+    /// Whether a finger or the mouse holds the page.
+    pub(super) fn held(&self) -> bool {
+        self.dragging_swipe || self.touch_pan.is_some() || self.mouse_pan.is_some()
     }
 
     pub(super) fn close_finished(&self, now: Instant) -> bool {
@@ -275,6 +291,7 @@ impl Gallery {
             cx.notify();
             return;
         }
+        self.stop_playback(cx);
         let now = Instant::now();
         let area = self.stage_area(window);
         let current_path = self.viewer_current_path();
@@ -332,7 +349,6 @@ impl Gallery {
         (index.saturating_sub(1)..=index + 1)
             .filter_map(|at| self.visible.get(at))
             .filter_map(|&idx| self.items.get(idx))
-            .filter(|item| item.kind == MediaKind::Photo)
             .map(|item| item.path.clone())
             .collect()
     }
@@ -465,7 +481,10 @@ impl Gallery {
     fn fitted_current(&self, area: (f32, f32)) -> Option<(f32, f32)> {
         let item = self.viewer_current_item()?;
         let path = &item.path;
-        let (w, h) = if let Some(image) = self.screens.get(path) {
+        let playing = self.playback.as_ref().filter(|playback| &playback.path == path);
+        let (w, h) = if let Some(size) = playing.and_then(|playback| playback.size) {
+            size
+        } else if let Some(image) = self.screens.get(path) {
             let size = image.size(0);
             (size.width.0.max(1) as f32, size.height.0.max(1) as f32)
         } else if item.width > 0 && item.height > 0 {
@@ -484,6 +503,68 @@ impl Gallery {
         };
         let fit = (area.0 / w).min(area.1 / h);
         Some((w * fit, h * fit))
+    }
+
+    /// How many pages from the current one `path` is, if it is beside it.
+    fn page_of(&self, path: &Path) -> Option<isize> {
+        let index = self.viewer.as_ref()?.index;
+        [0, -1, 1].into_iter().find(|&step| {
+            index
+                .checked_add_signed(step)
+                .and_then(|at| self.visible.get(at))
+                .and_then(|&item| self.items.get(item))
+                .is_some_and(|item| item.path == path)
+        })
+    }
+
+    /// Whether the viewer shows `path`: its page, or a neighbor's that is
+    /// still sliding out.
+    pub(super) fn has_page(&self, path: &Path) -> bool {
+        let Some(viewer) = &self.viewer else {
+            return false;
+        };
+        match self.page_of(path) {
+            Some(0) => true,
+            Some(_) => viewer.held() || viewer.current_swipe_offset(Instant::now()).abs() > 0.5,
+            None => false,
+        }
+    }
+
+    /// Where the playing video's page puts it.
+    pub(super) fn playback_rect(
+        &self,
+        now: Instant,
+        window: &Window,
+    ) -> Option<(f32, f32, f32, f32)> {
+        let playback = self.playback.as_ref()?;
+        let viewer = self.viewer.as_ref()?;
+        if viewer.flying(now) {
+            return None;
+        }
+        let area = self.stage_area(window);
+        let step = self.page_of(&playback.path)?;
+        if step == 0 {
+            return self.displayed_photo_rect(area, now);
+        }
+        let (w, h) = playback.size?;
+        let fit = (area.0 / w).min(area.1 / h);
+        let (w, h) = (w * fit, h * fit);
+        let offset = viewer.current_swipe_offset(now) + step as f32 * (area.0 + GAP);
+        Some((offset + (area.0 - w) / 2.0, (area.1 - h) / 2.0, w, h))
+    }
+
+    pub(super) fn info_shown(&self) -> bool {
+        self.viewer.as_ref().is_some_and(|viewer| viewer.info_open)
+    }
+
+    pub(super) fn bars_shown(&self) -> bool {
+        self.viewer.as_ref().is_some_and(|viewer| !viewer.bare)
+    }
+
+    pub(super) fn show_bars(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.bars_shown() != shown {
+            self.toggle_viewer_bars(cx);
+        }
     }
 
     /// Current screen-space `(x, y, w, h)` of the displayed photo, accounting
@@ -612,10 +693,7 @@ impl Gallery {
         {
             return;
         }
-        let is_video = self
-            .viewer_current_item()
-            .is_some_and(|item| item.kind == MediaKind::Video);
-        if event.click_count().is_multiple_of(2) && !is_video {
+        if event.click_count().is_multiple_of(2) {
             if let Some(viewer) = &mut self.viewer {
                 viewer._single_tap = None;
             }
@@ -634,7 +712,10 @@ impl Gallery {
         if let Some(viewer) = &mut self.viewer {
             viewer._single_tap = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(DOUBLE_TAP_WINDOW).await;
-                let _ = this.update(cx, |view, cx| view.toggle_viewer_bars(cx));
+                let _ = this.update(cx, |view, cx| {
+                    view.toggle_viewer_bars(cx);
+                    view.hide_bars_later(cx);
+                });
             }));
         }
     }
@@ -675,13 +756,8 @@ impl Gallery {
         if self.sheet.is_open() || self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
             return;
         }
-        let is_photo = self
-            .viewer_current_item()
-            .is_some_and(|item| item.kind == MediaKind::Photo);
-
         // Desktop pointer wheel (or Ctrl+scroll) zooms cleanly around cursor.
         if event.source == ScrollSource::Pointer
-            && is_photo
             && (!event.delta.precise() || event.modifiers.control)
         {
             let dy = f32::from(event.delta.pixel_delta(px(36.)).y);
@@ -914,6 +990,7 @@ impl Gallery {
 
     pub(super) fn render_viewer(
         &self,
+        hole: Option<Hole>,
         window: &Window,
         now: Instant,
         cx: &mut Context<Self>,
@@ -1028,56 +1105,14 @@ impl Gallery {
                     .left(px(offset + step as f32 * (width + GAP)))
                     .w(px(width));
 
-                if item.kind == MediaKind::Video {
-                    let thumb = self.thumbnails.get(&item.path).cloned();
-                    let video_path = item.path.clone();
-                    let play_card = div()
-                        .size_full()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .children(thumb.map(|image| {
-                            img(image)
-                                .size_full()
-                                .object_fit(ObjectFit::Contain)
-                                .opacity(0.85)
-                        }))
-                        .child(
-                            dark_smoke(look)
-                                .id(("play-video", at))
-                                .px(px(22.))
-                                .py(px(14.))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .cursor_pointer()
-                                .hover(|b| b.opacity(0.9))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if let Err(error) =
-                                        crate::external::open_system_default(&video_path)
-                                    {
-                                        this.show_notice(
-                                            fill(
-                                                "Could not open app: {error}",
-                                                &[("error", &error.to_string())],
-                                            ),
-                                            cx,
-                                        );
-                                    }
-                                }))
-                                .child(glyph(Glyph::Play, px(22.), solid(palette::DARK.foreground)))
-                                .child(
-                                    div()
-                                        .text_size(px(15.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(solid(palette::DARK.foreground))
-                                        .child(tr("Play video")),
-                                ),
-                        );
-                    return Some(page.child(play_card));
+                if hole.is_some()
+                    && self
+                        .playback
+                        .as_ref()
+                        .is_some_and(|playback| playback.path == item.path)
+                {
+                    // The video itself is there, under the window.
+                    return Some(page);
                 }
 
                 let screen = self.screens.get(&item.path).cloned();
@@ -1262,7 +1297,7 @@ impl Gallery {
                                 .child(subtitle),
                         ),
                 )
-                .children((self.wide && is_photo).then(|| {
+                .children(self.wide.then(|| {
                     div()
                         .flex()
                         .items_center()
@@ -1399,7 +1434,10 @@ impl Gallery {
                 .right(px(INSET))
                 .bottom(px(bottom_y))
                 .flex()
-                .justify_center()
+                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .children(self.render_transport(cx))
                 .child(bottom_bar);
 
             // Desktop left/right edge navigation arrows when not zoomed;
@@ -1451,6 +1489,11 @@ impl Gallery {
                 .absolute()
                 .inset_0()
                 .opacity(opacity)
+                .children(
+                    (current_item.is_some_and(|item| item.kind == MediaKind::Video)
+                        && self.offers_play())
+                    .then(|| self.render_big_play(cx)),
+                )
                 .child(top_bar)
                 .child(bottom_wrap);
             if let Some((prev, next)) = nav_arrows {
@@ -1477,7 +1520,10 @@ impl Gallery {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(color(0x0A0A0A, backdrop_alpha))
+            .when(hole.is_none(), |viewer| {
+                viewer.bg(color(BACKDROP, backdrop_alpha))
+            })
+            .children(hole.into_iter().flat_map(playback::around))
             .child(stage_content)
             .children(bars)
             .children(info_overlay)
@@ -1553,7 +1599,12 @@ impl Gallery {
 
         glass_group(look)
             .id("viewer-info-overlay")
-            .bg(color(palette.glass, look.chip_alpha()))
+            // The blur does not reach a playing video, under the window.
+            .bg(if self.playback.is_some() {
+                solid(palette.glass)
+            } else {
+                color(palette.glass, look.chip_alpha())
+            })
             .absolute()
             .top(px(top))
             .bottom(px(bottom))

@@ -12,6 +12,7 @@ mod chrome;
 mod editor_ui;
 mod grid;
 mod parts;
+mod playback;
 mod sheets;
 mod viewer;
 
@@ -31,7 +32,7 @@ use denial_look_gpui::{backing, keep_count, list_state, solid};
 use gpui::{
     AnyView, App, AsyncApp, AsyncWindowContext, Bounds, Context, Entity, FocusHandle, Focusable,
     Font, KeyboardInset, ListState, Pixels, RenderImage, SharedString, StyleRefinement,
-    Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
+    Subscription, Task, WeakEntity, Window, WindowVisibility, actions, div, prelude::*, px,
 };
 use crate::editor::EditSpec;
 use crate::exif::{MediaDetails, day_label};
@@ -40,6 +41,7 @@ use crate::library::{
     self, Album, DecodeRequest, DecodeResult, LibrarySnapshot, LibraryWatch, MediaItem, MediaKind,
 };
 use editor_ui::EditorState;
+use playback::Playback;
 use viewer::ViewerState;
 
 actions!(
@@ -56,6 +58,10 @@ actions!(
         ZoomOut,
         ZoomReset,
         FocusSearch,
+        TogglePlayback,
+        MutePlayback,
+        SeekBack,
+        SeekForward,
     ]
 );
 
@@ -286,6 +292,10 @@ pub struct Gallery {
     // Viewer & Editor overlays
     viewer: Option<ViewerState>,
     editor: Overlay<EditorState>,
+    playback: Option<Playback>,
+    /// Players whose place the window still has to cover.
+    retired: Vec<crate::video::Player>,
+    video_muted: bool,
     pub(super) sheet: Overlay<Sheet>,
     pub(super) details_cache: HashMap<PathBuf, MediaDetails>,
     pub(super) notice: Notice<SharedString>,
@@ -310,6 +320,8 @@ pub struct Gallery {
     _watch: Task<()>,
     _details: Task<()>,
     _save: Task<()>,
+    _retire: Task<()>,
+    _hide_bars: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -341,6 +353,12 @@ impl Gallery {
                 this.keyboard_moved(window.keyboard_inset(), window, cx)
             }));
         }
+
+        subscriptions.push(cx.observe_window_visibility(window, |this, visibility, _, cx| {
+            if visibility == WindowVisibility::Hidden {
+                this.pause_playback(cx);
+            }
+        }));
 
         let favorites = library::load_favorites();
         let mut extra_roots = Vec::new();
@@ -409,6 +427,9 @@ impl Gallery {
 
             viewer: None,
             editor: Overlay::default(),
+            playback: None,
+            retired: Vec::new(),
+            video_muted: false,
             sheet: Overlay::default(),
             details_cache: HashMap::new(),
             notice: Notice::default(),
@@ -433,6 +454,8 @@ impl Gallery {
             _watch: Task::ready(()),
             _details: Task::ready(()),
             _save: Task::ready(()),
+            _retire: Task::ready(()),
+            _hide_bars: Task::ready(()),
             _subscriptions: subscriptions,
         };
         gallery.start_scan(window, cx);
@@ -541,6 +564,14 @@ impl Gallery {
             }
             DecodeResult::Screen(path, image) => {
                 if self.wanted_screens().contains(&path) {
+                    if let Some(item) = self.items.iter_mut().find(|item| item.path == path)
+                        && item.kind == MediaKind::Video
+                    {
+                        // The scan leaves a video's size out.
+                        let size = image.size(0);
+                        item.width = size.width.0.max(0) as u32;
+                        item.height = size.height.0.max(0) as u32;
+                    }
                     if let Some(old) = self.screens.insert(path, image) {
                         let _ = window.drop_image(old);
                     }
@@ -720,6 +751,9 @@ impl Gallery {
             self.rebuild_visible();
             if let Some(vis_idx) = self.visible.iter().position(|&idx| idx == item_idx) {
                 self.open_viewer(vis_idx, window, cx);
+                if let Some(viewer) = &mut self.viewer {
+                    viewer.play_when_open = true;
+                }
                 return true;
             }
         }
@@ -1233,6 +1267,7 @@ impl Gallery {
             self.switch_tab(Tab::Photos, cx);
             return;
         }
+        self.close_playback();
         window.remove_window();
     }
 
@@ -1457,6 +1492,10 @@ impl Render for Gallery {
             self.finish_close_viewer(window);
         }
 
+        self.leave_playback(cx);
+        self.play_opened(now, window, cx);
+        let hole = self.video_hole(now, window);
+
         let look = self.look.clone();
         denial_look_gpui::motion::drive(window, self.animating(now));
 
@@ -1466,7 +1505,9 @@ impl Render for Gallery {
             let bottom = if self.editor.is_visible() {
                 denial_look::mobile::GESTURE_INSET + 128.0
             } else if self.viewer.is_some() {
-                denial_look::mobile::GESTURE_INSET + 72.0
+                denial_look::mobile::GESTURE_INSET
+                    + 72.0
+                    + self.playback.as_ref().map_or(0.0, |_| playback::TRANSPORT_HEIGHT + 8.0)
             } else if !self.wide && !matches!(self.section, Section::Album(_)) {
                 denial_look::mobile::GESTURE_INSET + denial_look::mobile::TAB_BAR + 14.0
             } else {
@@ -1506,17 +1547,22 @@ impl Render for Gallery {
             .on_action(cx.listener(Self::zoom_out_action))
             .on_action(cx.listener(Self::zoom_reset_action))
             .on_action(cx.listener(Self::focus_search_action))
-            .bg(backing(&look))
+            .on_action(cx.listener(Self::toggle_playback_action))
+            .on_action(cx.listener(Self::mute_action))
+            .on_action(cx.listener(Self::seek_back_action))
+            .on_action(cx.listener(Self::seek_forward_action))
+            .when(hole.is_none(), |root| root.bg(backing(&look)))
             .font(self.font.clone())
             .text_color(solid(look.palette.foreground))
-            .child(
+            // The video is under the window, so nothing may lie over it.
+            .children(hole.is_none().then(|| {
                 AnyView::from(self.browse_layer.clone())
-                    .cached(StyleRefinement::default().size_full()),
-            )
+                    .cached(StyleRefinement::default().size_full())
+            }))
             .children(
                 self.viewer
                     .is_some()
-                    .then(|| self.render_viewer(window, now, cx)),
+                    .then(|| self.render_viewer(hole, window, now, cx)),
             )
             .children(
                 self.editor

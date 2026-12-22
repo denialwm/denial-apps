@@ -1709,6 +1709,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "async-io",
+ "cc",
  "denial-look",
  "denial-look-gpui",
  "futures-lite",
@@ -1716,8 +1717,14 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "pkg-config",
+ "raw-window-handle",
+ "rustix",
  "serde",
  "serde_json",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "zbus 5.19.0",
 ]
 
