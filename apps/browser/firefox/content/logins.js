@@ -182,6 +182,9 @@ const startSearch = AutoCompleteParent.prototype.receiveMessage;
 AutoCompleteParent.prototype.receiveMessage = function (message) {
   if (message.name == "AutoComplete:StartSearch") {
     this.denialTyped = message.data.searchString;
+    this.denialPassword = message.data.data.some(
+      ({ options }) => options.hasBeenTypePassword
+    );
     if (this.denialTyped) {
       this.denialQuestion?.cancel();
     }
@@ -228,17 +231,26 @@ AutoCompleteParent.prototype.showPopupWithResults = async function ({
     inField: true,
   });
   this.denialQuestion = question;
+  // With a popup open Firefox says when typing should close it.
+  this.sendAsyncMessage("AutoComplete:PopupOpened");
   const answer = await question.answer;
   this.denialQuestion = null;
   try {
     const chosen = offers[answer?.option];
     if (chosen) {
-      await this.manager
-        .getActor("LoginManager")
-        .onAutoCompleteEntrySelected(
-          chosen.fillMessageName,
-          chosen.fillMessageData
+      const logins = this.manager.getActor("LoginManager");
+      // The popup writes a password into its field before it says that it was
+      // chosen. The message is named for the one use Firefox has for it.
+      if (this.denialPassword) {
+        logins.sendAsyncMessage(
+          "PasswordManager:FillRelayUsername",
+          chosen.generatedPassword ?? chosen.fillMessageData.password
         );
+      }
+      await logins.onAutoCompleteEntrySelected(
+        chosen.fillMessageName,
+        chosen.fillMessageData
+      );
     } else if (answer) {
       this.denialDeclined = true;
     }

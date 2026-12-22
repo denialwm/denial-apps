@@ -45,6 +45,5 @@ pref("dom.forms.html_color_picker.enabled", true);
 // What is typed in a page's fields is not offered again, so it is not kept.
 pref("browser.formfill.enable", false);
 // Firefox's own page of passwords, and other browsers' ones.
-pref("signon.showAutoCompleteFooter", false);
 pref("signon.showAutoCompleteImport", "");
 pref("signon.firefoxRelay.feature", "disabled");
