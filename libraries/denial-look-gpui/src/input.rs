@@ -314,6 +314,15 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Selects all of the text and shows its start, for typing to replace.
+    /// The primary selection stays as it is: nobody chose this one.
+    pub fn select_text(&mut self, cx: &mut Context<Self>) {
+        self.selected_range = 0..self.content.len();
+        self.selection_reversed = true;
+        self.reveal = true;
+        cx.notify();
+    }
+
     fn multiline(&self) -> bool {
         self.lines > 1
     }
@@ -506,8 +515,8 @@ impl TextInput {
         }
     }
 
-    /// A finger that rests on a word selects it, and goes on to select what it
-    /// moves over. Denial then offers what can be done with it.
+    /// A finger that rests on a word selects it, or takes the selection it
+    /// rests on, and goes on to select what it moves over. Denial then offers what can be done with it.
     fn on_long_press(
         &mut self,
         event: &LongPressEvent,
@@ -520,23 +529,18 @@ impl TextInput {
                 let at = self.index_for_mouse_position(event.start_position);
                 let word = if self.secret {
                     0..self.content.len()
+                } else if self.selected_range.contains(&at) {
+                    self.selected_range.clone()
                 } else {
                     word_at(&self.content, at)
                 };
-                self.move_to(word.start, cx);
-                self.select_to(word.end, cx);
+                self.select_over(word.clone(), at, cx);
                 self.held = Some(word);
             }
             TouchPhase::Moved => {
                 if let Some(word) = self.held.clone() {
                     let at = self.index_for_mouse_position(event.position);
-                    let (from, to) = if at < word.start {
-                        (word.end, at)
-                    } else {
-                        (word.start, at.max(word.end))
-                    };
-                    self.move_to(from, cx);
-                    self.select_to(to, cx);
+                    self.select_over(word, at, cx);
                 }
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
@@ -544,6 +548,21 @@ impl TextInput {
                     self.publish_primary_selection(cx);
                 }
             }
+        }
+    }
+
+    /// Selects `word` and on to `at`. What is selected already stays as it is,
+    /// and the field where it is scrolled to.
+    fn select_over(&mut self, word: Range<usize>, at: usize, cx: &mut Context<Self>) {
+        let all = word.start.min(at)..word.end.max(at);
+        if self.selected_range != all {
+            let (from, to) = if at < word.start {
+                (all.end, all.start)
+            } else {
+                (all.start, all.end)
+            };
+            self.move_to(from, cx);
+            self.select_to(to, cx);
         }
     }
 
