@@ -1,0 +1,16 @@
+#!/bin/bash
+# install DESTDIR BROWSER FIREFOX ARCH: the files of the browser's package,
+# from its program and Mozilla's own Firefox release, unpacked.
+set -euo pipefail
+app=$(cd "$(dirname "$0")/.." && pwd)
+root=$1 lib=$1/usr/lib/denial-browser
+install -Dm755 "$2" "$lib/browser"
+cp -a --no-preserve=ownership "$3" "$lib/firefox"
+"$app/firefox/assemble" "$lib/firefox" "$4"
+desktop=$root/usr/share/applications/org.denialwm.Browser.desktop
+install -Dm644 "$app/org.denialwm.Browser.desktop" "$desktop"
+sed -i 's|^Exec=.*|Exec=/usr/lib/denial-browser/browser %u|' "$desktop"
+install -Dm644 "$app/org.denialwm.Browser.png" \
+  "$root/usr/share/icons/hicolor/512x512/apps/org.denialwm.Browser.png"
+install -Dm644 "$app/../../LICENSE.md" \
+  "$root/usr/share/licenses/denial-app-browser/LICENSE.md"

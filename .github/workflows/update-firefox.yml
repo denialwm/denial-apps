@@ -1,0 +1,66 @@
+name: Update the browser's Firefox
+run-name: Look for a new Firefox
+
+# The browser is Mozilla's own Firefox with our window put in, so a new one is
+# a line in apps/browser/firefox/RELEASE. One that only fixes the version we
+# have goes to main by itself, once it was assembled and answered our window,
+# and the phones' package is built and published. A new major version may have
+# changed more than that shows: it gets an issue, and is tried by hand with
+# apps/browser/firefox/update.
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+  issues: write
+
+concurrency:
+  group: denial-apps-update-firefox
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Take a new Firefox
+    if: github.repository == 'denialwm/denial-apps' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install what Firefox links to
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --quiet libgtk-3-0t64 libasound2t64
+
+      - name: Take it, or ask for it to be tried
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release=apps/browser/firefox/RELEASE
+          before=$(. "$release"; echo "$version")
+          apps/browser/firefox/update
+          after=$(. "$release"; echo "$version")
+          [ "$before" != "$after" ] || exit 0
+
+          if [ "${before%%.*}" != "${after%%.*}" ]; then
+            title="Browser: try Firefox ${after%%.*}"
+            open=$(gh issue list --state open --search "in:title \"$title\"" \
+              --json number --jq length)
+            [ "$open" != 0 ] || gh issue create --title "$title" --body \
+              "Firefox $after is out and the browser has $before. It assembles and answers our window. Try it on a phone with \`apps/browser/firefox/update\`, then commit \`RELEASE\`."
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit --quiet --message "Browser: Firefox $after" -- "$release"
+          git push --quiet origin HEAD:main
+          # A push with this token starts no other workflow.
+          gh workflow run publish-phone-apps.yml --ref main

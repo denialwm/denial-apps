@@ -91,15 +91,15 @@ function plainChoices(browser, { onTextInput, onEditable }, said) {
   const choices = [];
   const editable = onTextInput || onEditable;
   if (said && editable) {
-    choices.push(["Cut", "copy", edits("cmd_cut")]);
+    choices.push(["Cut", "cut", edits("cmd_cut")]);
   }
   if (said) {
     choices.push(["Copy", "copy", edits("cmd_copy")]);
   }
   if (editable) {
     choices.push(
-      ["Paste", "file", edits("cmd_paste")],
-      ["Select all", "rename", edits("cmd_selectAll")]
+      ["Paste", "paste", edits("cmd_paste")],
+      ["Select all", "list", edits("cmd_selectAll")]
     );
   } else if (said) {
     choices.push(["Search the web", "search", () => openPage(said, "new")]);

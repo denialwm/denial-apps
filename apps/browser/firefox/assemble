@@ -1,44 +1,76 @@
-#!/bin/bash
-# assemble FIREFOX ARCH: turns FIREFOX, the folder of Mozilla's own Firefox
-# release for ARCH (aarch64 or x86_64), into the one the browser runs.
-# Nothing in it is compiled: our window and its settings go in, and what only
-# Mozilla's own Firefox needs goes out.
-set -euo pipefail
-ours=$(cd "$(dirname "$0")" && pwd)
-firefox=$(cd "$1" && pwd)
-arch=$2
+#!/usr/bin/env python3
+"""assemble FIREFOX ARCH: turns FIREFOX, the folder of Mozilla's own Firefox
+release for ARCH (aarch64 or x86_64), into the one the browser runs.
+Nothing in it is compiled: our window and its settings go in, and what only
+Mozilla's own Firefox needs goes out.
+"""
+import re
+import shutil
+import struct
+import sys
+import zipfile
+from pathlib import Path
 
-# Our window, into Firefox's own archive: it is stored, not compressed, in
-# the order Firefox reads it.
-archive=$firefox/browser/omni.ja
-files=$(mktemp -d)
-trap 'rm -rf "$files"' EXIT
-# Mozilla puts the archive's index first, and unzip says so with a 1.
-unzip -q "$archive" -d "$files/all" 2>/dev/null || [ $? -le 2 ]
-unzip -Z1 "$archive" 2>/dev/null >"$files/list" || [ -s "$files/list" ]
-rm "$archive"
-cd "$files/all"
-mkdir chrome/denial
-cp "$ours"/content/* chrome/denial/
-cat >>chrome.manifest <<'END'
+ours = Path(__file__).resolve().parent
+firefox, arch = Path(sys.argv[1]), sys.argv[2]
+
+MANIFEST = b"""
 content denial chrome/denial/
 category webextension-scripts denial chrome://denial/content/ext-denial.js
-END
-# Firefox is Mozilla's name, for Mozilla's own.
-sed -i -E 's/^(-brand-[a-z-]+ =|-vendor-short-name =|trademarkInfo =).*/\1 Browser/' \
-  localization/en-US/branding/brand.ftl
-sed -i -E 's/^(brand[A-Za-z]+=).*/\1Browser/' \
-  chrome/en-US/locale/branding/brand.properties
-{ cat "$files/list"; printf '%s\n' chrome/denial/*; } | zip -q -0 -X -D "$archive" -@
+"""
+# Mozilla's names are for Mozilla's own.
+BRAND = {
+    "localization/en-US/branding/brand.ftl":
+        rb"(?m)^(-brand-[a-z-]+ =|-vendor-short-name =|trademarkInfo =).*",
+    "chrome/en-US/locale/branding/brand.properties":
+        rb"(?m)^(brand[A-Za-z]+=).*",
+}
 
-mkdir -p "$firefox/browser/defaults/preferences"
-cp "$ours/denial.js" "$firefox/browser/defaults/preferences/"
-if [ "$arch" = aarch64 ]; then
-  cp "$ours/denial-video.js" "$firefox/browser/defaults/preferences/"
-fi
-rm -rf "$firefox/distribution"
-install -Dm644 "$ours/policies.json" "$firefox/distribution/policies.json"
 
-cd "$firefox"
-rm -rf crashhelper crashreporter pingsender updater updater.ini \
-  update-settings.ini precomplete removed-files icons browser/chrome ./*.sig
+def read(archive):
+    """The files of one of Firefox's archives, in the order it reads them.
+    Its index is at the front, where zipfile does not find it."""
+    data = archive.read_bytes()
+    _, _, _, count, _, at = struct.unpack_from("<HHHHII", data, data.rindex(b"PK\5\6") + 4)
+    files = {}
+    for _ in range(count):
+        head = struct.unpack_from("<IHHHHHHIIIHHHHHII", data, at)
+        assert head[0] == 0x02014B50 and head[4] == 0, "not an archive of stored files"
+        size, start = head[8], head[16]
+        name = data[at + 46 : at + 46 + head[10]].decode()
+        at += 46 + sum(head[10:13])
+        begin = start + 30 + sum(struct.unpack_from("<HH", data, start + 26))
+        files[name] = data[begin : begin + size]
+    return files
+
+
+archive = firefox / "browser/omni.ja"
+files = read(archive)
+files["chrome.manifest"] += MANIFEST
+for name, pattern in BRAND.items():
+    files[name], found = re.subn(pattern, rb"\1Browser", files[name])
+    assert found, name
+for file in sorted((ours / "content").iterdir()):
+    files[f"chrome/denial/{file.name}"] = file.read_bytes()
+with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as out:
+    for name, data in files.items():
+        out.writestr(zipfile.ZipInfo(name), data)
+
+settings = firefox / "browser/defaults/preferences"
+settings.mkdir(parents=True)
+shutil.copy(ours / "denial.js", settings)
+if arch == "aarch64":
+    shutil.copy(ours / "denial-video.js", settings)
+shutil.rmtree(firefox / "distribution")
+(firefox / "distribution").mkdir()
+shutil.copy(ours / "policies.json", firefox / "distribution")
+
+for name in ["icons", "browser/chrome"]:
+    shutil.rmtree(firefox / name)
+for name in [
+    "crashhelper", "crashreporter", "pingsender", "updater", "updater.ini",
+    "update-settings.ini", "precomplete", "removed-files",
+]:
+    (firefox / name).unlink()
+for file in firefox.glob("*.sig"):
+    file.unlink()

@@ -1,6 +1,6 @@
 # Browser
 
-A web browser for phones: our own window over Firefox's engine.
+A web browser for phones and computers: our own window over Firefox's engine.
 
 - **Home**: a search bar and the suggestions. It is ours, drawn with GPUI to
   Islands (denial/docs/MOBILE_APP_MATERIALS.md), and shows at once while
@@ -15,8 +15,17 @@ A web browser for phones: our own window over Firefox's engine.
   `~/.local/share/denial-browser/tabs.json` while the browser is closed,
   their pictures in `previews/` beside it, and one of the last time loads
   when it is first shown.
-- **Menu**: back, forward, reload or stop, new tab and settings, from the
+- **Menu**: back, forward, reload or stop, a star, share, new tab, private
+  tab, the lists below, find in page, desktop site and settings, from the
   three dots.
+- **Lists**: bookmarks, history, downloads, passwords and extensions, each
+  with a search. The first extension offered is uBlock Origin.
+- **Questions**: a dropdown's options, a page's dialogs, sign-ins,
+  permissions, dates, colors, files and what a held link offers come up on a
+  sheet over the page.
+- **Private tabs**: a tab whose history, cookies and searches go with it.
+- **Links**: other apps' open here once it is the default browser, and links
+  for other apps go to them.
 - **Settings**: the search engine, strict tracking protection, only secure
   pages, and clearing the browsing data. Firefox keeps them; the screen asks
   it and shows what it answers.
@@ -31,16 +40,33 @@ A web browser for phones: our own window over Firefox's engine.
   to the tab's home, then closes the window. Forward goes back from the home
   to the page.
 
+## In a wide window
+
+From 760 by 600 up (`src/wide.rs`) the tabs are a strip over the address, the
+address is changed over its page, a dropdown or a right click is a menu at
+the pointer, and other questions are a dialog in the middle. Firefox's own
+keys work: Ctrl+T, Ctrl+L, Ctrl+Tab, Ctrl+1 to 9, Ctrl+Shift+T, Ctrl+F and so
+on. Pages are told of a phone, by Firefox for Android's user agent and a
+phone's layout, only on a device whose device tree says it is a phone or a
+tablet, whatever the window's size.
+
 ## How it works
 
-Firefox is stock but for one directory of its own, `browser/denial/`, and a
-line in each of two lists that names it: `firefox --denial SOCKET` opens a
-window that is only web pages, one shown at a time, and takes "load this" and says "I am at this
-address" over the socket (`src/engine.rs` here,
-`browser/denial/content/window.js` there). Without the flag it is an ordinary
-Firefox. `browser/denial/denial.js` holds its settings: Firefox for Android's
-user agent at this Firefox's version, pages laid out for a phone, and Firefox
-for Android's touch scrolling.
+Firefox is Mozilla's own release, not compiled here and with no code of it
+changed. `firefox/assemble` puts our files into it, in a second:
+
+- `content/`: our window, `chrome://denial/content/window.xhtml`, which
+  Firefox opens with its `--chrome` flag. It is only web pages, one shown at a
+  time, takes "load this" and says "I am at this address" over a socket
+  (`src/engine.rs` is the other end). It uses Firefox's internal scripts, so a
+  new Firefox can break it: `firefox/check` starts one without a screen and
+  has the window do a few things.
+- `denial.js`: settings, such as Firefox for Android's touch scrolling, and
+  `denial-video.js` for phones: videos in H.264, HEVC, VP9 and AV1 go to the
+  phone's own decoder (V4L2), through the system's FFmpeg.
+- `policies.json`: no updates, telemetry or studies of its own.
+
+Mozilla's names and its crash reporter and updater go out.
 
 `src/page.rs` is the display Firefox connects to. It passes what Firefox asks
 for on to Denial over GPUI's own connection, object for object, so buffers,
@@ -62,26 +88,26 @@ As the window closes the display stays until Firefox has written its profile
 down and left (`Browser::close`), since Firefox crashes without one. A browser
 opened in that moment waits for it.
 
-Not there yet: menus such as a `<select>`'s, permission questions,
-downloads, history and bookmarks.
+Not there yet: DRM videos on phones, picture in picture, and sync with other
+devices.
 
 ## Build
 
-Firefox is built from its release tag with `firefox.patch` applied, for
-`aarch64-linux-gnu` with `./mach build && ./mach package`. The app builds as
-the others do. `packaging/PKGBUILD` makes one package of the two:
+The phones' package is Phonewave's `denial-app-browser` recipe
+(`image/pack denial-app-browser`). For this computer:
 
 ```sh
-cd packaging
-_browser=TARGET/aarch64-unknown-linux-gnu/release/browser \
-  _firefox=OBJDIR/dist/firefox CARCH=aarch64 makepkg --nodeps
+cd packaging && makepkg -si
 ```
 
-Firefox keeps its compiled scripts in the profile
-(`~/.local/share/denial-browser/profile/startupCache`) until its build ID
-changes, which `./mach build faster` does not do: empty that folder when
-trying a change to `browser/denial/`, and never make a package of such a
-build, or an update keeps running the scripts of the version before.
+Both download the Firefox that `firefox/RELEASE` names. `firefox/update`
+moves it to Mozilla's newest after assembling and checking it, and the
+`update-firefox` workflow runs that every six hours: a fix of the same major
+version is committed and published by itself, a new major version gets an
+issue, to be tried on a phone first.
+
+To try a change to `firefox/`, unpack a release beside the built program and
+assemble it: the browser runs the `firefox/firefox` next to it.
 
 The suggestions' icons in `sites/` are those Firefox carries for its own top
 sites (`browser/components/topsites/content/tippytop`); they are their

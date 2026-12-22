@@ -25,7 +25,7 @@ profile changes.
 | Name | Purpose |
 |---|---|
 | [`messages`](apps/messages) | SMS app, on Phonewave's dmail, and its notifier |
-| [`browser`](apps/browser) | Web browser for phones: our own window over Firefox's engine |
+| [`browser`](apps/browser) | Web browser for phones and computers: our own window over Mozilla's Firefox |
 | [`calls`](apps/calls) | Phone and contacts app, on Phonewave's dmail |
 | [`camera`](apps/camera) | Camera app: our own raw pipeline, burst photos, front and back cameras |
 | [`settings`](apps/settings) | Denial's Settings and Welcome, on the desktop and the phones; Denial builds and packages it |
