@@ -27,6 +27,8 @@ profile changes.
 | [`messages`](apps/messages) | SMS app, on Phonewave's dmail, and its notifier |
 | [`calls`](apps/calls) | Phone and contacts app, on Phonewave's dmail |
 | [`camera`](apps/camera) | Camera app: our own raw pipeline, burst photos, front and back cameras |
+| [`clock`](apps/clock) | Desktop and mobile clock app: alarms (with `s2idle` hardware RTC wake), world clock, timers and stopwatch |
+| [`clock-service`](apps/clock-service) | `denial-clockd` (session alarm/timer daemon) and `denial-clock-wake` (`CAP_WAKE_ALARM` system wake helper for `s2idle`) |
 | [`files`](apps/files) | Denial's file manager for desktop and mobile: Places, Bookmarks, Storage, List and Grid views, thumbnails, previews, search, FreeDesktop Trash |
 | [`gallery`](apps/gallery) | Photo and video gallery for desktop and phones: timeline, albums, favorites, basic editor and Denial wallpaper |
 | [`settings`](apps/settings) | Denial's Settings and Welcome, on the desktop and the phones; Denial builds and packages it |
@@ -39,6 +41,7 @@ profile changes.
 
 | Name | Purpose |
 |---|---|
+| [`denial-clock`](libraries/denial-clock) | Alarm/timer data model, offline `/usr/share/zoneinfo` timezone reader, recurrence math, synthesized alarm tones and D-Bus proxies |
 | [`denial-contacts`](libraries/denial-contacts) | The contacts folder of vCard files, number matching as dmail does, inotify following |
 | [`denial-look`](libraries/denial-look) | Denial's application look: dark and light palettes, floors, radii, motion timings, curves and springs, mobile layout tokens, live settings |
 | [`denial-packages`](libraries/denial-packages) | What `denial-packages` says over D-Bus and its client proxy, for Packages and the notifier |

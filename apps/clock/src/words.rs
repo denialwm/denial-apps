@@ -1,0 +1,85 @@
+//! Simplified Chinese translations for Clock, registered with
+//! `denial_look::words::register_chinese`.
+
+pub const CHINESE: &[(&str, &str)] = &[
+    ("Clock", "时钟"),
+    ("Alarms", "闹钟"),
+    ("World", "世界"),
+    ("World Clock", "世界时钟"),
+    ("Timers", "计时器"),
+    ("Stopwatch", "秒表"),
+    ("Alarm", "闹钟"),
+    ("New alarm", "新建闹钟"),
+    ("Edit alarm", "编辑闹钟"),
+    ("No alarms yet", "还没有闹钟"),
+    (
+        "Add an alarm to wake up on time.",
+        "添加一个闹钟，按时唤醒。",
+    ),
+    ("No upcoming alarms", "没有即将响起的闹钟"),
+    ("Next alarm {when}", "下一个闹钟 {when}"),
+    ("Wakes from sleep", "支持休眠唤醒"),
+    ("While awake", "仅唤醒时可用"),
+    ("Once", "仅一次"),
+    ("Every day", "每天"),
+    ("Weekdays", "工作日"),
+    ("Weekends", "周末"),
+    ("Snoozed until {time}", "已小睡至 {time}"),
+    ("Dismiss snooze", "取消小睡"),
+    ("Repeat", "重复"),
+    ("Label", "标签"),
+    ("Alarm label", "闹钟标签"),
+    ("Sound", "铃声"),
+    ("Preview", "试听"),
+    ("Stop", "停止"),
+    ("Snooze", "小睡"),
+    ("Snooze ({min} min)", "小睡 ({min} 分钟)"),
+    ("Vibrate", "振动"),
+    ("Gradual volume", "音量渐强"),
+    ("Save", "保存"),
+    ("Cancel", "取消"),
+    ("Delete", "删除"),
+    ("Delete alarm", "删除闹钟"),
+    ("Dismiss", "关闭"),
+    ("Dismiss all", "全部关闭"),
+    ("Dawn", "晨曦"),
+    ("Chime", "风铃"),
+    ("Bells", "钟声"),
+    ("Pulse", "脉冲"),
+    ("Classic", "经典"),
+    ("Add city", "添加城市"),
+    ("Search cities", "搜索城市"),
+    ("No matching cities", "没有匹配的城市"),
+    ("Local time", "本地时间"),
+    ("Today", "今天"),
+    ("Tomorrow", "明天"),
+    ("Yesterday", "昨天"),
+    ("Same time", "相同时间"),
+    ("New timer", "新建计时器"),
+    ("Timer label (optional)", "计时器标签（可选）"),
+    ("Timer finished", "计时结束"),
+    ("Start", "开始"),
+    ("Pause", "暂停"),
+    ("Resume", "继续"),
+    ("Reset", "重置"),
+    ("Lap", "计次"),
+    ("Lap {n}", "第 {n} 圈"),
+    ("Fastest", "最快"),
+    ("Slowest", "最慢"),
+    ("+1 min", "+1 分钟"),
+    ("Hours", "小时"),
+    ("Minutes", "分钟"),
+    ("Seconds", "秒"),
+    ("Ends at {time}", "将于 {time} 结束"),
+    ("Connecting to clock service...", "正在连接时钟服务..."),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::CHINESE;
+
+    #[test]
+    fn translations_have_no_faults() {
+        assert_eq!(denial_look::words::faults(CHINESE), Vec::<String>::new());
+    }
+}
