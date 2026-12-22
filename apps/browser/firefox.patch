@@ -1,0 +1,407 @@
+diff --git a/browser/denial/DenialCommandLine.sys.mjs b/browser/denial/DenialCommandLine.sys.mjs
+new file mode 100644
+index 0000000000..1cf3a72d9b
+--- /dev/null
++++ b/browser/denial/DenialCommandLine.sys.mjs
+@@ -0,0 +1,41 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/**
++ * `firefox --denial SOCKET` opens a window that is only a web page, for
++ * Denial's browser to show inside its own window and drive over SOCKET (see
++ * content/window.js). Without the flag Firefox starts as it always does.
++ */
++export class DenialCommandLine {
++  QueryInterface = ChromeUtils.generateQI(["nsICommandLineHandler"]);
++
++  helpInfo =
++    "  --denial <socket>  Open a bare page driven over a Unix socket.\n" +
++    "  --denial-density <n>  Device pixels per CSS pixel, with --denial.\n";
++
++  handle(cmdLine) {
++    const socket = cmdLine.handleFlagWithParam("denial", false);
++    const density = cmdLine.handleFlagWithParam("denial-density", false);
++    if (!socket) {
++      return;
++    }
++    cmdLine.preventDefault = true;
++    if (density) {
++      Services.prefs
++        .getDefaultBranch("")
++        .setStringPref("layout.css.devPixelsPerPx", density);
++    }
++    const path = Cc["@mozilla.org/supports-string;1"].createInstance(
++      Ci.nsISupportsString
++    );
++    path.data = socket;
++    Services.ww.openWindow(
++      null,
++      "chrome://denial/content/window.xhtml",
++      "_blank",
++      "chrome,dialog=no,all",
++      path
++    );
++  }
++}
+diff --git a/browser/denial/components.conf b/browser/denial/components.conf
+new file mode 100644
+index 0000000000..2632b8c900
+--- /dev/null
++++ b/browser/denial/components.conf
+@@ -0,0 +1,15 @@
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++Classes = [
++    {
++        'cid': '{6d0e6a51-5d0c-4f43-9d5b-0f0c6f2f6d3e}',
++        'contract_ids': ['@denialwm.org/browser/clh;1'],
++        'esModule': 'resource:///modules/denial/DenialCommandLine.sys.mjs',
++        'constructor': 'DenialCommandLine',
++        'processes': ProcessSelector.MAIN_PROCESS_ONLY,
++        # Before m-browser, which would open Firefox's own window.
++        'categories': {'command-line-handler': 'c-denial'},
++    },
++]
+diff --git a/browser/denial/content/window.js b/browser/denial/content/window.js
+new file mode 100644
+index 0000000000..32bba2560d
+--- /dev/null
++++ b/browser/denial/content/window.js
+@@ -0,0 +1,215 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/**
++ * One web page, driven by Denial's browser over a Unix socket: one JSON
++ * object per line each way.
++ *
++ * In:  {cmd: "load", text}, "back", "reload", "stop", {cmd: "active", on}
++ * Out: {event: "ready"}, {event: "location", url, back}, {event: "title",
++ *      title}, {event: "loading", on}
++ */
++
++"use strict";
++
++const { SearchService } = ChromeUtils.importESModule(
++  "moz-src:///toolkit/components/search/SearchService.sys.mjs"
++);
++const nav = Ci.nsIWebNavigation;
++
++let browser;
++let control;
++
++class Control {
++  constructor(path) {
++    const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
++    file.initWithPath(path);
++    const transport = Cc["@mozilla.org/network/socket-transport-service;1"]
++      .getService(Ci.nsISocketTransportService)
++      .createUnixDomainTransport(file);
++    this.output = transport.openOutputStream(0, 0, 0);
++    this.input = transport
++      .openInputStream(0, 0, 0)
++      .QueryInterface(Ci.nsIAsyncInputStream);
++    this.reader = Cc["@mozilla.org/binaryinputstream;1"].createInstance(
++      Ci.nsIBinaryInputStream
++    );
++    this.reader.setInputStream(this.input);
++    this.decoder = new TextDecoder();
++    this.pending = "";
++    this.wait();
++  }
++
++  wait() {
++    this.input.asyncWait(this, 0, 0, Services.tm.mainThread);
++  }
++
++  onInputStreamReady() {
++    let bytes;
++    try {
++      bytes = this.reader.readByteArray(this.input.available());
++    } catch {
++      // Denial's browser is gone, and with it the window this page is in.
++      Services.startup.quit(Ci.nsIAppStartup.eForceQuit);
++      return;
++    }
++    this.pending += this.decoder.decode(new Uint8Array(bytes), {
++      stream: true,
++    });
++    const lines = this.pending.split("\n");
++    this.pending = lines.pop();
++    this.wait();
++    for (const line of lines) {
++      command(JSON.parse(line)).catch(console.error);
++    }
++  }
++
++  send(message) {
++    const bytes = new TextEncoder().encode(JSON.stringify(message) + "\n");
++    let text = "";
++    for (const byte of bytes) {
++      text += String.fromCharCode(byte);
++    }
++    try {
++      this.output.write(text, text.length);
++    } catch (error) {
++      console.error(error);
++    }
++  }
++}
++
++async function command({ cmd, text, on }) {
++  switch (cmd) {
++    case "load":
++      if (!URL.canParse(text)) {
++        // Words are looked up with the default search engine.
++        await SearchService.init();
++      }
++      browser.fixupAndLoadURIString(text, {
++        loadFlags:
++          nav.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP |
++          nav.LOAD_FLAGS_FIXUP_SCHEME_TYPOS,
++        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
++      });
++      break;
++    case "back":
++      browser.goBack();
++      break;
++    case "reload":
++      browser.reload();
++      break;
++    case "stop":
++      browser.stop();
++      break;
++    case "active":
++      browser.docShellIsActive = on;
++      break;
++  }
++}
++
++const progress = {
++  QueryInterface: ChromeUtils.generateQI([
++    "nsIWebProgressListener",
++    "nsISupportsWeakReference",
++  ]),
++
++  onLocationChange(webProgress, request, location) {
++    if (webProgress.isTopLevel && location.spec != "about:blank") {
++      control.send({
++        event: "location",
++        url: location.spec,
++        back: browser.canGoBack,
++      });
++    }
++  },
++
++  onStateChange(webProgress, request, flags) {
++    const listener = Ci.nsIWebProgressListener;
++    if (webProgress.isTopLevel && flags & listener.STATE_IS_NETWORK) {
++      if (flags & listener.STATE_START) {
++        control.send({ event: "loading", on: true });
++      } else if (flags & listener.STATE_STOP) {
++        control.send({ event: "loading", on: false });
++      }
++    }
++  },
++};
++
++/** There is one page: what would open in a new tab or window opens in it. */
++const pageOpener = {
++  QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
++
++  tabCount: 1,
++
++  load(uri, principal, policyContainer, referrerInfo) {
++    if (uri) {
++      browser.loadURI(uri, {
++        triggeringPrincipal: principal,
++        policyContainer,
++        referrerInfo,
++      });
++    }
++  },
++
++  /** No window for the caller: without this Firefox opens one of its own. */
++  refuse() {
++    throw Components.Exception("There is one page", Cr.NS_ERROR_ABORT);
++  },
++
++  createContentWindow(uri, info, where, flags, principal, policyContainer) {
++    this.load(uri, principal, policyContainer);
++    this.refuse();
++  },
++
++  createContentWindowInFrame(uri, params) {
++    this.openURIInFrame(uri, params);
++    this.refuse();
++  },
++
++  openURI(uri, info, where, flags, principal, policyContainer) {
++    this.load(uri, principal, policyContainer);
++    return browser.browsingContext;
++  },
++
++  openURIInFrame(uri, params) {
++    this.load(
++      uri,
++      params.triggeringPrincipal,
++      params.policyContainer,
++      params.referrerInfo
++    );
++    return browser;
++  },
++
++  canClose() {
++    return true;
++  },
++};
++
++window.addEventListener(
++  "load",
++  () => {
++    browser = document.createXULElement("browser");
++    for (const [name, value] of Object.entries({
++      type: "content",
++      primary: "true",
++      flex: "1",
++      nodefaultsrc: "true",
++      maychangeremoteness: "true",
++      remote: "true",
++      remoteType: ChromeUtils.predictRemoteTypeForURI(null, { window }),
++    })) {
++      browser.setAttribute(name, value);
++    }
++    document.documentElement.appendChild(browser);
++    window.browserDOMWindow = pageOpener;
++    browser.addProgressListener(progress, Ci.nsIWebProgress.NOTIFY_ALL);
++    browser.addEventListener("pagetitlechanged", () =>
++      control.send({ event: "title", title: browser.contentTitle })
++    );
++    control = new Control(window.arguments[0]);
++    control.send({ event: "ready" });
++  },
++  { once: true }
++);
+diff --git a/browser/denial/content/window.xhtml b/browser/denial/content/window.xhtml
+new file mode 100644
+index 0000000000..459a046372
+--- /dev/null
++++ b/browser/denial/content/window.xhtml
+@@ -0,0 +1,13 @@
++<?xml version="1.0"?>
++<!-- This Source Code Form is subject to the terms of the Mozilla Public
++   - License, v. 2.0. If a copy of the MPL was not distributed with this
++   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
++
++<window
++  id="main-window"
++  windowtype="navigator:denial"
++  customtitlebar="true"
++  xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
++>
++  <script src="chrome://denial/content/window.js" />
++</window>
+diff --git a/browser/denial/denial.js b/browser/denial/denial.js
+new file mode 100644
+index 0000000000..ba7bb8a6da
+--- /dev/null
++++ b/browser/denial/denial.js
+@@ -0,0 +1,36 @@
++#filter substitution
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this
++// file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++// Firefox for Android's own user agent, at this Firefox's version.
++pref("general.useragent.override", "Mozilla/5.0 (Android 16; Mobile; rv:@VERSION_MAJOR@.0) Gecko/@VERSION_MAJOR@.0 Firefox/@VERSION_MAJOR@.0");
++
++// A page is laid out for a phone, and told it is touched by a finger.
++pref("dom.meta-viewport.enabled", true);
++pref("dom.w3c_touch_events.enabled", 1);
++pref("dom.w3c_touch_events.legacy_apis.enabled", true);
++pref("ui.primaryPointerCapabilities", 1);
++pref("ui.allPointerCapabilities", 1);
++
++// Firefox for Android's touch scrolling (mobile/android/app/geckoview-prefs.js).
++pref("apz.axis_lock.breakout_angle", "0.5235988");
++pref("apz.content_response_timeout", 600);
++pref("apz.drag.enabled", false);
++pref("apz.fling_curve_function_x1", "0.59");
++pref("apz.fling_curve_function_x2", "0.05");
++pref("apz.fling_curve_function_y1", "0.46");
++pref("apz.fling_curve_function_y2", "1.00");
++pref("apz.fling_curve_threshold_inches_per_ms", "0.01");
++pref("apz.fling_friction", "0.004");
++pref("apz.fling_stopped_threshold", "0.0");
++pref("apz.max_velocity_inches_per_ms", "0.07");
++pref("apz.second_tap_tolerance", "0.3");
++pref("apz.touch_move_tolerance", "0.03");
++pref("apz.touch_start_tolerance", "0.06");
++
++// Denial's browser is the window: Firefox opens none of its own.
++pref("browser.link.open_newwindow.restriction", 0);
++pref("browser.startup.blankWindow", false);
++pref("browser.shell.checkDefaultBrowser", false);
++pref("datareporting.policy.dataSubmissionEnabled", false);
+diff --git a/browser/denial/jar.mn b/browser/denial/jar.mn
+new file mode 100644
+index 0000000000..4d8527e9a6
+--- /dev/null
++++ b/browser/denial/jar.mn
+@@ -0,0 +1,8 @@
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++browser.jar:
++%   content denial %content/denial/
++    content/denial/window.xhtml   (content/window.xhtml)
++    content/denial/window.js      (content/window.js)
+diff --git a/browser/denial/moz.build b/browser/denial/moz.build
+new file mode 100644
+index 0000000000..5d1d60a57d
+--- /dev/null
++++ b/browser/denial/moz.build
+@@ -0,0 +1,13 @@
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++JAR_MANIFESTS += ["jar.mn"]
++
++EXTRA_JS_MODULES.denial += ["DenialCommandLine.sys.mjs"]
++
++XPCOM_MANIFESTS += ["components.conf"]
++
++DEFINES["VERSION_MAJOR"] = CONFIG["MOZ_APP_VERSION"].split(".")[0]
++
++JS_PREFERENCE_PP_FILES += ["denial.js"]
+diff --git a/browser/installer/package-manifest.in b/browser/installer/package-manifest.in
+index 04bd23515e..40ed574318 100644
+--- a/browser/installer/package-manifest.in
++++ b/browser/installer/package-manifest.in
+@@ -266,6 +266,7 @@
+ 
+ ; [Default Preferences]
+ ; All the pref files must be part of base to prevent migration bugs
++@RESPATH@/browser/@PREF_DIR@/denial.js
+ @RESPATH@/browser/@PREF_DIR@/firefox.js
+ @RESPATH@/browser/@PREF_DIR@/firefox-branding.js
+ @RESPATH@/greprefs.js
+diff --git a/browser/moz.build b/browser/moz.build
+index ea741e3785..358feef597 100644
+--- a/browser/moz.build
++++ b/browser/moz.build
+@@ -14,6 +14,7 @@ DIRS += [
+     "actors",
+     "base",
+     "components",
++    "denial",
+     "fonts",
+     "locales",
+     "modules",

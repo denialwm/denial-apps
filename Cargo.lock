@@ -635,6 +635,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "browser"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "denial-look",
+ "denial-look-gpui",
+ "futures-lite",
+ "gpui",
+ "gpui_platform",
+ "raw-window-handle",
+ "rustix",
+ "serde_json",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -805,6 +824,38 @@ dependencies = [
  "crypto-common",
  "inout",
  "zeroize",
+]
+
+[[package]]
+name = "clock"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "denial-clock",
+ "denial-look",
+ "denial-look-gpui",
+ "futures-lite",
+ "gpui",
+ "gpui_platform",
+ "libc",
+ "serde",
+ "serde_json",
+ "zbus 5.19.0",
+]
+
+[[package]]
+name = "clock-service"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "denial-clock",
+ "futures-lite",
+ "libc",
+ "serde",
+ "serde_json",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -1037,6 +1088,16 @@ name = "data-url"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
+
+[[package]]
+name = "denial-clock"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "zbus 5.19.0",
+]
 
 [[package]]
 name = "denial-contacts"
@@ -1389,6 +1450,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "files"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "denial-look",
+ "denial-look-gpui",
+ "futures-lite",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "libc",
+ "serde",
+ "serde_json",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1634,6 +1713,24 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gallery"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "denial-look",
+ "denial-look-gpui",
+ "futures-lite",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "libc",
+ "serde",
+ "serde_json",
+ "zbus 5.19.0",
 ]
 
 [[package]]

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Browser
+Comment=Browse the web
+Exec=/home/logix/.local/bin/browser
+Icon=org.denialwm.Browser
+Terminal=false
+Categories=Network;WebBrowser;
