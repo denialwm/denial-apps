@@ -9,8 +9,8 @@ use denial_look_gpui::{
     Icon, Item, color, control_fill, control_radius, grid_row, icon, island, island_list, solid,
 };
 use gpui::{
-    AnyElement, Context, Div, FontWeight, RenderImage, SharedString, Window, canvas, div, img,
-    prelude::*, px,
+    AnyElement, Context, Div, FontWeight, ListOffset, RenderImage, SharedString, Window, canvas,
+    div, img, prelude::*, px,
 };
 
 use crate::browser::Browser;
@@ -53,6 +53,26 @@ impl Browser {
             SHAPE
         };
         ((width - 2.0 * EDGE) * shape).round()
+    }
+
+    /// Scrolls to the current tab's card, for a zoom to have a place to go to.
+    /// The list cannot tell where a card is that it has not drawn yet.
+    pub(crate) fn reveal_card(&self, window: &Window) {
+        let Some(at) = self.tabs.iter().position(|tab| tab.id == self.current) else {
+            return;
+        };
+        let (item_ix, offset) = middle(
+            at / self.columns,
+            self.tab_list.item_count(),
+            HEADER + self.picture_height + EDGE,
+            self.screen_top(),
+            GESTURE_INSET + ISLAND_GAP,
+            window.viewport_size().height.into(),
+        );
+        self.tab_list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(offset),
+        });
     }
 
     pub(crate) fn tabs_screen(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -242,5 +262,44 @@ impl Browser {
                     .child(SharedString::from(letter.to_uppercase()))
             }
         }
+    }
+}
+
+/// The row a list of `rows`, each `height` high, starts with in a window `view`
+/// high for `row` to be in the middle, and how much of that one is above it.
+/// `top` and `bottom` are what the list leaves free at its ends.
+fn middle(row: usize, rows: usize, height: f32, top: f32, bottom: f32, view: f32) -> (usize, f32) {
+    let step = height + ISLAND_GAP;
+    let all = top + rows as f32 * step - ISLAND_GAP + bottom;
+    let wanted = row as f32 * step + (top + height - view) / 2.0;
+    let scroll = wanted.min(all - view).max(0.0);
+    // The first row has `top` over it, the others the gap.
+    let past = scroll - top - height;
+    if past < 0.0 {
+        return (0, scroll);
+    }
+    let first = (past / step).floor();
+    (first as usize + 1, past - first * step)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_is_scrolled_to_the_middle() {
+        let height = 200.0 - ISLAND_GAP;
+        let at = |row, rows| middle(row, rows, height, 100.0, 20.0, 800.0);
+        // All fit, or it is near the start.
+        assert_eq!(at(1, 2), (0, 0.0));
+        assert_eq!(at(1, 20), (0, 0.0));
+        // Its middle is that of what is under the bar.
+        let (first, above) = at(10, 20);
+        let place = 100.0 + 10.0 * 200.0 - (100.0 + first as f32 * 200.0 - ISLAND_GAP + above);
+        assert_eq!(place + height / 2.0, 450.0);
+        // The last one is over the end.
+        let (first, above) = at(19, 20);
+        let place = 20.0 * 200.0 - (first as f32 * 200.0 + above);
+        assert_eq!(place + 20.0, 800.0);
     }
 }

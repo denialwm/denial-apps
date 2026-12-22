@@ -50,7 +50,7 @@ pub fn sites() -> Rc<[Site]> {
                 name: $name,
                 url: $url,
                 icon: Arc::new(Image::from_bytes(
-                    ImageFormat::Png,
+                    ImageFormat::PNG,
                     include_bytes!(concat!("../sites/", $file, ".png")).to_vec(),
                 )),
                 inset: $inset,

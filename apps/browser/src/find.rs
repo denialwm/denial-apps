@@ -88,7 +88,7 @@ impl Browser {
             self.press(id, cx, move |this, _, _| this.find_on(before))
                 .child(
                     icon(Icon::Chevron, px(20.), solid(self.look.palette.foreground))
-                        .with_transformation(gpui::Transformation::rotate(gpui::percentage(turn))),
+                        .with_transformation(gpui::Transformation::rotate(gpui::turns(turn))),
                 )
         };
         row.child(

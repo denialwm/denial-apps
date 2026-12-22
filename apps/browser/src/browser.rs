@@ -121,6 +121,8 @@ pub struct Browser {
     drop_hero: bool,
     pub(crate) columns: usize,
     pub(crate) picture_height: f32,
+    /// The current tab's card comes into sight with the next frame.
+    reveal: bool,
     menu: Option<AnyWindowHandle>,
     /// What is said at the bottom, and what takes it away.
     notice: Option<(AnyWindowHandle, Act)>,
@@ -277,6 +279,7 @@ impl Browser {
             drop_hero: false,
             columns,
             picture_height: 0.0,
+            reveal: false,
             menu: None,
             notice: None,
             notice_goes: Task::ready(()),
@@ -811,9 +814,7 @@ impl Browser {
         self.hero = Some(hero);
         self.editing = false;
         self.go(View::Tabs, cx);
-        if let Some(at) = self.tabs.iter().position(|tab| tab.id == self.current) {
-            self.tab_list.scroll_to_reveal_item(at / self.columns);
-        }
+        self.reveal = true;
     }
 
     /// Has Firefox draw the page for its card, unless it just did.
@@ -1080,8 +1081,7 @@ impl Browser {
         }
         self.tabs_changed(cx);
         if from_tabs {
-            self.tab_list
-                .scroll_to_reveal_item((self.tabs.len() - 1) / self.columns);
+            self.reveal = true;
             self.zoom_in(self.current, window, cx);
         } else {
             self.select(self.current, window, cx);
@@ -1552,7 +1552,7 @@ impl Browser {
         self.press("menu", cx, |this, window, cx| this.open_menu(window, cx))
             .child(
                 icon(Icon::More, px(ICON), foreground)
-                    .with_transformation(Transformation::rotate(gpui::percentage(0.25))),
+                    .with_transformation(Transformation::rotate(gpui::turns(0.25))),
             )
     }
 
@@ -1961,6 +1961,9 @@ impl Render for Browser {
         if self.picture_height != picture_height {
             self.picture_height = picture_height;
             self.tab_list.remeasure();
+        }
+        if std::mem::take(&mut self.reveal) {
+            self.reveal_card(window);
         }
         self.advance_hero(window, cx);
         if self.view != View::Tabs {
