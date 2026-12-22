@@ -1,0 +1,1883 @@
+//! The Files window: coordinates state, responsive desktop/mobile layout,
+//! virtual lists inside a `.cached(...)` `Screens` view, live inotify folder
+//! watching, debounced recursive search, thumbnails, previews, keyboard
+//! shortcuts, and file transfer operations.
+
+mod chrome;
+mod content;
+mod parts;
+mod preview;
+mod sheet;
+mod sidebar;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use denial_look::mobile::{TAB_BAR, content_bottom};
+use denial_look::words::{fill, tr};
+use denial_look::{Look, SettingsWatch, Tween, decelerate, ease_out_cubic, motion};
+use denial_look_gpui::input::{Submitted, TextInput};
+use denial_look_gpui::{backing, grid_rows, keep_count, list_state, solid};
+use gpui::{
+    AnyElement, AnyView, App, AsyncApp, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
+    Focusable, Font, KeyboardInset, ListState, RenderImage, ScrollHandle, SharedString,
+    StyleRefinement, Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
+};
+
+use crate::model::{
+    Entry, Location, Mount, Place, Preferences, SortField, ViewMode, breadcrumbs, expand_path,
+    format_size, home_dir, mounts, shown_path, sort_indices, user_places, volume_free_label,
+};
+use crate::ops::{self, TransferKind};
+use crate::thumbs::{self, Loaded as ThumbLoaded, Request as ThumbRequest};
+use crate::watch::FolderWatch;
+use preview::PreviewState;
+pub use sheet::Sheet;
+use sheet::{Transfer, TransferDone};
+use sidebar::SIDEBAR_WIDTH;
+
+actions!(
+    files,
+    [
+        Back,
+        GoBack,
+        GoForward,
+        GoUp,
+        ToggleHidden,
+        FocusSearch,
+        EditPath,
+        NewFolder,
+        CopyItems,
+        CutItems,
+        PasteItems,
+        SelectAllItems,
+        RenameItem,
+        TrashItems,
+        DeletePermanent,
+        Refresh,
+        PreviewItem,
+        OpenSelected,
+        MoveUp,
+        MoveDown,
+        MoveLeft,
+        MoveRight,
+    ]
+);
+
+/// Viewport width breakpoint between mobile single-pane and desktop two-pane.
+const WIDE_MIN_WIDTH: f32 = 780.0;
+/// Debounce delay before launching a recursive search while typing.
+const SEARCH_SETTLE: Duration = Duration::from_millis(160);
+/// Maximum decoded thumbnails kept in RAM at once.
+const MAX_RAM_THUMBS: usize = 300;
+const NOTICE_DURATION: Duration = Duration::from_millis(motion::NOTICE);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MobileTab {
+    Browse,
+    Files,
+    Recent,
+}
+
+impl MobileTab {
+    pub fn index(self) -> usize {
+        match self {
+            MobileTab::Browse => 0,
+            MobileTab::Files => 1,
+            MobileTab::Recent => 2,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum FileClipboard {
+    Copy(Vec<PathBuf>),
+    Cut(Vec<PathBuf>),
+}
+
+impl FileClipboard {
+    pub fn paths(&self) -> &[PathBuf] {
+        match self {
+            FileClipboard::Copy(paths) | FileClipboard::Cut(paths) => paths,
+        }
+    }
+}
+
+/// On-screen keyboard inset animated with the shell's timing.
+struct Keyboard {
+    from: f32,
+    to: f32,
+    motion: Tween,
+}
+
+impl Keyboard {
+    fn height(&self, now: Instant) -> f32 {
+        denial_look::lerp(
+            self.from,
+            self.to,
+            ease_out_cubic(self.motion.progress(now)),
+        )
+    }
+
+    fn running(&self, now: Instant) -> bool {
+        self.motion.running(now)
+    }
+}
+
+/// Horizontal slide animation between mobile tabs.
+pub struct TabMove {
+    pub from: usize,
+    pub to: usize,
+    pub leaving: MobileTab,
+    pub clock: Tween,
+}
+
+impl TabMove {
+    pub fn done(&self, now: Instant) -> f32 {
+        decelerate(self.clock.progress(now))
+    }
+}
+
+pub struct Files {
+    look: Rc<Look>,
+    font: Font,
+    focus_handle: FocusHandle,
+    wide: bool,
+    viewport_width: f32,
+    viewport_height: f32,
+    status_top: f32,
+    keyboard: Keyboard,
+
+    home: PathBuf,
+    location: Location,
+    history_back: Vec<Location>,
+    history_forward: Vec<Location>,
+    places: Vec<Place>,
+    mounts: Vec<Mount>,
+    trash_count: usize,
+    free_label: Option<SharedString>,
+    breadcrumbs: Vec<(SharedString, PathBuf)>,
+    mobile_tab: MobileTab,
+    moving: Option<TabMove>,
+
+    entries: Vec<Entry>,
+    shown: Vec<usize>,
+    loading: bool,
+    error: Option<SharedString>,
+    grid_columns: usize,
+    status_summary: SharedString,
+
+    selected: HashSet<PathBuf>,
+    focused_index: Option<usize>,
+    selection_mode: bool,
+    pending_select: Option<PathBuf>,
+
+    searching: bool,
+    search_input: Entity<TextInput>,
+    search_query: String,
+    search_hits: Vec<Entry>,
+    search_shown: Vec<usize>,
+    search_busy: bool,
+    search_cancel: Arc<AtomicBool>,
+
+    editing_path: bool,
+    path_input: Entity<TextInput>,
+
+    prefs: Preferences,
+    clipboard: Option<FileClipboard>,
+
+    inspector_open: bool,
+    preview: PreviewState,
+    folder_stats_cancel: Arc<AtomicBool>,
+
+    thumb_tx: async_channel::Sender<ThumbRequest>,
+    thumbnails: HashMap<PathBuf, Arc<RenderImage>>,
+    thumb_order: VecDeque<PathBuf>,
+    thumb_pending: HashSet<PathBuf>,
+    thumb_failed: HashSet<PathBuf>,
+    thumb_wanted: RefCell<Vec<PathBuf>>,
+
+    list_state: ListState,
+    grid_state: ListState,
+    sidebar_scroll: ScrollHandle,
+    browse_scroll: ScrollHandle,
+    breadcrumb_scroll: ScrollHandle,
+    screens: Entity<Screens>,
+
+    sheet: Option<Sheet>,
+    sheet_motion: Option<Tween>,
+    sheet_input: Entity<TextInput>,
+    sheet_error: Option<SharedString>,
+    transfer: Option<Entity<Transfer>>,
+    notice: Option<(SharedString, bool, Instant)>,
+
+    _settings: Task<()>,
+    _thumbs: Task<()>,
+    _load: Task<()>,
+    _watch: Task<()>,
+    _search: Task<()>,
+    _places: Task<()>,
+    _folder_stats: Task<()>,
+    _notice_timer: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for Files {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Files {
+    pub fn new(initial: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let look = Look::load();
+        let font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
+        let prefs = Preferences::load();
+        let home = home_dir();
+
+        let search_input = cx.new(|cx| {
+            let mut input = TextInput::new(tr("Search files"), &look, 1, cx);
+            input.set_text_size(15.0, cx);
+            input
+        });
+        let path_input = cx.new(|cx| {
+            let mut input = TextInput::new(tr("Enter path"), &look, 1, cx);
+            input.set_text_size(14.0, cx);
+            input
+        });
+        let sheet_input = cx.new(|cx| {
+            let mut input = TextInput::new(tr("Name"), &look, 1, cx);
+            input.set_text_size(15.0, cx);
+            input
+        });
+
+        let mut subscriptions = vec![
+            cx.observe(&search_input, |this, _, cx| this.on_search_changed(cx)),
+            cx.observe(&sheet_input, |this, _, cx| {
+                if this.sheet_error.is_some() {
+                    this.sheet_error = None;
+                }
+                cx.notify();
+            }),
+            cx.subscribe_in(&path_input, window, |this, _, _: &Submitted, window, cx| {
+                this.submit_path_edit(window, cx);
+            }),
+            cx.subscribe_in(&sheet_input, window, |this, _, _: &Submitted, window, cx| {
+                this.submit_sheet_input(window, cx);
+            }),
+        ];
+
+        if window.handle_keyboard_inset() {
+            subscriptions.push(cx.observe_keyboard_inset(window, |this, window, cx| {
+                this.keyboard_moved(window.keyboard_inset(), window, cx);
+            }));
+        }
+        let (status_top, insets) =
+            denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
+        subscriptions.extend(insets);
+
+        let (start_folder, pending_select) = match initial {
+            Some(path) if path.is_dir() => (path, None),
+            Some(path) if path.parent().is_some_and(Path::is_dir) => {
+                let parent = path.parent().unwrap().to_path_buf();
+                (parent, Some(path))
+            }
+            _ => (home.clone(), None),
+        };
+
+        let (thumb_tx, thumb_rx) = thumbs::spawn();
+        let viewport = window.viewport_size();
+        let vw = f32::from(viewport.width);
+        let vh = f32::from(viewport.height);
+        let wide = vw >= WIDE_MIN_WIDTH;
+        let start_crumbs = breadcrumbs(&start_folder, &home);
+        let keyboard = Keyboard {
+            from: 0.0,
+            to: 0.0,
+            motion: look.tween(0),
+        };
+
+        let mut view = Self {
+            look: Rc::new(look),
+            font,
+            focus_handle: cx.focus_handle(),
+            wide,
+            viewport_width: vw,
+            viewport_height: vh,
+            status_top,
+            keyboard,
+
+            home: home.clone(),
+            location: Location::Folder(start_folder.clone()),
+            history_back: Vec::new(),
+            history_forward: Vec::new(),
+            places: Vec::new(),
+            mounts: Vec::new(),
+            trash_count: 0,
+            free_label: None,
+            breadcrumbs: start_crumbs,
+            mobile_tab: MobileTab::Files,
+            moving: None,
+
+            entries: Vec::new(),
+            shown: Vec::new(),
+            loading: true,
+            error: None,
+            grid_columns: Self::grid_columns_for(if wide { vw - SIDEBAR_WIDTH } else { vw }),
+            status_summary: SharedString::default(),
+
+            selected: HashSet::new(),
+            focused_index: None,
+            selection_mode: false,
+            pending_select,
+
+            searching: false,
+            search_input,
+            search_query: String::new(),
+            search_hits: Vec::new(),
+            search_shown: Vec::new(),
+            search_busy: false,
+            search_cancel: Arc::new(AtomicBool::new(false)),
+
+            editing_path: false,
+            path_input,
+
+            prefs,
+            clipboard: None,
+
+            inspector_open: false,
+            preview: PreviewState::default(),
+            folder_stats_cancel: Arc::new(AtomicBool::new(false)),
+
+            thumb_tx,
+            thumbnails: HashMap::new(),
+            thumb_order: VecDeque::new(),
+            thumb_pending: HashSet::new(),
+            thumb_failed: HashSet::new(),
+            thumb_wanted: RefCell::new(Vec::new()),
+
+            list_state: list_state(0),
+            grid_state: list_state(0),
+            sidebar_scroll: ScrollHandle::new(),
+            browse_scroll: ScrollHandle::new(),
+            breadcrumb_scroll: ScrollHandle::new(),
+            screens: {
+                let entity = cx.entity();
+                cx.new(|cx| {
+                    cx.observe(&entity, |_, _, cx| cx.notify()).detach();
+                    Screens {
+                        files: entity.downgrade(),
+                    }
+                })
+            },
+
+            sheet: None,
+            sheet_motion: None,
+            sheet_input,
+            sheet_error: None,
+            transfer: None,
+            notice: None,
+
+            _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
+            _thumbs: cx.spawn(async move |this, cx| Self::follow_thumbs(this, thumb_rx, cx).await),
+            _load: Task::ready(()),
+            _watch: Task::ready(()),
+            _search: Task::ready(()),
+            _places: Task::ready(()),
+            _folder_stats: Task::ready(()),
+            _notice_timer: Task::ready(()),
+            _subscriptions: subscriptions,
+        };
+
+        view.refresh_places(cx);
+        view.load_location(false, cx);
+        view
+    }
+
+    async fn follow_settings(this: WeakEntity<Self>, cx: &mut AsyncApp) {
+        let mut watch = match SettingsWatch::new() {
+            Ok(watch) => watch,
+            Err(error) => return eprintln!("files: following Denial's settings: {error}"),
+        };
+        loop {
+            if let Err(error) = watch.changed().await {
+                return eprintln!("files: following Denial's settings: {error}");
+            }
+            let look = cx.background_spawn(async { Look::load() }).await;
+            let ok = this.update(cx, |view, cx| {
+                view.font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
+                view.search_input.update(cx, |i, cx| i.restyle(&look, cx));
+                view.path_input.update(cx, |i, cx| i.restyle(&look, cx));
+                view.sheet_input.update(cx, |i, cx| i.restyle(&look, cx));
+                view.look = Rc::new(look);
+                if let Some(transfer) = &view.transfer {
+                    let look = view.look.clone();
+                    transfer.update(cx, |t, cx| {
+                        t.look = look;
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            });
+            if ok.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn follow_thumbs(
+        this: WeakEntity<Self>,
+        rx: async_channel::Receiver<ThumbLoaded>,
+        cx: &mut AsyncApp,
+    ) {
+        while let Ok(event) = rx.recv().await {
+            let ok = this.update(cx, |view, cx| match event {
+                ThumbLoaded::Thumbnail(path, image) => {
+                    view.thumb_pending.remove(&path);
+                    view.insert_thumbnail(path, image);
+                    cx.notify();
+                }
+                ThumbLoaded::ThumbnailFailed(path) => {
+                    view.thumb_pending.remove(&path);
+                    view.thumb_failed.insert(path);
+                }
+                ThumbLoaded::Preview {
+                    path,
+                    image,
+                    width,
+                    height,
+                } => {
+                    if view.preview.path() == Some(&path) {
+                        view.preview.image = Some((image, width, height));
+                        view.preview.image_loading = false;
+                        cx.notify();
+                    }
+                }
+                ThumbLoaded::PreviewFailed(path) => {
+                    if view.preview.path() == Some(&path) {
+                        view.preview.image_loading = false;
+                        cx.notify();
+                    }
+                }
+                ThumbLoaded::Text {
+                    path,
+                    text,
+                    truncated,
+                } => {
+                    if view.preview.path() == Some(&path) {
+                        view.preview.text = Some((text.into(), truncated));
+                        view.preview.text_loading = false;
+                        cx.notify();
+                    }
+                }
+                ThumbLoaded::TextFailed(path) => {
+                    if view.preview.path() == Some(&path) {
+                        view.preview.text_loading = false;
+                        cx.notify();
+                    }
+                }
+            });
+            if ok.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn insert_thumbnail(&mut self, path: PathBuf, image: Arc<RenderImage>) {
+        if self.thumbnails.insert(path.clone(), image).is_none() {
+            self.thumb_order.push_back(path);
+            while self.thumb_order.len() > MAX_RAM_THUMBS {
+                if let Some(oldest) = self.thumb_order.pop_front() {
+                    self.thumbnails.remove(&oldest);
+                }
+            }
+        }
+    }
+
+    pub(super) fn flush_thumbs(&mut self) {
+        let wanted: Vec<PathBuf> = self.thumb_wanted.borrow_mut().drain(..).collect();
+        for path in wanted {
+            if !self.thumbnails.contains_key(&path)
+                && !self.thumb_failed.contains(&path)
+                && self.thumb_pending.insert(path.clone())
+            {
+                let _ = self.thumb_tx.try_send(ThumbRequest::Thumbnail(path));
+            }
+        }
+    }
+
+    fn keyboard_moved(
+        &mut self,
+        inset: KeyboardInset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = Instant::now();
+        let current = self.keyboard.height(now);
+        let to = f32::from(inset.height);
+        if to == 0.0 && current > 0.0 && self.is_typing(window, cx) {
+            window.focus(&self.focus_handle, cx);
+        }
+        self.keyboard = Keyboard {
+            from: current,
+            to,
+            motion: self.look.tween(inset.duration.as_millis() as u64),
+        };
+        cx.notify();
+    }
+
+    fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        self.search_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.path_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.sheet_input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    pub fn open_external_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if path.is_dir() {
+            self.navigate(Location::Folder(path), cx);
+        } else if let Some(parent) = path.parent() {
+            self.pending_select = Some(path.clone());
+            self.navigate(Location::Folder(parent.to_path_buf()), cx);
+        }
+        if !self.wide {
+            self.mobile_tab = MobileTab::Files;
+        }
+    }
+
+    fn refresh_places(&mut self, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        self._places = cx.spawn(async move |this, cx| {
+            let (places, mounts, trash) = cx
+                .background_spawn(async move {
+                    (user_places(&home), mounts(&home), ops::trash_count())
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.places = places;
+                view.mounts = mounts;
+                view.trash_count = trash;
+                cx.notify();
+            });
+        });
+    }
+
+    pub(super) fn navigate(&mut self, target: Location, cx: &mut Context<Self>) {
+        if self.location == target && !self.searching {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.location, target);
+        if previous != self.location {
+            self.history_back.push(previous);
+            if self.history_back.len() > 64 {
+                self.history_back.remove(0);
+            }
+            self.history_forward.clear();
+        }
+        self.after_location_change(cx);
+    }
+
+    pub(super) fn open_from_sidebar(&mut self, target: Location, cx: &mut Context<Self>) {
+        if !self.wide {
+            self.mobile_tab = match target {
+                Location::Recent => MobileTab::Recent,
+                Location::Folder(_) | Location::Trash => MobileTab::Files,
+            };
+        }
+        self.navigate(target, cx);
+    }
+
+    fn after_location_change(&mut self, cx: &mut Context<Self>) {
+        self.cancel_search_internal(cx);
+        self.editing_path = false;
+        self.selected.clear();
+        self.focused_index = None;
+        self.selection_mode = false;
+        self.error = None;
+        self.breadcrumbs = match &self.location {
+            Location::Folder(path) => breadcrumbs(path, &self.home),
+            Location::Recent | Location::Trash => Vec::new(),
+        };
+        let _ = self.thumb_tx.try_send(ThumbRequest::ClearThumbnails);
+        self.thumb_pending.clear();
+        self.load_location(false, cx);
+    }
+
+    pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
+        self.refresh_places(cx);
+        self.load_location(true, cx);
+    }
+
+    fn load_location(&mut self, keep_existing: bool, cx: &mut Context<Self>) {
+        let location = self.location.clone();
+        let home = self.home.clone();
+        if !keep_existing {
+            self.entries.clear();
+            self.shown.clear();
+            self.loading = true;
+            self.sync_list_counts(true);
+        }
+        self.error = None;
+
+        // Start inotify watcher for real directories and Trash/files.
+        let watch_path = match &location {
+            Location::Folder(path) => Some(path.clone()),
+            Location::Trash => ops::trash_root().map(|r| r.join("files")),
+            Location::Recent => None,
+        };
+        self.start_watcher(watch_path, cx);
+
+        self._load = cx.spawn(async move |this, cx| {
+            let loc = location.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let free = loc.folder().and_then(volume_free_label);
+                    let entries = match &loc {
+                        Location::Folder(path) => ops::read_directory(path),
+                        Location::Recent => Ok(ops::read_recent(&home)),
+                        Location::Trash => Ok(ops::read_trash(&home)),
+                    };
+                    (entries, free)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.location != location {
+                    return;
+                }
+                view.loading = false;
+                view.free_label = result.1;
+                match result.0 {
+                    Ok(entries) => {
+                        view.entries = entries;
+                        view.error = None;
+                        view.restock(!keep_existing);
+                        if let Some(pending) = view.pending_select.take()
+                            && view.entries.iter().any(|e| e.path == pending)
+                        {
+                            view.selected.clear();
+                            view.selected.insert(pending.clone());
+                            view.focused_index = view
+                                .shown
+                                .iter()
+                                .position(|&ix| view.entries[ix].path == pending);
+                            view.restock_status();
+                        } else {
+                            let existing: HashSet<&PathBuf> =
+                                view.entries.iter().map(|e| &e.path).collect();
+                            view.selected.retain(|p| existing.contains(p));
+                            view.restock_status();
+                        }
+                    }
+                    Err(error) => {
+                        view.entries.clear();
+                        view.shown.clear();
+                        view.error = Some(error.into());
+                        view.sync_list_counts(true);
+                        view.restock_status();
+                    }
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn start_watcher(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(folder) = folder else {
+            self._watch = Task::ready(());
+            return;
+        };
+        self._watch = cx.spawn(async move |this, cx| {
+            let mut watch = match FolderWatch::new(&folder) {
+                Ok(w) => w,
+                Err(_) => return,
+            };
+            while watch.changed().await.is_ok() {
+                let updated = this.update(cx, |view, cx| {
+                    let still_here = match &view.location {
+                        Location::Folder(p) => p == &folder,
+                        Location::Trash => {
+                            ops::trash_root().is_some_and(|r| r.join("files") == folder)
+                        }
+                        Location::Recent => false,
+                    };
+                    if still_here {
+                        view.load_location(true, cx);
+                        view.refresh_places(cx);
+                    }
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Recomputes `shown` (filtered + sorted), virtual list counts, and status
+    /// summary. Called ONLY when data, sort, hidden toggle, or view changes.
+    fn restock(&mut self, reset_scroll: bool) {
+        let preserve_order = matches!(self.location, Location::Recent | Location::Trash);
+        let mut shown: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| preserve_order || self.prefs.show_hidden || !e.hidden)
+            .map(|(ix, _)| ix)
+            .collect();
+        if !preserve_order {
+            sort_indices(&self.entries, &mut shown, self.prefs.sort);
+        }
+        self.shown = shown;
+        self.sync_list_counts(reset_scroll);
+        self.restock_status();
+    }
+
+    fn restock_search(&mut self) {
+        let mut shown: Vec<usize> = (0..self.search_hits.len()).collect();
+        sort_indices(&self.search_hits, &mut shown, self.prefs.sort);
+        self.search_shown = shown;
+        self.sync_list_counts(true);
+        self.restock_status();
+    }
+
+    fn sync_list_counts(&self, reset_scroll: bool) {
+        let count = self.active_shown().len();
+        let has_mobile_crumbs =
+            !self.wide && !self.searching && matches!(self.location, Location::Folder(_));
+        let extra = usize::from(has_mobile_crumbs);
+        let list_count = count + extra;
+        let grid_count = grid_rows(count, self.grid_columns.max(2)) + extra;
+        if reset_scroll {
+            self.list_state.reset(list_count);
+            self.grid_state.reset(grid_count);
+        } else {
+            keep_count(&self.list_state, list_count);
+            keep_count(&self.grid_state, grid_count);
+        }
+    }
+
+    fn restock_status(&mut self) {
+        let entries = self.active_entries();
+        let shown = self.active_shown();
+        if !self.selected.is_empty() {
+            let mut bytes = 0u64;
+            let mut count = 0usize;
+            for &ix in shown {
+                let e = &entries[ix];
+                if self.selected.contains(&e.path) {
+                    count += 1;
+                    bytes = bytes.saturating_add(e.size);
+                }
+            }
+            self.status_summary = if bytes > 0 {
+                fill(
+                    "{count} selected · {size}",
+                    &[
+                        ("count", &count.to_string()),
+                        ("size", &format_size(bytes)),
+                    ],
+                )
+                .into()
+            } else {
+                fill("{count} selected", &[("count", &count.to_string())]).into()
+            };
+        } else {
+            let total_bytes: u64 = shown.iter().map(|&ix| entries[ix].size).sum();
+            self.status_summary = if total_bytes > 0 {
+                fill(
+                    "{count} items · {size}",
+                    &[
+                        ("count", &shown.len().to_string()),
+                        ("size", &format_size(total_bytes)),
+                    ],
+                )
+                .into()
+            } else {
+                fill("{count} items", &[("count", &shown.len().to_string())]).into()
+            };
+        }
+    }
+
+    pub(super) fn active_entries(&self) -> &[Entry] {
+        if self.searching {
+            &self.search_hits
+        } else {
+            &self.entries
+        }
+    }
+
+    pub(super) fn active_shown(&self) -> &[usize] {
+        if self.searching {
+            &self.search_shown
+        } else {
+            &self.shown
+        }
+    }
+
+    pub(super) fn is_cut(&self, path: &Path) -> bool {
+        matches!(&self.clipboard, Some(FileClipboard::Cut(paths)) if paths.iter().any(|p| p == path))
+    }
+
+    pub(super) fn selected_paths(&self) -> Vec<PathBuf> {
+        let entries = self.active_entries();
+        self.active_shown()
+            .iter()
+            .filter_map(|&ix| {
+                let path = &entries[ix].path;
+                self.selected.contains(path).then(|| path.clone())
+            })
+            .collect()
+    }
+
+    // --- Navigation & Tabs ---
+
+    pub(super) fn go_history_back(&mut self, cx: &mut Context<Self>) {
+        let Some(prev) = self.history_back.pop() else {
+            return;
+        };
+        let current = std::mem::replace(&mut self.location, prev);
+        self.history_forward.push(current);
+        self.after_location_change(cx);
+    }
+
+    pub(super) fn go_history_forward(&mut self, cx: &mut Context<Self>) {
+        let Some(next) = self.history_forward.pop() else {
+            return;
+        };
+        let current = std::mem::replace(&mut self.location, next);
+        self.history_back.push(current);
+        self.after_location_change(cx);
+    }
+
+    pub(super) fn go_up(&mut self, cx: &mut Context<Self>) {
+        let Some(parent) = self.location.folder().and_then(Path::parent) else {
+            return;
+        };
+        self.navigate(Location::Folder(parent.to_path_buf()), cx);
+    }
+
+    pub(super) fn go_back_or_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.history_back.is_empty() {
+            self.go_history_back(cx);
+        } else if self.location.folder().and_then(Path::parent).is_some() {
+            self.go_up(cx);
+        } else {
+            window.remove_window();
+        }
+    }
+
+    pub(super) fn switch_mobile_tab(&mut self, tab: MobileTab, cx: &mut Context<Self>) {
+        if self.mobile_tab == tab {
+            return;
+        }
+        let from = self.mobile_tab.index();
+        let to = tab.index();
+        let leaving = self.mobile_tab;
+        self.mobile_tab = tab;
+        self.moving = Some(TabMove {
+            from,
+            to,
+            leaving,
+            clock: self.look.tween(motion::SLIDE),
+        });
+        if tab == MobileTab::Recent && self.location != Location::Recent {
+            self.navigate(Location::Recent, cx);
+        } else if tab == MobileTab::Files && self.location == Location::Recent {
+            let folder = self
+                .history_back
+                .iter()
+                .rev()
+                .find_map(|loc| loc.folder().map(PathBuf::from))
+                .unwrap_or_else(|| self.home.clone());
+            self.navigate(Location::Folder(folder), cx);
+        } else if tab == MobileTab::Browse {
+            self.refresh_places(cx);
+        }
+        cx.notify();
+    }
+
+    // --- Selection & Entry Interaction ---
+
+    pub(super) fn click_entry(
+        &mut self,
+        shown_ix: usize,
+        entry: Entry,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        let touch = matches!(event, ClickEvent::Touch(_));
+        if self.wide && !touch && !self.selection_mode {
+            let mods = event.modifiers();
+            if mods.control {
+                if !self.selected.remove(&entry.path) {
+                    self.selected.insert(entry.path.clone());
+                }
+                self.focused_index = Some(shown_ix);
+            } else if mods.shift
+                && let Some(anchor) = self.focused_index
+            {
+                let (lo, hi) = if anchor <= shown_ix {
+                    (anchor, shown_ix)
+                } else {
+                    (shown_ix, anchor)
+                };
+                let entries = self.active_entries();
+                let range_paths: Vec<PathBuf> = self.active_shown()[lo..=hi]
+                    .iter()
+                    .map(|&entry_ix| entries[entry_ix].path.clone())
+                    .collect();
+                self.selected.clear();
+                self.selected.extend(range_paths);
+            } else {
+                self.selected.clear();
+                self.selected.insert(entry.path.clone());
+                self.focused_index = Some(shown_ix);
+            }
+            self.restock_status();
+            if self.inspector_open {
+                self.load_preview(entry.clone(), cx);
+            }
+            if event.click_count() >= 2 && !mods.control && !mods.shift {
+                self.open_entry(entry, cx);
+            } else {
+                cx.notify();
+            }
+        } else if self.selection_mode {
+            if !self.selected.remove(&entry.path) {
+                self.selected.insert(entry.path.clone());
+            }
+            self.restock_status();
+            cx.notify();
+        } else {
+            self.open_entry(entry, cx);
+        }
+    }
+
+    pub(super) fn open_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        if self.location == Location::Trash {
+            self.open_sheet(Sheet::Actions(entry), cx);
+            return;
+        }
+        if entry.is_dir {
+            self.navigate(Location::Folder(entry.path), cx);
+            return;
+        }
+        let fallback_entry = entry.clone();
+        let path = entry.path;
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { ops::open_path(&path) }).await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |view, cx| {
+                    let previewable = fallback_entry.can_thumbnail()
+                        || crate::model::is_text_previewable(
+                            fallback_entry.kind,
+                            &fallback_entry.ext,
+                            &fallback_entry.name,
+                        );
+                    if previewable {
+                        view.inspect_entry(fallback_entry, cx);
+                    } else {
+                        view.show_notice(error, true, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn open_item_menu(
+        &mut self,
+        entry: Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        if !self.selected.contains(&entry.path) {
+            self.selected.clear();
+            self.selected.insert(entry.path.clone());
+            self.restock_status();
+        }
+        self.open_sheet(Sheet::Actions(entry), cx);
+    }
+
+    pub(super) fn enter_selection_mode(&mut self, initial: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.selection_mode = true;
+        if let Some(path) = initial {
+            self.selected.insert(path);
+        }
+        self.restock_status();
+        cx.notify();
+    }
+
+    pub(super) fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.selected.clear();
+        self.selection_mode = false;
+        self.restock_status();
+        cx.notify();
+    }
+
+    pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
+        let entries = self.active_entries();
+        let all: HashSet<PathBuf> = self
+            .active_shown()
+            .iter()
+            .map(|&ix| entries[ix].path.clone())
+            .collect();
+        self.selected = all;
+        self.restock_status();
+        cx.notify();
+    }
+
+    // --- Search & Path Edit ---
+
+    pub(super) fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.searching = true;
+        self.editing_path = false;
+        self.search_hits.clear();
+        self.search_shown.clear();
+        self.sync_list_counts(true);
+        let focus = self.search_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn stop_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_search_internal(cx);
+        window.focus(&self.focus_handle, cx);
+        self.sync_list_counts(true);
+        self.restock_status();
+        cx.notify();
+    }
+
+    fn cancel_search_internal(&mut self, cx: &mut Context<Self>) {
+        self.search_cancel.store(true, Ordering::Relaxed);
+        self._search = Task::ready(());
+        self.searching = false;
+        self.search_busy = false;
+        self.search_query.clear();
+        self.search_hits.clear();
+        self.search_shown.clear();
+        self.search_input.update(cx, |i, cx| i.clear(cx));
+    }
+
+    fn on_search_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.searching {
+            return;
+        }
+        let query = self.search_input.read(cx).text().trim().to_owned();
+        if query == self.search_query {
+            return;
+        }
+        self.search_query = query.clone();
+        self.search_cancel.store(true, Ordering::Relaxed);
+        if query.is_empty() {
+            self.search_hits.clear();
+            self.search_shown.clear();
+            self.search_busy = false;
+            self._search = Task::ready(());
+            self.sync_list_counts(true);
+            self.restock_status();
+            cx.notify();
+            return;
+        }
+        let Some(root) = self.location.folder().map(PathBuf::from) else {
+            return;
+        };
+        let show_hidden = self.prefs.show_hidden;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.search_cancel = cancel.clone();
+        self.search_busy = true;
+        self._search = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_SETTLE).await;
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let q = query.clone();
+            let hits = cx
+                .background_spawn(async move { ops::search_recursive(&root, &q, show_hidden, &cancel) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if !view.searching || view.search_query != query {
+                    return;
+                }
+                view.search_busy = false;
+                view.search_hits = hits;
+                view.restock_search();
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    pub(super) fn start_edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.location.folder() else {
+            return;
+        };
+        if !self.wide {
+            return self.open_go_to_path(window, cx);
+        }
+        let text = shown_path(folder, &self.home);
+        self.editing_path = true;
+        self.searching = false;
+        self.path_input.update(cx, |input, cx| input.set_text(text, cx));
+        let focus = self.path_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_path = false;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn submit_path_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.path_input.read(cx).text().to_owned();
+        let current = self.location.folder().unwrap_or(&self.home);
+        let resolved = expand_path(&raw, &self.home, current);
+        if resolved.is_dir() {
+            self.editing_path = false;
+            window.focus(&self.focus_handle, cx);
+            self.navigate(Location::Folder(resolved), cx);
+        } else {
+            self.show_notice(tr("Folder does not exist"), true, cx);
+        }
+    }
+
+    // --- View, Sort, Hidden, Bookmarks ---
+
+    pub(super) fn toggle_view_mode(&mut self, cx: &mut Context<Self>) {
+        self.prefs.view_mode = match self.prefs.view_mode {
+            ViewMode::List => ViewMode::Grid,
+            ViewMode::Grid => ViewMode::List,
+        };
+        self.prefs.save();
+        self.sync_list_counts(false);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
+        self.prefs.show_hidden = !self.prefs.show_hidden;
+        self.prefs.save();
+        self.restock(false);
+        cx.notify();
+    }
+
+    pub(super) fn pick_sort(&mut self, field: SortField, cx: &mut Context<Self>) {
+        if self.prefs.sort.field == field {
+            self.prefs.sort.ascending = !self.prefs.sort.ascending;
+        } else {
+            self.prefs.sort.field = field;
+            self.prefs.sort.ascending = !matches!(field, SortField::Modified | SortField::Size);
+        }
+        self.prefs.save();
+        if self.searching {
+            self.restock_search();
+        } else {
+            self.restock(false);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_sort_order(&mut self, cx: &mut Context<Self>) {
+        self.prefs.sort.ascending = !self.prefs.sort.ascending;
+        self.prefs.save();
+        if self.searching {
+            self.restock_search();
+        } else {
+            self.restock(false);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_folders_first(&mut self, cx: &mut Context<Self>) {
+        self.prefs.sort.folders_first = !self.prefs.sort.folders_first;
+        self.prefs.save();
+        if self.searching {
+            self.restock_search();
+        } else {
+            self.restock(false);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn add_bookmark(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.prefs.bookmarks.contains(&path) {
+            self.prefs.bookmarks.push(path);
+            self.prefs.save();
+            self.show_notice(tr("Added to bookmarks"), false, cx);
+        }
+    }
+
+    pub(super) fn remove_bookmark(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let before = self.prefs.bookmarks.len();
+        self.prefs.bookmarks.retain(|p| p != path);
+        if self.prefs.bookmarks.len() != before {
+            self.prefs.save();
+            self.show_notice(tr("Removed from bookmarks"), false, cx);
+        }
+    }
+
+    // --- Inspector / Preview ---
+
+    pub(super) fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        self.inspector_open = !self.inspector_open;
+        if self.inspector_open {
+            if let Some(entry) = self.first_selected_entry() {
+                self.load_preview(entry, cx);
+            }
+        } else {
+            self.close_inspector(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn inspect_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        self.inspector_open = true;
+        self.load_preview(entry, cx);
+    }
+
+    pub(super) fn close_inspector(&mut self, cx: &mut Context<Self>) {
+        self.inspector_open = false;
+        self.folder_stats_cancel.store(true, Ordering::Relaxed);
+        self.preview.clear();
+        cx.notify();
+    }
+
+    fn first_selected_entry(&self) -> Option<Entry> {
+        let entries = self.active_entries();
+        if let Some(idx) = self.focused_index
+            && let Some(&entry_ix) = self.active_shown().get(idx)
+            && self.selected.contains(&entries[entry_ix].path)
+        {
+            return Some(entries[entry_ix].clone());
+        }
+        self.active_shown()
+            .iter()
+            .find_map(|&ix| self.selected.contains(&entries[ix].path).then(|| entries[ix].clone()))
+    }
+
+    // --- Clipboard & Transfers ---
+
+    pub(super) fn set_clipboard(&mut self, clip: FileClipboard, cx: &mut Context<Self>) {
+        let count = clip.paths().len();
+        if count == 0 {
+            return;
+        }
+        let msg = match &clip {
+            FileClipboard::Copy(_) => fill("Copied {count} items", &[("count", &count.to_string())]),
+            FileClipboard::Cut(_) => fill("Ready to move {count} items", &[("count", &count.to_string())]),
+        };
+        // Also put the paths as plain text on the system clipboard.
+        let joined = clip
+            .paths()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        cx.write_to_clipboard(ClipboardItem::new_string(joined));
+        self.clipboard = Some(clip);
+        self.selection_mode = false;
+        self.show_notice(msg, false, cx);
+    }
+
+    pub(super) fn clear_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.clipboard = None;
+        cx.notify();
+    }
+
+    pub(super) fn copy_selected(&mut self, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        if !paths.is_empty() {
+            self.set_clipboard(FileClipboard::Copy(paths), cx);
+        }
+    }
+
+    pub(super) fn cut_selected(&mut self, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        if !paths.is_empty() {
+            self.set_clipboard(FileClipboard::Cut(paths), cx);
+        }
+    }
+
+    pub(super) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(dest) = self.location.folder().map(PathBuf::from) else {
+            return;
+        };
+        let Some(clip) = self.clipboard.clone() else {
+            return;
+        };
+        let (kind, sources) = match clip {
+            FileClipboard::Copy(paths) => (TransferKind::Copy, paths),
+            FileClipboard::Cut(paths) => (TransferKind::Move, paths),
+        };
+        if kind == TransferKind::Move {
+            self.clipboard = None;
+        }
+        self.start_transfer(kind, sources, Some(dest), cx);
+    }
+
+    pub(super) fn trash_selected(&mut self, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        if self.location == Location::Trash {
+            self.open_sheet(Sheet::ConfirmDelete(paths), cx);
+        } else {
+            self.selection_mode = false;
+            self.start_transfer(TransferKind::Trash, paths, None, cx);
+        }
+    }
+
+    pub(super) fn restore_selected(&mut self, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        if !paths.is_empty() {
+            self.selection_mode = false;
+            self.start_transfer(TransferKind::Restore, paths, None, cx);
+        }
+    }
+
+    pub(super) fn confirm_delete_selected(&mut self, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        if !paths.is_empty() {
+            self.open_sheet(Sheet::ConfirmDelete(paths), cx);
+        }
+    }
+
+    pub(super) fn start_transfer(
+        &mut self,
+        kind: TransferKind,
+        sources: Vec<PathBuf>,
+        destination: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.transfer.is_some() {
+            self.show_notice(tr("Another operation is already running"), true, cx);
+            return;
+        }
+        let look = self.look.clone();
+        let wide = self.wide;
+        let entity = cx.new(|cx| Transfer::start(look, wide, kind, sources, destination, cx));
+        cx.subscribe(&entity, |this, _, done: &TransferDone, cx| {
+            this.transfer = None;
+            if let Some(first) = done.outcome.created.first() {
+                this.pending_select = Some(first.clone());
+            }
+            if done.kind == TransferKind::Delete || done.kind == TransferKind::Trash {
+                this.selected.clear();
+            }
+            this.show_notice(
+                done.outcome.summary.clone(),
+                !done.outcome.ok && !done.outcome.cancelled,
+                cx,
+            );
+            this.reload(cx);
+        })
+        .detach();
+        self.transfer = Some(entity);
+        cx.notify();
+    }
+
+    // --- Modal Sheets ---
+
+    pub(super) fn open_sheet(&mut self, sheet: Sheet, cx: &mut Context<Self>) {
+        self.sheet = Some(sheet);
+        self.sheet_motion = Some(self.look.tween(motion::DIM));
+        self.sheet_error = None;
+        cx.notify();
+    }
+
+    pub(super) fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sheet = None;
+        self.sheet_motion = None;
+        self.sheet_error = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(super) fn open_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.location.folder().is_none() {
+            return;
+        }
+        self.sheet_input.update(cx, |input, cx| {
+            input.set_placeholder(tr("Folder name"), cx);
+            input.clear(cx);
+        });
+        self.open_sheet(Sheet::NewFolder, cx);
+        let focus = self.sheet_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    pub(super) fn open_new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.location.folder().is_none() {
+            return;
+        }
+        self.sheet_input.update(cx, |input, cx| {
+            input.set_placeholder(tr("File name"), cx);
+            input.clear(cx);
+        });
+        self.open_sheet(Sheet::NewFile, cx);
+        let focus = self.sheet_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    pub(super) fn open_rename(
+        &mut self,
+        entry: Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = entry.name.to_string();
+        self.sheet_input.update(cx, |input, cx| {
+            input.set_placeholder(tr("New name"), cx);
+            input.set_text(current, cx);
+        });
+        self.open_sheet(Sheet::Rename(entry), cx);
+        let focus = self.sheet_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    pub(super) fn open_go_to_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .location
+            .folder()
+            .map(|p| shown_path(p, &self.home))
+            .unwrap_or_else(|| "~".to_owned());
+        self.sheet_input.update(cx, |input, cx| {
+            input.set_placeholder(tr("Path"), cx);
+            input.set_text(current, cx);
+        });
+        self.open_sheet(Sheet::GoToPath, cx);
+        let focus = self.sheet_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    pub(super) fn submit_sheet_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheet.clone() else {
+            return;
+        };
+        let text = self.sheet_input.read(cx).text().to_owned();
+        match sheet {
+            Sheet::NewFolder => {
+                let Some(folder) = self.location.folder().map(PathBuf::from) else {
+                    return;
+                };
+                match ops::create_folder(&folder, &text) {
+                    Ok(created) => {
+                        self.pending_select = Some(created);
+                        self.close_sheet(window, cx);
+                        self.reload(cx);
+                    }
+                    Err(error) => {
+                        self.sheet_error = Some(error.into());
+                        cx.notify();
+                    }
+                }
+            }
+            Sheet::NewFile => {
+                let Some(folder) = self.location.folder().map(PathBuf::from) else {
+                    return;
+                };
+                match ops::create_file(&folder, &text) {
+                    Ok(created) => {
+                        self.pending_select = Some(created);
+                        self.close_sheet(window, cx);
+                        self.reload(cx);
+                    }
+                    Err(error) => {
+                        self.sheet_error = Some(error.into());
+                        cx.notify();
+                    }
+                }
+            }
+            Sheet::Rename(entry) => match ops::rename_entry(&entry.path, &text) {
+                Ok(renamed) => {
+                    self.pending_select = Some(renamed);
+                    self.close_sheet(window, cx);
+                    self.reload(cx);
+                }
+                Err(error) => {
+                    self.sheet_error = Some(error.into());
+                    cx.notify();
+                }
+            },
+            Sheet::GoToPath => {
+                let current = self.location.folder().unwrap_or(&self.home);
+                let target = expand_path(&text, &self.home, current);
+                if target.is_dir() {
+                    self.close_sheet(window, cx);
+                    self.navigate(Location::Folder(target), cx);
+                } else {
+                    self.sheet_error = Some(tr("Folder does not exist").into());
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn open_in_terminal(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move { ops::open_terminal(&folder) })
+                .await;
+            if let Err(error) = res {
+                let _ = this.update(cx, |view, cx| view.show_notice(error, true, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn show_notice(
+        &mut self,
+        text: impl Into<SharedString>,
+        is_error: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let until = Instant::now() + NOTICE_DURATION;
+        self.notice = Some((text.into(), is_error, until));
+        self._notice_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTICE_DURATION).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.notice.as_ref().is_some_and(|(_, _, exp)| *exp <= Instant::now()) {
+                    view.notice = None;
+                    cx.notify();
+                }
+            });
+        });
+        cx.notify();
+    }
+
+    // --- Keyboard Actions ---
+
+    fn action_back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(transfer) = &self.transfer {
+            transfer.update(cx, |t, cx| t.request_cancel(cx));
+            return;
+        }
+        if self.sheet.is_some() {
+            return self.close_sheet(window, cx);
+        }
+        if !self.wide && self.inspector_open {
+            return self.close_inspector(cx);
+        }
+        if self.editing_path {
+            return self.cancel_edit_path(window, cx);
+        }
+        if self.searching {
+            return self.stop_search(window, cx);
+        }
+        if self.selection_mode {
+            return self.clear_selection(cx);
+        }
+        if !self.selected.is_empty() && self.wide {
+            return self.clear_selection(cx);
+        }
+        if !self.wide {
+            if self.mobile_tab == MobileTab::Files && !self.history_back.is_empty() {
+                return self.go_history_back(cx);
+            }
+            if self.mobile_tab == MobileTab::Files
+                && self.location.folder().and_then(Path::parent).is_some()
+            {
+                return self.go_up(cx);
+            }
+            if self.mobile_tab != MobileTab::Browse {
+                return self.switch_mobile_tab(MobileTab::Browse, cx);
+            }
+            window.remove_window();
+        } else if self.inspector_open {
+            self.close_inspector(cx);
+        }
+    }
+
+    fn move_cursor(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.active_shown().len();
+        if len == 0 {
+            return;
+        }
+        let next = match self.focused_index {
+            Some(cur) => (cur as isize + delta).clamp(0, len as isize - 1) as usize,
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    len - 1
+                }
+            }
+        };
+        let entry = self.active_entries()[self.active_shown()[next]].clone();
+        self.focused_index = Some(next);
+        self.selected.clear();
+        self.selected.insert(entry.path.clone());
+        self.restock_status();
+        // Keep focused row/tile scrolled into view.
+        match self.prefs.view_mode {
+            ViewMode::List => self.list_state.scroll_to_reveal_item(next),
+            ViewMode::Grid => {
+                let row = next / self.grid_columns.max(2);
+                self.grid_state.scroll_to_reveal_item(row);
+            }
+        }
+        if self.inspector_open {
+            self.load_preview(entry, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn action_open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.first_selected_entry() {
+            self.open_entry(entry, cx);
+        }
+    }
+
+    fn action_rename(&mut self, _: &RenameItem, window: &mut Window, cx: &mut Context<Self>) {
+        if self.location == Location::Trash {
+            return;
+        }
+        if let Some(entry) = self.first_selected_entry() {
+            self.open_rename(entry, window, cx);
+        }
+    }
+
+    fn action_preview(&mut self, _: &PreviewItem, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.first_selected_entry() {
+            if self.inspector_open && self.preview.path() == Some(&entry.path) {
+                self.close_inspector(cx);
+            } else {
+                self.inspect_entry(entry, cx);
+            }
+        } else {
+            self.toggle_inspector(cx);
+        }
+    }
+}
+
+/// Cached view holding the main file browser screens underneath floating chrome,
+/// sheets, and transfer overlays (Rule 4 of `denial-apps/AGENTS.md`).
+struct Screens {
+    files: WeakEntity<Files>,
+}
+
+impl gpui::Render for Screens {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.files
+            .update(cx, |files, cx| files.render_screens(window, cx))
+            .unwrap_or_else(|_| div())
+    }
+}
+
+impl Files {
+    fn render_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let width = f32::from(window.viewport_size().width);
+        let now = Instant::now();
+
+        if self.wide {
+            let content_pane = div()
+                .id("desktop-content")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    if !this.selected.is_empty() {
+                        this.clear_selection(cx);
+                    }
+                }))
+                .child(self.desktop_top_bar(cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .relative()
+                        .child(self.file_view(
+                            self.desktop_content_top(),
+                            if self.clipboard.is_some()
+                                || (self.location == Location::Trash && !self.entries.is_empty())
+                            {
+                                84.0
+                            } else {
+                                16.0
+                            },
+                            cx,
+                        )),
+                )
+                .child(self.desktop_status_bar(cx));
+
+            return div()
+                .size_full()
+                .flex()
+                .child(self.desktop_sidebar(cx))
+                .child(content_pane)
+                .children(self.desktop_inspector(cx));
+        }
+
+        // Mobile single-pane layout with sliding tabs.
+        let render_tab = |this: &Self, tab: MobileTab, x: f32, id: &'static str, cx: &mut Context<Self>| {
+            let content: AnyElement = match tab {
+                MobileTab::Browse => {
+                    this.mobile_browse_screen(content_bottom(0.0, TAB_BAR, 0.0), cx)
+                }
+                MobileTab::Files | MobileTab::Recent => {
+                    this.file_view(this.mobile_screen_top(), this.mobile_list_bottom(), cx)
+                }
+            };
+            div()
+                .id(id)
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(x * width))
+                .w(px(width))
+                .child(content)
+        };
+
+        let mut layers = Vec::new();
+        if let Some(moving) = &self.moving {
+            let t = moving.done(now);
+            let side = if moving.to > moving.from { 1.0 } else { -1.0 };
+            layers.push(render_tab(self, moving.leaving, -side * t, "tab-leaving", cx));
+            layers.push(render_tab(
+                self,
+                self.mobile_tab,
+                side * (1.0 - t),
+                "tab-shown",
+                cx,
+            ));
+        } else {
+            layers.push(render_tab(self, self.mobile_tab, 0.0, "tab-shown", cx));
+        }
+        div().size_full().relative().children(layers)
+    }
+}
+
+impl gpui::Render for Files {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        let viewport = window.viewport_size();
+        let width = f32::from(viewport.width);
+        let height = f32::from(viewport.height);
+        self.viewport_width = width;
+        self.viewport_height = height;
+
+        let new_wide = width >= WIDE_MIN_WIDTH;
+        let content_width = if new_wide {
+            let inspector = if self.inspector_open {
+                preview::INSPECTOR_WIDTH
+            } else {
+                0.0
+            };
+            (width - SIDEBAR_WIDTH - inspector).max(260.0)
+        } else {
+            width
+        };
+        let new_cols = Self::grid_columns_for(content_width);
+        if new_wide != self.wide || new_cols != self.grid_columns {
+            self.wide = new_wide;
+            self.grid_columns = new_cols;
+            if let Some(transfer) = &self.transfer {
+                let wide = self.wide;
+                transfer.update(cx, |t, cx| {
+                    if t.wide != wide {
+                        t.wide = wide;
+                        cx.notify();
+                    }
+                });
+            }
+            self.sync_list_counts(false);
+            self.screens.update(cx, |_, cx| cx.notify());
+        }
+
+        if self
+            .moving
+            .as_ref()
+            .is_some_and(|m| !m.clock.running(now))
+        {
+            self.moving = None;
+            self.screens.update(cx, |_, cx| cx.notify());
+        } else if self.moving.is_some() {
+            self.screens.update(cx, |_, cx| cx.notify());
+        }
+        if self
+            .sheet_motion
+            .is_some_and(|tween| !tween.running(now))
+        {
+            self.sheet_motion = None;
+        }
+        if self.notice.as_ref().is_some_and(|(_, _, exp)| *exp <= now) {
+            self.notice = None;
+        }
+
+        let animating = self.moving.is_some()
+            || self.sheet_motion.is_some()
+            || self.keyboard.running(now);
+        denial_look_gpui::motion::drive(window, animating);
+
+        let typing = self.is_typing(window, cx);
+        let look = self.look.clone();
+
+        div()
+            .size_full()
+            .relative()
+            .when(!typing, |root| root.key_context("Files"))
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::action_back))
+            .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go_history_back(cx)))
+            .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go_history_forward(cx)))
+            .on_action(cx.listener(|this, _: &GoUp, _, cx| this.go_up(cx)))
+            .on_action(cx.listener(|this, _: &ToggleHidden, _, cx| this.toggle_hidden(cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.start_search(window, cx)))
+            .on_action(cx.listener(|this, _: &EditPath, window, cx| this.start_edit_path(window, cx)))
+            .on_action(cx.listener(|this, _: &NewFolder, window, cx| this.open_new_folder(window, cx)))
+            .on_action(cx.listener(|this, _: &CopyItems, _, cx| this.copy_selected(cx)))
+            .on_action(cx.listener(|this, _: &CutItems, _, cx| this.cut_selected(cx)))
+            .on_action(cx.listener(|this, _: &PasteItems, _, cx| this.paste_clipboard(cx)))
+            .on_action(cx.listener(|this, _: &SelectAllItems, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(Self::action_rename))
+            .on_action(cx.listener(|this, _: &TrashItems, _, cx| this.trash_selected(cx)))
+            .on_action(cx.listener(|this, _: &DeletePermanent, _, cx| this.confirm_delete_selected(cx)))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(cx)))
+            .on_action(cx.listener(Self::action_preview))
+            .on_action(cx.listener(Self::action_open_selected))
+            .on_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                let step = match this.prefs.view_mode {
+                    ViewMode::List => -1,
+                    ViewMode::Grid => -(this.grid_columns.max(2) as isize),
+                };
+                this.move_cursor(step, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                let step = match this.prefs.view_mode {
+                    ViewMode::List => 1,
+                    ViewMode::Grid => this.grid_columns.max(2) as isize,
+                };
+                this.move_cursor(step, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveLeft, _, cx| this.move_cursor(-1, cx)))
+            .on_action(cx.listener(|this, _: &MoveRight, _, cx| this.move_cursor(1, cx)))
+            .bg(backing(&look))
+            .font(self.font.clone())
+            .text_color(solid(look.palette.foreground))
+            .child(
+                AnyView::from(self.screens.clone()).cached(StyleRefinement::default().size_full()),
+            )
+            .when(!self.wide, |root| root.child(self.mobile_top_group(cx)))
+            .children(self.action_banner(cx))
+            .children(self.mobile_tab_bar(width, now, cx))
+            .children(self.toast())
+            .children(self.mobile_preview_sheet(cx))
+            .children(self.modal_sheet_overlay(now, cx))
+            .children(self.transfer.clone())
+    }
+}

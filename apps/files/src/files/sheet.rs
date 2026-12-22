@@ -1,0 +1,1118 @@
+//! Modal sheets, context action menus, text-entry dialogs, confirmations, and
+//! the dedicated `Transfer` progress entity. Everything floating over the file
+//! list rides on `modal_layer` + `modal_sheet` / `modal_island`, and `Transfer`
+//! is its own entity so progress ticks never redraw the file list underneath.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use denial_look::mobile::{GESTURE_INSET, TOUCH, bottom_inset};
+use denial_look::words::{fill, tr};
+use denial_look::{HOVER_FILL, INSET, Look, PRESSED_FILL, decelerate, motion};
+use denial_look_gpui::{
+    Icon, color, control_fill, control_radius, icon, modal_island, modal_layer, modal_sheet, solid,
+};
+use gpui::{
+    ClipboardItem, Context, Div, EventEmitter, FontWeight, SharedString, Stateful, Task, Window,
+    div, prelude::*, px, relative,
+};
+
+use super::Files;
+use super::parts::{Face, Fill, ICON, button, secondary};
+use crate::model::{Entry, Location, SortField, ViewMode, format_size};
+use crate::ops::{TransferKind, TransferOutcome, TransferProgress};
+
+/// Every sheet or dialog Files can open over its screens.
+#[derive(Clone)]
+pub enum Sheet {
+    /// Context / long-press actions for one entry.
+    Actions(Entry),
+    /// Folder & view actions menu.
+    MoreMenu,
+    /// Sort field & direction picker.
+    SortMenu,
+    NewFolder,
+    NewFile,
+    Rename(Entry),
+    GoToPath,
+    ConfirmDelete(Vec<PathBuf>),
+    ConfirmEmptyTrash,
+}
+
+impl Sheet {
+    pub fn has_input(&self) -> bool {
+        matches!(
+            self,
+            Sheet::NewFolder | Sheet::NewFile | Sheet::Rename(_) | Sheet::GoToPath
+        )
+    }
+}
+
+impl Files {
+    /// Renders the active modal sheet (if any) on `modal_layer`, positioned as
+    /// a bottom sheet on phones (riding on the keyboard when typing) and as a
+    /// centered `modal_island` (or bottom confirmation sheet) on wide desktop.
+    pub(super) fn modal_sheet_overlay(
+        &self,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let sheet = self.sheet.as_ref()?.clone();
+        let look = self.look.clone();
+        let progress = self
+            .sheet_motion
+            .map_or(1.0, |tween| decelerate(tween.progress(now)));
+        let shade = motion::DIM_ALPHA * progress;
+        let kb = self.keyboard.height(now);
+        let bottom_pad = if self.wide {
+            16.0
+        } else if sheet.has_input() {
+            bottom_inset(kb) + 8.0
+        } else {
+            GESTURE_INSET + 10.0
+        };
+
+        let content = match &sheet {
+            Sheet::Actions(entry) => self.actions_sheet_body(entry.clone(), cx),
+            Sheet::MoreMenu => self.more_menu_body(cx),
+            Sheet::SortMenu => self.sort_menu_body(cx),
+            Sheet::NewFolder => self.input_sheet_body(
+                tr("New folder"),
+                tr("Create"),
+                None,
+                cx,
+            ),
+            Sheet::NewFile => self.input_sheet_body(
+                tr("New file"),
+                tr("Create"),
+                None,
+                cx,
+            ),
+            Sheet::Rename(entry) => self.input_sheet_body(
+                tr("Rename"),
+                tr("Rename"),
+                Some(entry.name.clone()),
+                cx,
+            ),
+            Sheet::GoToPath => self.input_sheet_body(
+                tr("Go to folder"),
+                tr("Open"),
+                None,
+                cx,
+            ),
+            Sheet::ConfirmDelete(paths) => self.confirm_delete_body(paths.clone(), cx),
+            Sheet::ConfirmEmptyTrash => self.confirm_empty_trash_body(cx),
+        };
+
+        let is_confirm = matches!(sheet, Sheet::ConfirmDelete(_) | Sheet::ConfirmEmptyTrash);
+        let dim_click = div()
+            .id("sheet-dim")
+            .absolute()
+            .inset_0()
+            .on_click(cx.listener(|this, _, window, cx| this.close_sheet(window, cx)));
+
+        if self.wide && !is_confirm {
+            let card = modal_island(&look)
+                .id("sheet-card")
+                .w(px(420.))
+                .max_w(relative(0.92))
+                .max_h(px((self.viewport_height * 0.82).max(260.0)))
+                .overflow_hidden()
+                .relative()
+                .top(px(14.0 * (1.0 - progress)))
+                .opacity(progress)
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(content);
+            Some(
+                modal_layer(shade)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(dim_click)
+                    .child(card),
+            )
+        } else {
+            let mut card = modal_sheet(&look)
+                .id("sheet-card")
+                .w_full()
+                .when(self.wide, |c| c.max_w(px(520.)).mx_auto())
+                .max_h(px((self.viewport_height * 0.86).max(260.0)))
+                .overflow_hidden()
+                .relative()
+                .top(px(motion::BOTTOM_TRAVEL * (1.0 - progress)))
+                .opacity(progress)
+                .pb(px(bottom_pad))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(content);
+            if self.wide {
+                card = card.rounded(px(look.group_radius())).mb(px(16.));
+            }
+            Some(
+                modal_layer(shade)
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(dim_click)
+                    .child(card),
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sheet_row(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        glyph: Icon,
+        label: impl Into<SharedString>,
+        danger: bool,
+        trailing: Option<SharedString>,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let look = &self.look;
+        let ink = if danger {
+            look.palette.error
+        } else {
+            look.palette.foreground
+        };
+        let hover = color(look.palette.foreground, HOVER_FILL);
+        let pressed = color(look.palette.foreground, PRESSED_FILL);
+        div()
+            .id(id)
+            .h(px(if self.wide { 44.0 } else { TOUCH }))
+            .px(px(14.))
+            .rounded(control_radius(look))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .cursor_pointer()
+            .when(self.wide, |r| r.hover(move |s| s.bg(hover)))
+            .active(move |s| s.bg(pressed))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                action(this, window, cx);
+            }))
+            .child(icon(glyph, px(ICON), solid(ink)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(solid(ink))
+                    .child(label.into()),
+            )
+            .children(trailing.map(|t| {
+                div()
+                    .flex_none()
+                    .text_size(px(13.))
+                    .text_color(secondary(look))
+                    .child(t)
+            }))
+    }
+
+    fn actions_sheet_body(&self, entry: Entry, cx: &mut Context<Self>) -> Div {
+        let look = &self.look;
+        let in_trash = self.location == Location::Trash;
+        let multi = self.selected.len() > 1 && self.selected.contains(&entry.path);
+        let targets: Vec<PathBuf> = if multi {
+            self.selected_paths()
+        } else {
+            vec![entry.path.clone()]
+        };
+        let heading: SharedString = if multi {
+            fill(
+                "{count} items selected",
+                &[("count", &targets.len().to_string())],
+            )
+            .into()
+        } else {
+            entry.name.clone()
+        };
+
+        let mut rows: Vec<Stateful<Div>> = Vec::new();
+        if in_trash {
+            let restore_targets = targets.clone();
+            rows.push(self.sheet_row(
+                "act-restore",
+                Icon::Retry,
+                tr("Restore"),
+                false,
+                None,
+                cx,
+                move |this, window, cx| {
+                    this.close_sheet(window, cx);
+                    this.start_transfer(TransferKind::Restore, restore_targets.clone(), None, cx);
+                },
+            ));
+            if !multi {
+                let info_entry = entry.clone();
+                rows.push(self.sheet_row(
+                    "act-info",
+                    Icon::Info,
+                    tr("Properties"),
+                    false,
+                    None,
+                    cx,
+                    move |this, window, cx| {
+                        this.close_sheet(window, cx);
+                        this.inspect_entry(info_entry.clone(), cx);
+                    },
+                ));
+            }
+            let del_targets = targets.clone();
+            rows.push(self.sheet_row(
+                "act-del-perm",
+                Icon::Delete,
+                tr("Delete permanently"),
+                true,
+                None,
+                cx,
+                move |this, _, cx| {
+                    this.open_sheet(Sheet::ConfirmDelete(del_targets.clone()), cx);
+                },
+            ));
+        } else {
+            if !multi {
+                let open_entry = entry.clone();
+                rows.push(self.sheet_row(
+                    "act-open",
+                    if entry.is_dir {
+                        Icon::Folder
+                    } else {
+                        Icon::ExternalLink
+                    },
+                    tr("Open"),
+                    false,
+                    None,
+                    cx,
+                    move |this, window, cx| {
+                        this.close_sheet(window, cx);
+                        this.open_entry(open_entry.clone(), cx);
+                    },
+                ));
+                let info_entry = entry.clone();
+                rows.push(self.sheet_row(
+                    "act-preview",
+                    Icon::Info,
+                    tr("Preview and properties"),
+                    false,
+                    None,
+                    cx,
+                    move |this, window, cx| {
+                        this.close_sheet(window, cx);
+                        this.inspect_entry(info_entry.clone(), cx);
+                    },
+                ));
+            }
+
+            if !self.selection_mode {
+                let sel_path = entry.path.clone();
+                rows.push(self.sheet_row(
+                    "act-select",
+                    Icon::Delivered,
+                    tr("Select items"),
+                    false,
+                    None,
+                    cx,
+                    move |this, window, cx| {
+                        this.close_sheet(window, cx);
+                        this.enter_selection_mode(Some(sel_path.clone()), cx);
+                    },
+                ));
+            }
+
+            let copy_targets = targets.clone();
+            rows.push(self.sheet_row(
+                "act-copy",
+                Icon::Copy,
+                tr("Copy"),
+                false,
+                None,
+                cx,
+                move |this, window, cx| {
+                    this.close_sheet(window, cx);
+                    this.set_clipboard(super::FileClipboard::Copy(copy_targets.clone()), cx);
+                },
+            ));
+
+            let cut_targets = targets.clone();
+            rows.push(self.sheet_row(
+                "act-cut",
+                Icon::Cut,
+                tr("Move"),
+                false,
+                None,
+                cx,
+                move |this, window, cx| {
+                    this.close_sheet(window, cx);
+                    this.set_clipboard(super::FileClipboard::Cut(cut_targets.clone()), cx);
+                },
+            ));
+
+            if !multi {
+                let rename_entry = entry.clone();
+                rows.push(self.sheet_row(
+                    "act-rename",
+                    Icon::New,
+                    tr("Rename"),
+                    false,
+                    None,
+                    cx,
+                    move |this, window, cx| {
+                        this.open_rename(rename_entry.clone(), window, cx);
+                    },
+                ));
+
+                if entry.is_dir {
+                    let bookmarked = self.prefs.bookmarks.contains(&entry.path);
+                    let bm_path = entry.path.clone();
+                    rows.push(self.sheet_row(
+                        "act-bookmark",
+                        if bookmarked { Icon::Starred } else { Icon::Star },
+                        if bookmarked {
+                            tr("Remove bookmark")
+                        } else {
+                            tr("Add to bookmarks")
+                        },
+                        false,
+                        None,
+                        cx,
+                        move |this, window, cx| {
+                            this.close_sheet(window, cx);
+                            if bookmarked {
+                                this.remove_bookmark(&bm_path, cx);
+                            } else {
+                                this.add_bookmark(bm_path.clone(), cx);
+                            }
+                        },
+                    ));
+                }
+
+                let path_str = entry.path.display().to_string();
+                rows.push(self.sheet_row(
+                    "act-copy-path",
+                    Icon::File,
+                    tr("Copy path"),
+                    false,
+                    None,
+                    cx,
+                    move |this, window, cx| {
+                        this.close_sheet(window, cx);
+                        cx.write_to_clipboard(ClipboardItem::new_string(path_str.clone()));
+                        this.show_notice(tr("Path copied"), false, cx);
+                    },
+                ));
+            }
+
+            let trash_targets = targets.clone();
+            rows.push(self.sheet_row(
+                "act-trash",
+                Icon::Delete,
+                tr("Move to Trash"),
+                false,
+                None,
+                cx,
+                move |this, window, cx| {
+                    this.close_sheet(window, cx);
+                    this.start_transfer(TransferKind::Trash, trash_targets.clone(), None, cx);
+                },
+            ));
+
+            let del_targets = targets;
+            rows.push(self.sheet_row(
+                "act-del-perm",
+                Icon::Delete,
+                tr("Delete permanently"),
+                true,
+                None,
+                cx,
+                move |this, _, cx| {
+                    this.open_sheet(Sheet::ConfirmDelete(del_targets.clone()), cx);
+                },
+            ));
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .p(px(8.))
+            .child(
+                div()
+                    .px(px(14.))
+                    .pt(px(10.))
+                    .pb(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .when(!multi, |hdr| hdr.child(self.entry_tile(&entry, 34.0, 18.0)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(heading),
+                            )
+                            .when(!multi && !entry.meta_line.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(secondary(look))
+                                        .child(entry.meta_line.clone()),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("actions-scroll")
+                    .max_h(px((self.viewport_height * 0.62).max(200.0)))
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
+    }
+
+    fn more_menu_body(&self, cx: &mut Context<Self>) -> Div {
+        let is_folder = self.location.folder().is_some();
+        let current_folder = self.location.folder().map(PathBuf::from);
+        let is_bookmarked = current_folder
+            .as_ref()
+            .is_some_and(|f| self.prefs.bookmarks.contains(f));
+        let mut rows: Vec<Stateful<Div>> = Vec::new();
+
+        if is_folder {
+            rows.push(self.sheet_row(
+                "m-new-folder",
+                Icon::FolderPlus,
+                tr("New folder"),
+                false,
+                None,
+                cx,
+                |this, window, cx| this.open_new_folder(window, cx),
+            ));
+            rows.push(self.sheet_row(
+                "m-new-file",
+                Icon::File,
+                tr("New file"),
+                false,
+                None,
+                cx,
+                |this, window, cx| this.open_new_file(window, cx),
+            ));
+        }
+
+        if !self.wide {
+            rows.push(self.sheet_row(
+                "m-view",
+                match self.prefs.view_mode {
+                    ViewMode::List => Icon::Photos,
+                    ViewMode::Grid => Icon::List,
+                },
+                match self.prefs.view_mode {
+                    ViewMode::List => tr("Grid view"),
+                    ViewMode::Grid => tr("List view"),
+                },
+                false,
+                None,
+                cx,
+                |this, window, cx| {
+                    this.close_sheet(window, cx);
+                    this.toggle_view_mode(cx);
+                },
+            ));
+            rows.push(self.sheet_row(
+                "m-sort",
+                Icon::Sort,
+                tr("Sort"),
+                false,
+                Some(self.prefs.sort.field.label().into()),
+                cx,
+                |this, _, cx| this.open_sheet(Sheet::SortMenu, cx),
+            ));
+            rows.push(self.sheet_row(
+                "m-select",
+                Icon::Delivered,
+                tr("Select items"),
+                false,
+                None,
+                cx,
+                |this, window, cx| {
+                    this.close_sheet(window, cx);
+                    this.enter_selection_mode(None, cx);
+                },
+            ));
+        }
+
+        rows.push(self.sheet_row(
+            "m-hidden",
+            if self.prefs.show_hidden {
+                Icon::EyeOff
+            } else {
+                Icon::Eye
+            },
+            if self.prefs.show_hidden {
+                tr("Hide hidden files")
+            } else {
+                tr("Show hidden files")
+            },
+            false,
+            None,
+            cx,
+            |this, window, cx| {
+                this.close_sheet(window, cx);
+                this.toggle_hidden(cx);
+            },
+        ));
+
+        if let Some(folder) = current_folder {
+            let bm_folder = folder.clone();
+            rows.push(self.sheet_row(
+                "m-bookmark",
+                if is_bookmarked {
+                    Icon::Starred
+                } else {
+                    Icon::Star
+                },
+                if is_bookmarked {
+                    tr("Remove bookmark")
+                } else {
+                    tr("Bookmark this folder")
+                },
+                false,
+                None,
+                cx,
+                move |this, window, cx| {
+                    this.close_sheet(window, cx);
+                    if is_bookmarked {
+                        this.remove_bookmark(&bm_folder, cx);
+                    } else {
+                        this.add_bookmark(bm_folder.clone(), cx);
+                    }
+                },
+            ));
+            rows.push(self.sheet_row(
+                "m-goto",
+                Icon::Folder,
+                tr("Go to folder"),
+                false,
+                None,
+                cx,
+                |this, window, cx| this.open_go_to_path(window, cx),
+            ));
+            if self.wide {
+                let term_folder = folder.clone();
+                rows.push(self.sheet_row(
+                    "m-terminal",
+                    Icon::Code,
+                    tr("Open in terminal"),
+                    false,
+                    None,
+                    cx,
+                    move |this, window, cx| {
+                        this.close_sheet(window, cx);
+                        this.open_in_terminal(term_folder.clone(), cx);
+                    },
+                ));
+            }
+        }
+
+        rows.push(self.sheet_row(
+            "m-refresh",
+            Icon::Retry,
+            tr("Refresh"),
+            false,
+            None,
+            cx,
+            |this, window, cx| {
+                this.close_sheet(window, cx);
+                this.reload(cx);
+            },
+        ));
+
+        div()
+            .flex()
+            .flex_col()
+            .p(px(8.))
+            .child(
+                div()
+                    .px(px(14.))
+                    .pt(px(10.))
+                    .pb(px(6.))
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("Options")),
+            )
+            .child(
+                div()
+                    .id("more-scroll")
+                    .max_h(px((self.viewport_height * 0.65).max(200.0)))
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
+    }
+
+    fn sort_menu_body(&self, cx: &mut Context<Self>) -> Div {
+        let look = &self.look;
+        let sort = self.prefs.sort;
+        let mut rows: Vec<Stateful<Div>> = Vec::new();
+
+        for field in SortField::ALL {
+            let active = sort.field == field;
+            let suffix = active.then(|| {
+                if sort.ascending {
+                    tr("Ascending").into()
+                } else {
+                    tr("Descending").into()
+                }
+            });
+            rows.push(self.sheet_row(
+                ("sort-field", field as usize),
+                if active { Icon::Delivered } else { Icon::Sort },
+                field.label(),
+                false,
+                suffix,
+                cx,
+                move |this, _, cx| this.pick_sort(field, cx),
+            ));
+        }
+
+        rows.push(self.sheet_row(
+            "sort-order",
+            Icon::Flip,
+            if sort.ascending {
+                tr("Order: ascending")
+            } else {
+                tr("Order: descending")
+            },
+            false,
+            None,
+            cx,
+            |this, _, cx| this.toggle_sort_order(cx),
+        ));
+
+        rows.push(self.sheet_row(
+            "sort-folders-first",
+            Icon::Folder,
+            tr("Folders first"),
+            false,
+            Some(if sort.folders_first {
+                tr("On").into()
+            } else {
+                tr("Off").into()
+            }),
+            cx,
+            |this, _, cx| this.toggle_folders_first(cx),
+        ));
+
+        div()
+            .flex()
+            .flex_col()
+            .p(px(8.))
+            .child(
+                div()
+                    .px(px(14.))
+                    .pt(px(10.))
+                    .pb(px(6.))
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(solid(look.palette.foreground))
+                    .child(tr("Sort by")),
+            )
+            .children(rows)
+    }
+
+    fn input_sheet_body(
+        &self,
+        title: &'static str,
+        confirm_label: &'static str,
+        subtitle: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let look = &self.look;
+        let typed = !self.sheet_input.read(cx).text().trim().is_empty();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(20.))
+            .pt(px(20.))
+            .pb(px(16.))
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .children(subtitle.map(|sub| {
+                div()
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(secondary(look))
+                    .child(sub)
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .min_h(px(46.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(control_radius(look))
+                    .bg(control_fill(look))
+                    .border(px(1.))
+                    .border_color(color(look.accent, 0.55))
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(self.sheet_input.clone())),
+            )
+            .children(self.sheet_error.as_ref().map(|err| {
+                div()
+                    .text_size(px(13.))
+                    .text_color(solid(look.palette.error))
+                    .child(err.clone())
+            }))
+            .child(
+                div()
+                    .pt(px(6.))
+                    .flex()
+                    .justify_end()
+                    .gap(px(INSET))
+                    .child(button(
+                        look,
+                        "sheet-cancel",
+                        Face::Label(tr("Cancel")),
+                        Fill::Control,
+                        self.wide,
+                        true,
+                        cx,
+                        |this, window, cx| this.close_sheet(window, cx),
+                    ))
+                    .child(button(
+                        look,
+                        "sheet-confirm",
+                        Face::Label(confirm_label),
+                        Fill::Accent,
+                        self.wide,
+                        typed,
+                        cx,
+                        |this, window, cx| this.submit_sheet_input(window, cx),
+                    )),
+            )
+    }
+
+    fn confirm_delete_body(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) -> Div {
+        let look = &self.look;
+        let title = if paths.len() == 1 {
+            let name = paths[0]
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| paths[0].display().to_string());
+            fill("Delete {name}?", &[("name", &name)])
+        } else {
+            fill(
+                "Delete {count} items?",
+                &[("count", &paths.len().to_string())],
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(20.))
+            .pt(px(20.))
+            .pb(px(14.))
+            .child(
+                div()
+                    .text_size(px(19.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_color(secondary(look))
+                    .child(tr("This cannot be undone. The files are removed permanently.")),
+            )
+            .child(
+                div()
+                    .pt(px(10.))
+                    .flex()
+                    .justify_end()
+                    .gap(px(INSET))
+                    .child(button(
+                        look,
+                        "del-cancel",
+                        Face::Label(tr("Cancel")),
+                        Fill::Control,
+                        self.wide,
+                        true,
+                        cx,
+                        |this, window, cx| this.close_sheet(window, cx),
+                    ))
+                    .child(button(
+                        look,
+                        "del-confirm",
+                        Face::Both(Icon::Delete, tr("Delete")),
+                        Fill::Destructive,
+                        self.wide,
+                        true,
+                        cx,
+                        move |this, window, cx| {
+                            this.close_sheet(window, cx);
+                            this.start_transfer(TransferKind::Delete, paths.clone(), None, cx);
+                        },
+                    )),
+            )
+    }
+
+    fn confirm_empty_trash_body(&self, cx: &mut Context<Self>) -> Div {
+        let look = &self.look;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(20.))
+            .pt(px(20.))
+            .pb(px(14.))
+            .child(
+                div()
+                    .text_size(px(19.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("Empty Trash?")),
+            )
+            .child(
+                div()
+                    .text_color(secondary(look))
+                    .child(tr("Every item in Trash is permanently removed.")),
+            )
+            .child(
+                div()
+                    .pt(px(10.))
+                    .flex()
+                    .justify_end()
+                    .gap(px(INSET))
+                    .child(button(
+                        look,
+                        "empty-cancel",
+                        Face::Label(tr("Cancel")),
+                        Fill::Control,
+                        self.wide,
+                        true,
+                        cx,
+                        |this, window, cx| this.close_sheet(window, cx),
+                    ))
+                    .child(button(
+                        look,
+                        "empty-confirm",
+                        Face::Both(Icon::Delete, tr("Empty Trash")),
+                        Fill::Destructive,
+                        self.wide,
+                        true,
+                        cx,
+                        |this, window, cx| {
+                            this.close_sheet(window, cx);
+                            this.start_transfer(TransferKind::EmptyTrash, Vec::new(), None, cx);
+                        },
+                    )),
+            )
+    }
+}
+
+/// Emitted by `Transfer` when its background file operation finishes.
+pub struct TransferDone {
+    pub kind: TransferKind,
+    pub outcome: TransferOutcome,
+}
+
+/// Dedicated GPUI entity for a running copy / move / trash / restore / delete
+/// transfer. Progress updates redraw only this overlay, never the file list.
+pub struct Transfer {
+    pub look: Rc<Look>,
+    pub wide: bool,
+    kind: TransferKind,
+    progress: TransferProgress,
+    cancel: Arc<AtomicBool>,
+    cancelling: bool,
+    _task: Task<()>,
+}
+
+impl EventEmitter<TransferDone> for Transfer {}
+
+impl Transfer {
+    pub fn start(
+        look: Rc<Look>,
+        wide: bool,
+        kind: TransferKind,
+        sources: Vec<PathBuf>,
+        destination: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = async_channel::unbounded::<TransferProgress>();
+        let worker_cancel = cancel.clone();
+        let initial = TransferProgress {
+            current: String::new(),
+            done_items: 0,
+            total_items: sources.len().max(1),
+            done_bytes: 0,
+            total_bytes: 0,
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let job = cx.background_spawn(async move {
+                crate::ops::run_transfer(kind, sources, destination, worker_cancel, tx)
+            });
+            // Drain progress events while the background job runs.
+            let this_progress = this.clone();
+            let listener = cx.spawn(async move |cx| {
+                while let Ok(progress) = rx.recv().await {
+                    let updated = this_progress.update(cx, |transfer, cx| {
+                        transfer.progress = progress;
+                        cx.notify();
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+            });
+            let outcome = job.await;
+            drop(listener);
+            let _ = this.update(cx, |_, cx| {
+                cx.emit(TransferDone { kind, outcome });
+            });
+        });
+        Self {
+            look,
+            wide,
+            kind,
+            progress: initial,
+            cancel,
+            cancelling: false,
+            _task: task,
+        }
+    }
+
+    pub fn request_cancel(&mut self, cx: &mut Context<Self>) {
+        self.cancelling = true;
+        self.cancel.store(true, Ordering::Relaxed);
+        cx.notify();
+    }
+}
+
+impl gpui::Render for Transfer {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = self.look.clone();
+        let frac = self.progress.fraction();
+        let detail: SharedString = if self.progress.total_bytes > 0 {
+            format!(
+                "{} / {}",
+                format_size(self.progress.done_bytes),
+                format_size(self.progress.total_bytes)
+            )
+            .into()
+        } else {
+            fill(
+                "{current} of {total}",
+                &[
+                    ("current", &self.progress.done_items.to_string()),
+                    ("total", &self.progress.total_items.to_string()),
+                ],
+            )
+            .into()
+        };
+
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(20.))
+            .pt(px(20.))
+            .pb(px(if self.wide { 18.0 } else { GESTURE_INSET + 14.0 }))
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.kind.title()),
+            )
+            .when(!self.progress.current.is_empty(), |col| {
+                col.child(
+                    div()
+                        .truncate()
+                        .text_size(px(14.))
+                        .text_color(secondary(&look))
+                        .child(self.progress.current.clone()),
+                )
+            })
+            .child(
+                div()
+                    .h(px(6.))
+                    .w_full()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(control_fill(&look))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(frac.max(0.03)))
+                            .rounded_full()
+                            .bg(solid(look.accent)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(secondary(&look))
+                            .child(detail),
+                    )
+                    .child(button(
+                        &look,
+                        "transfer-cancel",
+                        Face::Label(if self.cancelling {
+                            tr("Cancelling")
+                        } else {
+                            tr("Cancel")
+                        }),
+                        Fill::Control,
+                        self.wide,
+                        !self.cancelling,
+                        cx,
+                        |this, _, cx| this.request_cancel(cx),
+                    )),
+            );
+
+        let card = if self.wide {
+            modal_island(&look)
+                .w(px(420.))
+                .max_w(relative(0.92))
+                .child(body)
+        } else {
+            modal_sheet(&look).w_full().child(body)
+        };
+
+        modal_layer(motion::DIM_ALPHA)
+            .flex()
+            .when(self.wide, |layer| layer.items_center().justify_center())
+            .when(!self.wide, |layer| layer.flex_col().justify_end())
+            .child(card)
+    }
+}

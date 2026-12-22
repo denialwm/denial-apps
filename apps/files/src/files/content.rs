@@ -1,0 +1,600 @@
+//! Virtual file views: List mode (`island_list`) and Grid mode (virtual rows
+//! of `grid_row` cards), plus empty, loading and unreadable notices. Every
+//! directory, search result, Recent list and Trash view goes through virtual
+//! GPUI lists so thousands of files scroll smoothly at 120 Hz.
+
+use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP, TOUCH};
+use denial_look::words::{fill, tr};
+use denial_look::{HOVER_FILL, INSET, PRESSED_FILL};
+use denial_look_gpui::{
+    Icon, Item, Segment, chip, color, control_fill, grid_row, icon, island_list, island_run, solid,
+};
+use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Window, div, prelude::*, px};
+
+use super::Files;
+use super::parts::{Face, Fill, ROW_GAP, ROW_ICON, ROW_PAD, ROW_TEXT, button, notice_island, secondary};
+use crate::model::{Entry, Location, ViewMode};
+
+/// Horizontal gap between grid tiles.
+const GRID_GAP: f32 = 10.0;
+/// Preferred minimum tile width in Grid view.
+pub const GRID_CELL_MIN: f32 = 136.0;
+
+impl Files {
+    /// Renders the active virtual file listing (List or Grid) for the current
+    /// location or search query.
+    pub(super) fn file_view(&self, top: f32, bottom: f32, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look.clone();
+
+        // Unreadable folder notice.
+        if let Some(error) = &self.error {
+            let error = error.clone();
+            let has_parent = self.location.folder().and_then(|p| p.parent()).is_some();
+            return div()
+                .size_full()
+                .px(px(CONTENT_EDGE))
+                .pt(px(top))
+                .pb(px(bottom))
+                .child(notice_island(
+                    &look,
+                    Icon::Alert,
+                    tr("Cannot open folder"),
+                    error,
+                    has_parent.then(|| {
+                        button(
+                            &look,
+                            "err-up",
+                            Face::Both(Icon::ArrowUp, tr("Parent folder")),
+                            Fill::Control,
+                            self.wide,
+                            true,
+                            cx,
+                            |this, _, cx| this.go_up(cx),
+                        )
+                    }),
+                ))
+                .into_any_element();
+        }
+
+        // Loading notice only when empty (avoid flicker on live inotify refreshes).
+        if (self.loading || (self.searching && self.search_busy)) && self.active_shown().is_empty()
+        {
+            let title = if self.searching {
+                tr("Searching")
+            } else {
+                tr("Opening folder")
+            };
+            return div()
+                .size_full()
+                .px(px(CONTENT_EDGE))
+                .pt(px(top))
+                .pb(px(bottom))
+                .child(notice_island(&look, Icon::Progress, title, "", None))
+                .into_any_element();
+        }
+
+        // Empty state notice.
+        if self.active_shown().is_empty() {
+            let (glyph, title, body, action) = if self.searching {
+                (
+                    Icon::Search,
+                    tr("Nothing found"),
+                    fill("No files matching {query}", &[("query", &self.search_query)]),
+                    None,
+                )
+            } else if self.location == Location::Trash {
+                (
+                    Icon::Delete,
+                    tr("Trash is empty"),
+                    tr("Items you delete appear here until you empty Trash.").to_owned(),
+                    None,
+                )
+            } else if self.location == Location::Recent {
+                (
+                    Icon::Recent,
+                    tr("No recent files"),
+                    tr("Files you open or save will appear here.").to_owned(),
+                    None,
+                )
+            } else if !self.entries.is_empty() && !self.prefs.show_hidden {
+                (
+                    Icon::EyeOff,
+                    tr("Only hidden items here"),
+                    fill(
+                        "{count} hidden items in this folder",
+                        &[("count", &self.entries.len().to_string())],
+                    ),
+                    Some(button(
+                        &look,
+                        "empty-show-hidden",
+                        Face::Both(Icon::Eye, tr("Show hidden files")),
+                        Fill::Control,
+                        self.wide,
+                        true,
+                        cx,
+                        |this, _, cx| this.toggle_hidden(cx),
+                    )),
+                )
+            } else {
+                (
+                    Icon::Folder,
+                    tr("This folder is empty"),
+                    tr("Create a new folder or paste items here.").to_owned(),
+                    Some(button(
+                        &look,
+                        "empty-new-folder",
+                        Face::Both(Icon::FolderPlus, tr("New folder")),
+                        Fill::Control,
+                        self.wide,
+                        true,
+                        cx,
+                        |this, window, cx| this.open_new_folder(window, cx),
+                    )),
+                )
+            };
+            return div()
+                .size_full()
+                .px(px(CONTENT_EDGE))
+                .pt(px(top))
+                .pb(px(bottom))
+                .child(notice_island(&look, glyph, title, body, action))
+                .into_any_element();
+        }
+
+        match self.prefs.view_mode {
+            ViewMode::List => self.virtual_list_view(top, bottom, cx),
+            ViewMode::Grid => self.virtual_grid_view(top, bottom, cx),
+        }
+    }
+
+    fn virtual_list_view(&self, top: f32, bottom: f32, cx: &mut Context<Self>) -> AnyElement {
+        let has_mobile_crumbs =
+            !self.wide && !self.searching && matches!(self.location, Location::Folder(_));
+        island_list(
+            &self.list_state,
+            &self.look,
+            top,
+            bottom,
+            cx,
+            move |view, ix, window, cx| {
+                let item = view.list_item(ix, has_mobile_crumbs, window, cx);
+                view.flush_thumbs();
+                item
+            },
+        )
+        .into_any_element()
+    }
+
+    fn virtual_grid_view(&self, top: f32, bottom: f32, cx: &mut Context<Self>) -> AnyElement {
+        let has_mobile_crumbs =
+            !self.wide && !self.searching && matches!(self.location, Location::Folder(_));
+        island_list(
+            &self.grid_state,
+            &self.look,
+            top,
+            bottom,
+            cx,
+            move |view, ix, window, cx| {
+                let item = view.grid_item(ix, has_mobile_crumbs, window, cx);
+                view.flush_thumbs();
+                item
+            },
+        )
+        .into_any_element()
+    }
+
+    /// Mobile scrollable breadcrumb chip strip rendered as virtual item 0 so it
+    /// scrolls smoothly with the list.
+    fn mobile_breadcrumbs_strip(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let look = &self.look;
+        let last = self.breadcrumbs.len().saturating_sub(1);
+        let mut strip = div()
+            .id("mobile-crumbs")
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&self.breadcrumb_scroll);
+
+        for (ix, (label, path)) in self.breadcrumbs.iter().enumerate() {
+            let current = ix == last;
+            let target = path.clone();
+            strip = strip.child(
+                chip(look)
+                    .id(("mcrumb", ix))
+                    .py(px(6.))
+                    .px(px(12.))
+                    .text_size(px(13.))
+                    .when(current, |c| {
+                        c.bg(color(look.accent, 0.24))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.navigate(Location::Folder(target.clone()), cx);
+                    }))
+                    .child(label.clone()),
+            );
+        }
+        strip
+    }
+
+    fn list_item(
+        &mut self,
+        ix: usize,
+        has_mobile_crumbs: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Item {
+        let offset = usize::from(has_mobile_crumbs);
+        if has_mobile_crumbs && ix == 0 {
+            return Item::apart(self.mobile_breadcrumbs_strip(cx));
+        }
+        let row_ix = ix - offset;
+        let shown = self.active_shown();
+        let count = shown.len();
+        let Some(&entry_ix) = shown.get(row_ix) else {
+            return Item::None;
+        };
+        let Some(entry) = self.active_entries().get(entry_ix).cloned() else {
+            return Item::None;
+        };
+        let segment = Segment::at(row_ix, count);
+        let row = self.file_list_row(row_ix, entry, segment, cx);
+        Item::row(segment, Some(ROW_TEXT), row)
+    }
+
+    fn grid_item(
+        &mut self,
+        ix: usize,
+        has_mobile_crumbs: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Item {
+        let offset = usize::from(has_mobile_crumbs);
+        if has_mobile_crumbs && ix == 0 {
+            return Item::apart(self.mobile_breadcrumbs_strip(cx));
+        }
+        let row_ix = ix - offset;
+        let cols = self.grid_columns.max(2);
+        let start = row_ix * cols;
+        let shown = self.active_shown();
+        if start >= shown.len() {
+            return Item::None;
+        }
+        let end = (start + cols).min(shown.len());
+        let mut cells: Vec<AnyElement> = Vec::with_capacity(cols);
+        for (shown_ix, &entry_ix) in shown.iter().enumerate().take(end).skip(start) {
+            if let Some(entry) = self.active_entries().get(entry_ix).cloned() {
+                cells.push(self.file_grid_tile(shown_ix, entry, cx).into_any_element());
+            }
+        }
+        Item::apart(grid_row(cols, GRID_GAP, cells))
+    }
+
+    fn file_list_row(
+        &self,
+        shown_ix: usize,
+        entry: Entry,
+        segment: Segment,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let look = self.look.clone();
+        let selected = self.selected.contains(&entry.path);
+        let focused = self.focused_index == Some(shown_ix);
+        let is_cut = self.is_cut(&entry.path);
+        let hover = color(look.palette.foreground, HOVER_FILL);
+        let pressed = color(look.palette.foreground, PRESSED_FILL);
+
+        let click_entry = entry.clone();
+        let menu_entry = entry.clone();
+        let hold_entry = entry.clone();
+
+        let mut row = div()
+            .id(("file-row", shown_ix))
+            .min_h(px(if self.wide { 50.0 } else { 58.0 }))
+            .px(px(ROW_PAD))
+            .py(px(if self.wide { 6.0 } else { 8.0 }))
+            .flex()
+            .items_center()
+            .gap(px(ROW_GAP))
+            .cursor_pointer()
+            .when(is_cut, |r| r.opacity(0.5))
+            .when(selected, |r| r.bg(color(look.accent, 0.18)))
+            .when(focused && !selected && self.wide, |r| {
+                r.bg(color(look.palette.foreground, 0.04))
+            })
+            .when(self.wide && !selected, |r| r.hover(move |s| s.bg(hover)))
+            .active(move |s| s.bg(pressed))
+            .when(segment.first, |r| r.rounded_t(px(look.group_radius())))
+            .when(segment.last, |r| r.rounded_b(px(look.group_radius())))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.click_entry(shown_ix, click_entry.clone(), event, window, cx);
+            }));
+
+        // Selection check circle in mobile selection mode.
+        if !self.wide && self.selection_mode {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .size(px(22.))
+                    .rounded_full()
+                    .border(px(1.5))
+                    .border_color(solid(if selected {
+                        look.accent
+                    } else {
+                        look.palette.secondary
+                    }))
+                    .when(selected, |c| {
+                        c.bg(solid(look.accent))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(Icon::Read, px(13.), solid(look.on_accent)))
+                    }),
+            );
+        }
+
+        row = row.child(self.entry_tile(&entry, ROW_ICON, 20.0));
+
+        // Wide layout shows multi-column details; narrow layout shows two clean lines.
+        if self.wide {
+            row = row
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_middle()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(solid(if selected {
+                                    look.accent_text
+                                } else {
+                                    look.palette.foreground
+                                }))
+                                .child(entry.name.clone()),
+                        )
+                        .when(!entry.subtitle_prefix.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(secondary(&look))
+                                    .child(entry.subtitle_prefix.clone()),
+                            )
+                        })
+                        .when_some(entry.trash.as_ref(), |col, trash| {
+                            col.child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(secondary(&look))
+                                    .child(trash.original_display.clone()),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(88.))
+                        .text_right()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(secondary(&look))
+                        .child(if entry.is_dir {
+                            tr("Folder").into()
+                        } else {
+                            entry.size_text.clone()
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(108.))
+                        .text_right()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(secondary(&look))
+                        .child(
+                            entry
+                                .trash
+                                .as_ref()
+                                .map(|t| t.deleted.clone())
+                                .unwrap_or_else(|| entry.date_text.clone()),
+                        ),
+                );
+        } else {
+            row = row
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_middle()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(solid(if selected {
+                                    look.accent_text
+                                } else {
+                                    look.palette.foreground
+                                }))
+                                .child(entry.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .text_color(secondary(&look))
+                                .child(entry.meta_line.clone()),
+                        ),
+                )
+                .when(!self.selection_mode, |r| {
+                    r.child(
+                        div()
+                            .id(("row-more", shown_ix))
+                            .flex_none()
+                            .size(px(40.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .active(move |s| s.bg(pressed))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_item_menu(menu_entry.clone(), window, cx);
+                            }))
+                            .child(icon(Icon::More, px(18.), secondary(&look))),
+                    )
+                });
+        }
+
+        self.holdable(row, hold_entry, cx)
+    }
+
+    fn file_grid_tile(
+        &self,
+        shown_ix: usize,
+        entry: Entry,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let look = self.look.clone();
+        let selected = self.selected.contains(&entry.path);
+        let is_cut = self.is_cut(&entry.path);
+        let hover = color(look.palette.foreground, HOVER_FILL);
+        let pressed = color(look.palette.foreground, PRESSED_FILL);
+
+        let click_entry = entry.clone();
+        let hold_entry = entry.clone();
+
+        let thumb_h = if self.wide { 104.0 } else { 112.0 };
+        let preview_box = div()
+            .w_full()
+            .h(px(thumb_h))
+            .rounded(px((look.group_radius() - 6.0).max(8.0)))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(control_fill(&look))
+            .child(if entry.can_thumbnail() {
+                if let Some(thumb) = self.thumbnails.get(&entry.path) {
+                    gpui::img(thumb.clone())
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .into_any_element()
+                } else {
+                    if !self.thumb_failed.contains(&entry.path)
+                        && !self.thumb_pending.contains(&entry.path)
+                    {
+                        self.thumb_wanted.borrow_mut().push(entry.path.clone());
+                    }
+                    self.entry_tile(&entry, 52.0, 26.0).into_any_element()
+                }
+            } else {
+                self.entry_tile(&entry, 54.0, 28.0).into_any_element()
+            });
+
+        let tile = island_run(&look)
+            .id(("file-tile", shown_ix))
+            .p(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .cursor_pointer()
+            .when(is_cut, |t| t.opacity(0.5))
+            .when(selected, |t| {
+                t.bg(color(look.accent, 0.22))
+                    .border(px(1.5))
+                    .border_color(solid(look.accent))
+            })
+            .when(self.wide && !selected, |t| t.hover(move |s| s.bg(hover)))
+            .active(move |s| s.bg(pressed))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.click_entry(shown_ix, click_entry.clone(), event, window, cx);
+            }))
+            .child(preview_box)
+            .child(
+                div()
+                    .px(px(4.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_middle()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(solid(if selected {
+                                look.accent_text
+                            } else {
+                                look.palette.foreground
+                            }))
+                            .child(entry.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(secondary(&look))
+                            .child(if entry.is_dir {
+                                tr("Folder").into()
+                            } else if !entry.size_text.is_empty() {
+                                entry.size_text.clone()
+                            } else {
+                                entry.date_text.clone()
+                            }),
+                    ),
+            );
+
+        self.holdable(tile, hold_entry, cx)
+    }
+
+    pub(super) fn grid_columns_for(content_width: f32) -> usize {
+        let usable = (content_width - 2.0 * CONTENT_EDGE).max(200.0);
+        ((usable + GRID_GAP) / (GRID_CELL_MIN + GRID_GAP))
+            .floor()
+            .clamp(2.0, 8.0) as usize
+    }
+
+    pub(super) fn mobile_screen_top(&self) -> f32 {
+        self.status_top + INSET + denial_look::mobile::content_top()
+    }
+
+    pub(super) fn desktop_content_top(&self) -> f32 {
+        ISLAND_GAP
+    }
+
+    pub(super) fn mobile_list_bottom(&self) -> f32 {
+        let has_banner = self.clipboard.is_some()
+            || (self.location == Location::Trash && !self.entries.is_empty());
+        let extra = if self.selection_mode {
+            TOUCH + ISLAND_GAP
+        } else if has_banner {
+            denial_look::mobile::TAB_BAR + TOUCH + 2.0 * ISLAND_GAP
+        } else {
+            denial_look::mobile::TAB_BAR
+        };
+        denial_look::mobile::content_bottom(0.0, extra, 0.0)
+    }
+}
