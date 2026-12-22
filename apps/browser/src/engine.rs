@@ -21,6 +21,8 @@ pub enum Event {
     Location {
         tab: i64,
         url: String,
+        /// The extension whose page it is.
+        site: Option<String>,
         back: bool,
         forward: bool,
     },
@@ -45,9 +47,13 @@ pub enum Event {
     Opened {
         tab: i64,
         from: Option<i64>,
+        /// An extension's, for the tab it is over.
+        popup: bool,
     },
     /// A page closed its tab.
     Closed(i64),
+    /// Firefox or an extension wants it shown.
+    Front(i64),
     /// A tab's process died: its page has to load again.
     Gone(i64),
     Settings(Settings),
@@ -113,14 +119,16 @@ pub enum List {
     History,
     Downloads,
     Passwords,
+    Extensions,
 }
 
 impl List {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Bookmarks,
         Self::History,
         Self::Downloads,
         Self::Passwords,
+        Self::Extensions,
     ];
 
     fn name(self) -> &'static str {
@@ -129,6 +137,7 @@ impl List {
             Self::History => "history",
             Self::Downloads => "downloads",
             Self::Passwords => "passwords",
+            Self::Extensions => "extensions",
         }
     }
 
@@ -522,6 +531,7 @@ fn parse(line: &str) -> Option<Event> {
         "location" => Event::Location {
             tab: tab()?,
             url: text("url")?,
+            site: text("site"),
             back: on("back")?,
             forward: on("forward")?,
         },
@@ -543,7 +553,9 @@ fn parse(line: &str) -> Option<Event> {
         "opened" => Event::Opened {
             tab: tab()?,
             from: value["from"].as_i64(),
+            popup: value["popup"] == true,
         },
+        "front" => Event::Front(tab()?),
         "closed" => Event::Closed(tab()?),
         "gone" => Event::Gone(tab()?),
         "settings" => Event::Settings(Settings {
@@ -615,12 +627,14 @@ fn parse_icon(name: &Value) -> Option<Icon> {
         "site" => Icon::Language,
         "person" => Icon::Person,
         "plus" => Icon::Plus,
+        "power" => Icon::Power,
         "private" => Icon::Private,
         "recent" => Icon::Recent,
         "rename" => Icon::New,
         "retry" => Icon::Retry,
         "save" => Icon::Update,
         "send" => Icon::Send,
+        "settings" => Icon::Settings,
         "share" => Icon::Share,
         "star" => Icon::Star,
         _ => return None,
@@ -696,13 +710,14 @@ mod tests {
     fn reads_what_firefox_says() {
         assert!(matches!(
             parse(r#"{"event":"location","tab":1,"url":"https://a.b/","back":true,"forward":false}"#),
-            Some(Event::Location { tab: 1, url, back: true, forward: false }) if url == "https://a.b/"
+            Some(Event::Location { tab: 1, url, back: true, forward: false, site: None }) if url == "https://a.b/"
         ));
         assert!(matches!(
             parse(r#"{"event":"opened","tab":-1,"from":null}"#),
             Some(Event::Opened {
                 tab: -1,
-                from: None
+                from: None,
+                popup: false
             })
         ));
         assert!(matches!(

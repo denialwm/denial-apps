@@ -28,6 +28,8 @@ pub struct Tab {
     pub loading: bool,
     /// Nothing of it is kept.
     pub private: bool,
+    /// It is an extension's popup, gone for good once closed.
+    pub popup: bool,
     /// It asks for the pages of a computer.
     pub desktop: bool,
     /// Its page is a bookmark.
@@ -66,6 +68,7 @@ impl Tab {
             can_go_forward: false,
             loading: false,
             private: false,
+            popup: false,
             desktop: false,
             starred: false,
             live: false,
@@ -140,7 +143,7 @@ fn parse(text: &str) -> Vec<Tab> {
 pub fn saved(tabs: &[Tab]) -> String {
     let tabs: Vec<_> = tabs
         .iter()
-        .filter(|tab| !tab.at_home && !tab.url.is_empty() && !tab.private)
+        .filter(|tab| !tab.at_home && !tab.url.is_empty() && !tab.private && !tab.popup)
         .map(|tab| json!({ "url": tab.url, "title": tab.title.as_ref(), "key": tab.key }))
         .collect();
     Value::from(tabs).to_string()

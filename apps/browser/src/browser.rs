@@ -439,6 +439,7 @@ impl Browser {
             Event::Location {
                 tab,
                 url,
+                site,
                 back,
                 forward,
             } => {
@@ -446,6 +447,10 @@ impl Browser {
                     return;
                 };
                 at.go(url);
+                if let Some(site) = site {
+                    at.host = site.into();
+                    at.secure = true;
+                }
                 at.can_go_back = back;
                 at.can_go_forward = forward;
                 self.save_soon(cx);
@@ -482,8 +487,12 @@ impl Browser {
                     self.seen(tab);
                 }
             }
-            Event::Opened { tab, from } => {
+            Event::Opened { tab, from, popup } => {
                 let mut opened = Tab::new(tab, "");
+                opened.popup = popup;
+                opened.private = from
+                    .and_then(|from| self.tab(from))
+                    .is_some_and(|tab| tab.private);
                 opened.live = true;
                 opened.at_home = false;
                 opened.opener = from;
@@ -493,6 +502,13 @@ impl Browser {
                 self.tabs.insert(after, opened);
                 self.tabs_changed(cx);
                 if self.view == View::Page && Some(self.current) == from {
+                    self.ask_picture();
+                    self.select(tab, window, cx);
+                }
+            }
+            Event::Front(tab) => {
+                let on_screen = self.view == View::Page && self.current == tab;
+                if self.tab(tab).is_some() && !on_screen {
                     self.ask_picture();
                     self.select(tab, window, cx);
                 }
@@ -823,7 +839,7 @@ impl Browser {
         if tab.url.is_empty() {
             return;
         }
-        if tab.private {
+        if tab.private || tab.popup {
             // Nothing of it stays, and it does not come back.
             if let Some(engine) = &self.engine {
                 engine.close(id);
@@ -989,7 +1005,7 @@ impl Browser {
                 .opener
                 .filter(|opener| self.tab(*opener).is_some())
                 .unwrap_or(self.tabs[beside].id);
-            if self.view != View::Tabs {
+            if matches!(self.view, View::Page | View::Home) {
                 self.select(self.current, window, cx);
             }
         }
@@ -1252,6 +1268,7 @@ impl Browser {
                 List::History,
                 List::Downloads,
                 List::Passwords,
+                List::Extensions,
             ]
             .map(Choice::List),
         );

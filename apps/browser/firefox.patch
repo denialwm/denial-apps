@@ -735,6 +735,376 @@ index 0000000000..1077bf9bcf
 +  }
 +  return receiveDevices.call(this, message);
 +};
+diff --git a/browser/denial/content/ext-denial.js b/browser/denial/content/ext-denial.js
+new file mode 100644
+index 0000000000..9f2cc396d7
+--- /dev/null
++++ b/browser/denial/content/ext-denial.js
+@@ -0,0 +1,74 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++"use strict";
++
++/* global windowTracker */
++
++// Extensions see the window of Denial's browser as a browser's window. Its
++// `gBrowser` (gbrowser.js) has what they ask of one.
++
++{
++  const TYPE = "navigator:denial";
++  const { isBrowserWindow } = windowTracker;
++  const { topWindow, topNonPBWindow } = Object.getOwnPropertyDescriptors(
++    Object.getPrototypeOf(Object.getPrototypeOf(windowTracker))
++  );
++  const ours = () => Services.wm.getMostRecentWindow(TYPE);
++  const { getTopNormalWindow } = windowTracker;
++
++  // ext-browserAction.js comes when the first extension with a button does. The
++  // button is drawn nowhere, and its popup opens as extensions.js has it.
++  let browserAction;
++  Object.defineProperty(this, "browserAction", {
++    configurable: true,
++    enumerable: true,
++    get: () => browserAction,
++    set(type) {
++      browserAction = type;
++      const { openPopup, updateWindow } = type.prototype;
++      type.prototype.updateWindow = function (window) {
++        if (window != ours()) {
++          updateWindow.call(this, window);
++        }
++      };
++      type.prototype.openPopup = async function (window, ...args) {
++        if (window != ours()) {
++          await openPopup.call(this, window, ...args);
++          return;
++        }
++        const url = this.action.getPopupUrl(window.gBrowser.selectedTab);
++        if (url) {
++          window.gBrowser.openPopup(url);
++        }
++      };
++    },
++  });
++
++  Object.defineProperties(windowTracker, {
++    isBrowserWindow: {
++      value(window) {
++        return (
++          window.document.documentElement.getAttribute("windowtype") == TYPE ||
++          isBrowserWindow.call(this, window)
++        );
++      },
++    },
++    topWindow: {
++      get() {
++        return ours() ?? topWindow.get.call(this);
++      },
++    },
++    topNonPBWindow: {
++      get() {
++        return ours() ?? topNonPBWindow.get.call(this);
++      },
++    },
++    getTopNormalWindow: {
++      value(context) {
++        return ours() ?? getTopNormalWindow.call(this, context);
++      },
++    },
++  });
++}
+diff --git a/browser/denial/content/extensions.js b/browser/denial/content/extensions.js
+new file mode 100644
+index 0000000000..b0dce76c7d
+--- /dev/null
++++ b/browser/denial/content/extensions.js
+@@ -0,0 +1,284 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/**
++ * Firefox's extensions: a list of them, with one to block ads for whoever has
++ * none, and Firefox's questions about them. The popup of one's button opens as
++ * a tab that knows the page it is for.
++ */
++
++/* import-globals-from asks.js */
++/* import-globals-from gbrowser.js */
++/* import-globals-from lists.js */
++/* import-globals-from window.js */
++
++"use strict";
++
++ChromeUtils.defineESModuleGetters(this, {
++  AddonManager: "resource://gre/modules/AddonManager.sys.mjs",
++  AddonRepository: "resource://gre/modules/addons/AddonRepository.sys.mjs",
++  ExtensionData: "resource://gre/modules/Extension.sys.mjs",
++  ExtensionParent: "resource://gre/modules/ExtensionParent.sys.mjs",
++  ExtensionPermissions: "resource://gre/modules/ExtensionPermissions.sys.mjs",
++});
++
++const SUGGESTED = [
++  {
++    id: "uBlock0@raymondhill.net",
++    title: "uBlock Origin",
++    detail: "Blocks ads and trackers",
++  },
++];
++const MORE = "https://addons.mozilla.org/android/";
++const PRIVATE = {
++  permissions: ["internal:privateBrowsingAllowed"],
++  origins: [],
++};
++
++const extensions = {
++  async rows(text) {
++    const all = (await AddonManager.getAddonsByTypes(["extension"]))
++      .filter(addon => !addon.isSystem && !addon.hidden)
++      .sort((a, b) => a.name.localeCompare(b.name));
++    const has = id => all.some(addon => addon.id == id);
++    const rows = all.map(addon => ({
++      title: addon.name,
++      detail: addon.isActive ? addon.description : "Off",
++      icon: "extension",
++      end: "more",
++      addon,
++    }));
++    const others = SUGGESTED.filter(({ id }) => !has(id)).map(one => ({
++      ...one,
++      icon: "extension",
++      end: "plus",
++    }));
++    others.push({
++      title: "More extensions",
++      detail: "addons.mozilla.org",
++      icon: "site",
++      url: MORE,
++    });
++    return [
++      ...rows,
++      { title: "Add", detail: "", heading: true },
++      ...others,
++    ].filter(
++      row =>
++        row.heading ||
++        `${row.title} ${row.detail}`.toLowerCase().includes(text)
++    );
++  },
++
++  async tap({ addon, id, url }, action) {
++    if (url) {
++      openPage(url, "here");
++    } else if (id) {
++      await this.add(id);
++    } else if (action == "end" || !addon.isActive || !this.press(addon)) {
++      await this.offer(addon);
++    }
++  },
++
++  /** What a tap on an extension's button does, for the page it is over. */
++  press(addon) {
++    const extension = WebExtensionPolicy.getByID(addon.id)?.extension;
++    const button = extension?.apiManager.global.browserActionFor?.(extension);
++    const tab = gBrowser.selectedTab;
++    if (!button || !tab) {
++      return false;
++    }
++    gBrowser.selectedTab = tab;
++    button.triggerAction(window);
++    return true;
++  },
++
++  async offer(addon) {
++    const inPrivate = (await ExtensionPermissions.get(addon.id)).permissions
++      .includes(PRIVATE.permissions[0]);
++    await offer(null, { title: addon.name, text: addon.description }, [
++      ...(addon.isActive && addon.optionsURL
++        ? [["Settings", "settings", () => openOptions(addon)]]
++        : []),
++      addon.userDisabled
++        ? ["Turn on", "power", () => addon.enable()]
++        : ["Turn off", "power", () => addon.disable()],
++      ...(addon.isActive
++        ? [
++            [
++              inPrivate ? "Not in private tabs" : "In private tabs too",
++              "private",
++              async () => {
++                await ExtensionPermissions[inPrivate ? "remove" : "add"](
++                  addon.id,
++                  PRIVATE
++                );
++                await addon.reload();
++              },
++            ],
++          ]
++        : []),
++      ["Remove", "delete", () => addon.uninstall()],
++    ]);
++  },
++
++  /** Adds one from Mozilla's collection. */
++  async add(id) {
++    let install;
++    try {
++      const [found] = await AddonRepository.getAddonsByIDs([id]);
++      install = await AddonManager.getInstallForURL(found.sourceURI.spec, {
++        name: found.name,
++        telemetryInfo: { source: "amo" },
++      });
++      install.promptHandler = async info => {
++        if (!(await askToAdd(null, info, "Add"))) {
++          throw new Error("Not added");
++        }
++      };
++      await install.install();
++      notice(`${found.name} is added`);
++    } catch (error) {
++      if (!install?.addon) {
++        console.error(error);
++        notice("The extension did not download");
++      }
++    }
++  },
++};
++
++LISTS.extensions = extensions;
++
++function openOptions(addon) {
++  gBrowser.selectedTab = gBrowser.addTab(addon.optionsURL);
++}
++
++/** Asks whether an extension may have what it wants, null when it is nothing. */
++async function askToAdd(browser, info, verb) {
++  const strings = ExtensionData.formatPermissionStrings({
++    ...info,
++    permissions: info.permissions ?? info.addon.installPermissions,
++  });
++  const msgs = [...strings.msgs, strings.dataCollectionPermissions?.msg].filter(
++    msg => msg
++  );
++  if (!msgs.length && verb != "Add") {
++    return true;
++  }
++  const answer = await ask(browser, {
++    title: `${verb} ${info.addon.name}?`,
++    text: [msgs.length ? strings.listIntro : "", ...msgs.map(msg => `• ${msg}`)]
++      .filter(line => line)
++      .join("\n"),
++    buttons: [verb, null],
++  }).answer;
++  return answer?.button === 0;
++}
++
++const EXTENSION_ASKS = {
++  // A page or a file adds one.
++  async "webextension-permission-prompt"({ info }) {
++    const verb = info.type == "update" ? "Update" : "Add";
++    if (await askToAdd(null, info, verb)) {
++      info.resolve();
++    } else {
++      info.reject();
++    }
++  },
++  // A new version wants more than the one before.
++  async "webextension-update-permission-prompt"(info) {
++    if (await askToAdd(null, { ...info, type: "update" }, "Update")) {
++      info.resolve();
++    } else {
++      info.reject();
++    }
++  },
++  async "webextension-optional-permission-prompt"(info) {
++    const { name, permissions, resolve } = info;
++    resolve(
++      await askToAdd(
++        null,
++        { type: "optional", addon: { name }, permissions },
++        "Allow"
++      )
++    );
++  },
++  "webextension-defaultsearch-prompt"({ respond }) {
++    // The settings are where that is chosen.
++    respond(false);
++  },
++  "webextension-install-notify"({ addon, callback }) {
++    notice(`${addon.name} is added`);
++    callback?.();
++  },
++  // A page that is not Mozilla's wants to add one.
++  async "addon-install-blocked"(info) {
++    const answer = await ask(null, {
++      title: hostOf(info.originatingURI?.spec ?? ""),
++      text: "This site wants to add an extension",
++      buttons: ["Continue", null],
++    }).answer;
++    if (answer?.button === 0) {
++      info.install();
++    } else {
++      info.cancel?.();
++    }
++  },
++  "addon-install-failed"() {
++    notice("The extension could not be added");
++  },
++};
++
++const extensionAsked = (subject, topic) =>
++  Promise.resolve(EXTENSION_ASKS[topic](subject.wrappedJSObject)).catch(
++    console.error
++  );
++for (const topic of Object.keys(EXTENSION_ASKS)) {
++  Services.obs.addObserver(extensionAsked, topic);
++}
++
++const extensionChanged = () => listChanged("extensions");
++AddonManager.addAddonListener({
++  onEnabled: extensionChanged,
++  onDisabled: extensionChanged,
++  onInstalled: extensionChanged,
++  onUninstalled: extensionChanged,
++});
++
++// Those that are there already wait for a window to start in.
++ExtensionParent.browserPaintedPromise = Promise.resolve();
++Services.obs.notifyObservers(null, "extensions-late-startup");
++
++// What extensions' own calls use of the window.
++
++window.gBrowserInit = {
++  delayedStartupFinished: true,
++  isAdoptingTab: () => false,
++  getTabToAdopt: () => null,
++};
++window.BROWSER_NEW_TAB_URL = "about:blank";
++window.gURLBar = { select() {} };
++window.SidebarController = { promiseInitialized: Promise.resolve() };
++window.BrowserAddonUI = {
++  /** `view` is "addons://detail/ID/preferences". */
++  async openAddonsMgr(view) {
++    const id = decodeURIComponent(view.split("/")[3]);
++    const addon = await AddonManager.getAddonByID(id);
++    if (addon?.optionsURL) {
++      openOptions(addon);
++    }
++  },
++};
++window.switchToTabHavingURI = (url, openNew) => {
++  const there = gBrowser.tabs.find(
++    tab => tab.linkedBrowser.currentURI.spec == url
++  );
++  if (there || openNew) {
++    gBrowser.selectedTab = there ?? gBrowser.addTab(url);
++  }
++  return !!there;
++};
++window.openTrustedLinkIn = url => {
++  gBrowser.selectedTab = gBrowser.addTab(url);
++};
 diff --git a/browser/denial/content/fullscreen.js b/browser/denial/content/fullscreen.js
 new file mode 100644
 index 0000000000..1e97d7e5f0
@@ -842,17 +1212,20 @@ index 0000000000..1e97d7e5f0
 +);
 diff --git a/browser/denial/content/gbrowser.js b/browser/denial/content/gbrowser.js
 new file mode 100644
-index 0000000000..da1fde5e86
+index 0000000000..bd29ec2108
 --- /dev/null
 +++ b/browser/denial/content/gbrowser.js
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,174 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +/**
-+ * The tabs as Firefox's own code knows them: `gBrowser`, with an element for
-+ * each tab, which is drawn nowhere. Only what that code uses here is there.
++ * The tabs as Firefox's own code and its extensions know them: `gBrowser`,
++ * with an element for each tab, which is drawn nowhere. Only what that code
++ * uses here is there.
++ *
++ * Out: {event: "front", tab} (it is to be shown)
 + */
 +
 +/* import-globals-from asks.js */
@@ -861,27 +1234,38 @@ index 0000000000..da1fde5e86
 +"use strict";
 +
 +window.gBrowser = new (class extends EventTarget {
++  #followers = new Set();
++
 +  get tabContainer() {
 +    return document.getElementById("tabbrowser-tabs");
 +  }
 +  get tabs() {
 +    return [...this.tabContainer.children];
 +  }
++  get visibleTabs() {
++    return this.tabs;
++  }
++  get selectedTabs() {
++    return this.selectedTab ? [this.selectedTab] : [];
++  }
++  /** The tab on screen, or the last that was. */
 +  get selectedTab() {
-+    return this.getTabForBrowser(this.selectedBrowser);
++    const tab = tabs.get(shown ?? lastShown)?.denialTab;
++    return (tab?.popupOf ?? tab)?.parentNode ? (tab.popupOf ?? tab) : null;
 +  }
 +  set selectedTab(tab) {
-+    show(tabOf(tab.linkedBrowser));
++    control.send({ event: "front", tab: tab.number });
 +  }
 +  get selectedBrowser() {
-+    return tabs.get(shown);
++    return this.selectedTab?.linkedBrowser;
 +  }
 +  get browsers() {
 +    return [...tabs.values()];
 +  }
 +
 +  getTabForBrowser(browser) {
-+    return browser?.denialTab ?? null;
++    const tab = browser?.denialTab;
++    return tab && !tab.isPopup ? tab : null;
 +  }
 +
 +  getBrowserForTab(tab) {
@@ -892,16 +1276,118 @@ index 0000000000..da1fde5e86
 +    return new DialogBox(browser);
 +  }
 +
++  addTab(url, { triggeringPrincipal, userContextId } = {}) {
++    const browser = openTab(null, { userContextId });
++    browser.fixupAndLoadURIString(url || "about:blank", {
++      triggeringPrincipal:
++        triggeringPrincipal ??
++        Services.scriptSecurityManager.getSystemPrincipal(),
++    });
++    return browser.denialTab;
++  }
++
++  /** The popup of an extension's button, over the tab it is for. */
++  openPopup(url) {
++    const popupOf = this.selectedTab;
++    const browser = openTab(popupOf?.number ?? null, { popupOf });
++    browser.fixupAndLoadURIString(url, {
++      triggeringPrincipal:
++        Services.scriptSecurityManager.getSystemPrincipal(),
++    });
++    this.selectedTab = browser.denialTab;
++  }
++
++  removeTab({ number }) {
++    removeTab(number);
++    control.send({ event: "closed", tab: number });
++  }
++
++  removeTabs(tabs) {
++    for (const tab of tabs) {
++      this.removeTab(tab);
++    }
++  }
++
++  loadURI(uri, options) {
++    this.selectedBrowser.loadURI(uri, options);
++  }
++
++  addTabsProgressListener(listener) {
++    this.#followers.add(listener);
++  }
++
++  removeTabsProgressListener(listener) {
++    this.#followers.delete(listener);
++  }
++
++  /** Tells those listeners of what a tab's page does. */
++  tell(name, browser, ...args) {
++    if (this.getTabForBrowser(browser)) {
++      for (const listener of this.#followers) {
++        try {
++          listener[name]?.(browser, ...args);
++        } catch (error) {
++          console.error(error);
++        }
++      }
++    }
++  }
++
++  getIcon() {
++    return null;
++  }
++  getSuccessor() {
++    return null;
++  }
 +  setIcon() {}
 +  setTabLabelForAuthPrompts() {}
++  showTab() {}
 +  updateBrowserSharing() {}
 +})();
 +
++class DenialTab extends MozXULElement {
++  // Extensions ask for these of every tab.
++  attention = false;
++  hidden = false;
++  linkedPanel = "page";
++  muted = false;
++  openerTab = null;
++  pinned = false;
++  soundPlaying = false;
++  undiscardable = false;
++  lastAccessed = Date.now();
++
++  get index() {
++    return gBrowser.tabs.indexOf(this);
++  }
++  get label() {
++    return this.linkedBrowser.contentTitle;
++  }
++  get selected() {
++    return gBrowser.selectedTab == this;
++  }
++
++  say(type, detail = {}) {
++    if (!this.isPopup) {
++      this.dispatchEvent(new CustomEvent(type, { bubbles: true, detail }));
++    }
++  }
++}
++customElements.define("denial-tab", DenialTab);
++
 +/** The element for a tab. */
-+function tabElement(number, browser) {
-+  const tab = document.createXULElement("box");
-+  Object.assign(tab, { number, linkedBrowser: browser, permanentKey: {} });
-+  gBrowser.tabContainer.append(tab);
++function tabElement(number, browser, popupOf) {
++  const tab = document.createXULElement("denial-tab");
++  Object.assign(tab, {
++    number,
++    linkedBrowser: browser,
++    permanentKey: {},
++    isPopup: popupOf !== undefined,
++    popupOf,
++  });
++  if (!tab.isPopup) {
++    gBrowser.tabContainer.append(tab);
++  }
 +  return tab;
 +}
 diff --git a/browser/denial/content/lists.js b/browser/denial/content/lists.js
@@ -1954,10 +2440,10 @@ index 0000000000..9e4252657b
 +}
 diff --git a/browser/denial/content/window.js b/browser/denial/content/window.js
 new file mode 100644
-index 0000000000..51dc970404
+index 0000000000..2d414b228a
 --- /dev/null
 +++ b/browser/denial/content/window.js
-@@ -0,0 +1,584 @@
+@@ -0,0 +1,611 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1978,10 +2464,11 @@ index 0000000000..51dc970404
 + *      {cmd: "answer", ...} (see asks.js),
 + *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js
 + *      and tools.js
-+ * Out: {event: "location", tab, url, back, forward}, {event: "title", tab, title},
++ * Out: {event: "location", tab, url, site, back, forward} (`site`: the extension
++ *      whose page it is), {event: "title", tab, title},
 + *      {event: "loading", tab, on}, {event: "shown", tab},
 + *      {event: "preview", tab, path, width, height},
-+ *      {event: "opened", tab, from}, {event: "closed", tab},
++ *      {event: "opened", tab, from, popup}, {event: "closed", tab},
 + *      {event: "gone", tab} (its process died: its page has to load again),
 + *      {event: "settings", engines, engine, strict, httpsOnly, version},
 + *      {event: "searched", text} (what was loaded is no address: it was
@@ -1991,6 +2478,7 @@ index 0000000000..51dc970404
 + */
 +
 +/* import-globals-from asks.js */
++/* import-globals-from extensions.js */
 +/* import-globals-from fullscreen.js */
 +/* import-globals-from gbrowser.js */
 +/* import-globals-from lists.js */
@@ -2015,6 +2503,7 @@ index 0000000000..51dc970404
 +/** Each tab's <browser>, by its number. */
 +const tabs = new Map();
 +let shown = null;
++let lastShown = null;
 +let opened = 0;
 +let control;
 +
@@ -2238,7 +2727,7 @@ index 0000000000..51dc970404
 +    : makeTab(tab, document);
 +}
 +
-+function makeTab(tab, place, openWindowInfo = null) {
++function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
 +  const browser = place.createXULElement("browser");
 +  for (const [name, value] of Object.entries({
 +    type: "content",
@@ -2255,7 +2744,10 @@ index 0000000000..51dc970404
 +  if (openWindowInfo) {
 +    browser.openWindowInfo = openWindowInfo;
 +  }
-+  browser.denialTab = tabElement(tab, browser);
++  if (userContextId) {
++    browser.setAttribute("usercontextid", userContextId);
++  }
++  browser.denialTab = tabElement(tab, browser, popupOf);
 +  tabs.set(tab, browser);
 +  place.querySelector(".tabs").append(browser);
 +  // The browser holds it weakly.
@@ -2264,9 +2756,10 @@ index 0000000000..51dc970404
 +    browser.denialProgress,
 +    Ci.nsIWebProgress.NOTIFY_ALL
 +  );
-+  browser.addEventListener("pagetitlechanged", () =>
-+    control.send({ event: "title", tab, title: browser.contentTitle })
-+  );
++  browser.addEventListener("pagetitlechanged", () => {
++    control.send({ event: "title", tab, title: browser.contentTitle });
++    browser.denialTab.say("TabAttrModified", { changed: ["label"] });
++  });
 +  // Its page has closed itself.
 +  browser.addEventListener("DOMWindowClose", event => {
 +    event.preventDefault();
@@ -2280,6 +2773,7 @@ index 0000000000..51dc970404
 +    }
 +  });
 +  browser.docShellIsActive = false;
++  browser.denialTab.say("TabOpen");
 +  return browser;
 +}
 +
@@ -2307,6 +2801,7 @@ index 0000000000..51dc970404
 +  if (!browser) {
 +    return;
 +  }
++  browser.denialTab.say("TabClose");
 +  tabs.delete(tab);
 +  dropAsks(browser);
 +  browser.removeProgressListener(browser.denialProgress);
@@ -2334,7 +2829,9 @@ index 0000000000..51dc970404
 +
 +/** Shows a tab, and says so once there is something of it to see. */
 +function show(tab) {
++  const previousTab = gBrowser.selectedTab;
 +  shown = tab;
++  lastShown = tab ?? lastShown;
 +  // A field in a page keeps its place there, but the keyboard comes up for a
 +  // finger on it, not for its tab being shown again.
 +  Services.focus.clearFocus(window);
@@ -2353,6 +2850,10 @@ index 0000000000..51dc970404
 +  });
 +  if (!browser) {
 +    return;
++  }
++  if (gBrowser.selectedTab != previousTab) {
++    browser.denialTab.lastAccessed = Date.now();
++    browser.denialTab.say("TabSelect", { previousTab });
 +  }
 +  const say = () => {
 +    if (shown === tab) {
@@ -2428,16 +2929,22 @@ index 0000000000..51dc970404
 +          event: "location",
 +          tab,
 +          url: location.spec,
++          site: WebExtensionPolicy.getByURI(location)?.name,
 +          back: browser.canGoBack,
 +          forward: browser.canGoForward,
 +        });
 +        bookmarks.say(tab).catch(console.error);
 +      }
++      gBrowser.tell("onLocationChange", browser, ...arguments);
 +    },
 +
 +    onStateChange(webProgress, request, flags) {
 +      const listener = Ci.nsIWebProgressListener;
 +      if (webProgress.isTopLevel && flags & listener.STATE_IS_NETWORK) {
++        browser.denialTab.toggleAttribute(
++          "busy",
++          !!(flags & listener.STATE_START)
++        );
 +        if (flags & listener.STATE_START) {
 +          control.send({ event: "loading", tab, on: true });
 +        } else if (flags & listener.STATE_STOP) {
@@ -2446,8 +2953,19 @@ index 0000000000..51dc970404
 +          control.send({ event: "title", tab, title: browser.contentTitle });
 +        }
 +      }
++      gBrowser.tell("onStateChange", browser, ...arguments);
 +    },
 +  };
++}
++
++/** Makes a tab that `from` opens: a private tab's are private. */
++function openTab(from, options) {
++  const tab = --opened;
++  const place = tabs.get(from)?.ownerDocument ?? document;
++  const browser = makeTab(tab, place, options);
++  const popup = options.popupOf !== undefined;
++  control.send({ event: "opened", tab, from, popup });
++  return browser;
 +}
 +
 +/** Where a page's new tabs and windows open: in a tab, which is shown. */
@@ -2467,12 +2985,7 @@ index 0000000000..51dc970404
 +      // Without an error Firefox opens a window of its own.
 +      throw Components.Exception("No printing", Cr.NS_ERROR_ABORT);
 +    }
-+    const tab = --opened;
-+    // A private tab's are private.
-+    const place = tabs.get(from)?.ownerDocument ?? document;
-+    const browser = makeTab(tab, place, openWindowInfo);
-+    control.send({ event: "opened", tab, from });
-+    return browser;
++    return openTab(from, { openWindowInfo });
 +  },
 +
 +  load(browser, uri, principal, policyContainer, referrerInfo) {
@@ -2544,10 +3057,10 @@ index 0000000000..51dc970404
 +);
 diff --git a/browser/denial/content/window.xhtml b/browser/denial/content/window.xhtml
 new file mode 100644
-index 0000000000..0b44690d39
+index 0000000000..ae53da43e2
 --- /dev/null
 +++ b/browser/denial/content/window.xhtml
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,45 @@
 +<?xml version="1.0"?>
 +<!-- This Source Code Form is subject to the terms of the Mozilla Public
 +   - License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -2574,6 +3087,7 @@ index 0000000000..0b44690d39
 +  <script src="chrome://global/content/contentAreaUtils.js" />
 +  <script src="chrome://denial/content/tools.js" />
 +  <script src="chrome://denial/content/window.js" />
++  <script src="chrome://denial/content/extensions.js" />
 +  <stack class="tabs" flex="1" />
 +  <box id="tabbrowser-tabs" hidden="true" />
 +  <!-- Buttons Firefox's own code turns on and off. -->
@@ -2584,6 +3098,12 @@ index 0000000000..0b44690d39
 +    <box id="reader-mode-button" />
 +    <box id="menu_readerModeItem" />
 +    <box id="key_toggleReaderMode" />
++    <!-- Menus extensions add to. -->
++    <box id="menu_ToolsPopup" />
++    <box id="placesContext" />
++    <box id="sidebar-bookmarks-context-menu" />
++    <box id="sidebar-switcher-target" />
++    <box id="tabContextMenu" />
 +  </box>
 +</window>
 diff --git a/browser/denial/denial.js b/browser/denial/denial.js
@@ -2653,23 +3173,26 @@ index 0000000000..665c9138b4
 +pref("signon.firefoxRelay.feature", "disabled");
 diff --git a/browser/denial/jar.mn b/browser/denial/jar.mn
 new file mode 100644
-index 0000000000..ca5ce06272
+index 0000000000..367680dd69
 --- /dev/null
 +++ b/browser/denial/jar.mn
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,22 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
 +
 +browser.jar:
 +%   content denial %content/denial/
++%   category webextension-scripts denial chrome://denial/content/ext-denial.js
 +    content/denial/asks.js        (content/asks.js)
 +    content/denial/DenialChild.sys.mjs (content/DenialChild.sys.mjs)
 +    content/denial/DenialParent.sys.mjs (content/DenialParent.sys.mjs)
++    content/denial/ext-denial.js  (content/ext-denial.js)
++    content/denial/extensions.js  (content/extensions.js)
 +    content/denial/fullscreen.js  (content/fullscreen.js)
 +    content/denial/gbrowser.js    (content/gbrowser.js)
 +    content/denial/lists.js       (content/lists.js)
-+    content/denial/logins.js       (content/logins.js)
++    content/denial/logins.js      (content/logins.js)
 +    content/denial/private.js     (content/private.js)
 +    content/denial/private.xhtml  (content/private.xhtml)
 +    content/denial/tools.js       (content/tools.js)

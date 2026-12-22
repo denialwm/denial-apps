@@ -59,6 +59,7 @@ impl Choice {
             Choice::List(List::History) => ("History", Icon::Recent),
             Choice::List(List::Downloads) => ("Downloads", Icon::Update),
             Choice::List(List::Passwords) => ("Passwords", Icon::Key),
+            Choice::List(List::Extensions) => ("Extensions", Icon::Extension),
             Choice::Find => ("Find in page", Icon::Search),
             Choice::DesktopSite => ("Desktop site", Icon::Computer),
             Choice::PhoneSite => ("Phone site", Icon::Phone),

@@ -41,6 +41,7 @@ impl List {
             List::History => "Search history",
             List::Downloads => "Search downloads",
             List::Passwords => "Search passwords",
+            List::Extensions => "Search extensions",
         }
     }
 
@@ -50,6 +51,7 @@ impl List {
             List::History => "Pages you visit show here",
             List::Downloads => "Files you download show here",
             List::Passwords => "Passwords you save show here",
+            List::Extensions => "Extensions you add show here",
         }
     }
 }
