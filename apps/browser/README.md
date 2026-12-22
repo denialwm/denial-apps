@@ -7,7 +7,7 @@ A web browser for phones: our own window over Firefox's engine.
   Firefox starts behind it.
 - **Page**: the address in the same bar, and Firefox's page from there down
   to the window's edge. A tap on the address goes back to the search field
-  with the address in it.
+  with the address in it, selected, so typing replaces it.
 - **Tabs**: a card each with a picture of its page, from the button with
   their number. The page shrinks into its card and grows out of it. A new
   tab is empty and shows the home; what a page opens in a new tab or window
@@ -20,6 +20,10 @@ A web browser for phones: our own window over Firefox's engine.
 - **Settings**: the search engine, strict tracking protection, only secure
   pages, and clearing the browsing data. Firefox keeps them; the screen asks
   it and shows what it answers.
+- **Search history**: off until it is turned on in the settings. While it is
+  on, `searches.json` keeps what was looked up, never the addresses, and the
+  newest that go with what is typed show under the suggestions while the
+  search has the keyboard. Turning it off deletes the file.
 - **Selecting**: a finger that rests on a word selects it, in a page or in
   the address. Denial sees the primary selection and shows its own pill over
   it: copy, and in a field also cut, paste and select all.

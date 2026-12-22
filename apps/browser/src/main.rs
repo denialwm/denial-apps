@@ -6,6 +6,7 @@ mod instance;
 mod menu;
 mod page;
 mod preview;
+mod searches;
 mod settings_view;
 mod tabs;
 mod tabs_view;

@@ -23,8 +23,9 @@ use denial_look_gpui::{grid_rows, list_state, motion};
 use futures_lite::future;
 use gpui::{
     AnyWindowHandle, App, AsyncApp, Bounds, Context, Div, FocusHandle, Focusable, Font, FontWeight,
-    ListState, RenderImage, SharedString, Stateful, Subscription, Task, TouchDragEvent, TouchPhase,
-    Transformation, WeakEntity, Window, actions, canvas, div, prelude::*, px,
+    ListState, MouseButton, RenderImage, SharedString, Stateful, Subscription, Task,
+    TouchDragEvent, TouchPhase, Transformation, WeakEntity, Window, actions, canvas, div,
+    prelude::*, px,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
@@ -34,6 +35,7 @@ use crate::home::{self, COLUMN, Site, sites};
 use crate::menu::{self, Choice, Menu};
 use crate::page::{Page, Rect};
 use crate::preview;
+use crate::searches::Searches;
 use crate::tabs::{self, Tab};
 
 actions!(browser, [Back]);
@@ -43,6 +45,10 @@ const ICON: f32 = 22.0;
 /// Denial draws a phone at 225 logical pixels an inch, and a page made for
 /// phones expects 160 CSS pixels an inch.
 const PAGE_DENSITY: f32 = 225.0 / 160.0;
+
+/// How many of the past searches show under the suggestions, above the
+/// keyboard.
+const RECENT: usize = 5;
 
 /// How long the zoom to the tabs waits for a fresh picture of the page.
 const PICTURE_WAIT: Duration = Duration::from_millis(160);
@@ -80,6 +86,11 @@ pub struct Browser {
     font: Font,
     focus_handle: FocusHandle,
     search: gpui::Entity<TextInput>,
+    /// The search has the keyboard, or had it as the home was left.
+    searching: bool,
+    pub(crate) searches: Searches,
+    /// Those of them that go with what is typed.
+    recent: Vec<SharedString>,
     pub(crate) sites: Rc<[Site]>,
     pub(crate) view: View,
     pub(crate) tabs: Vec<Tab>,
@@ -88,6 +99,8 @@ pub struct Browser {
     wait: Wait,
     /// The home is over the current tab's page, to change its address.
     editing: bool,
+    /// The address it put in the search.
+    given: String,
     /// The newest whole picture of a page, and whose it is. One is kept: they
     /// are several megabytes.
     pub(crate) whole: Option<(i64, Arc<RenderImage>)>,
@@ -151,6 +164,7 @@ impl Browser {
                     }
                 },
             ),
+            cx.observe(&search, |this, _, cx| this.find_searches(cx)),
             cx.observe_window_bounds(window, |_, _, cx| cx.notify()),
         ];
         let (status_top, insets) =
@@ -168,11 +182,15 @@ impl Browser {
             font,
             focus_handle: cx.focus_handle(),
             search,
+            searching: false,
+            searches: Searches::load(),
+            recent: Vec::new(),
             sites: sites(),
             view: View::Home,
             current,
             wait: Wait::Nothing,
             editing: false,
+            given: String::new(),
             whole: None,
             asked: None,
             came: None,
@@ -204,6 +222,7 @@ impl Browser {
             }),
             _subscriptions: subscriptions,
         };
+        browser.find_searches(cx);
         browser.load_previews(keys, cx);
         if let Err(error) = browser.start(events, window) {
             eprintln!("browser: {error}");
@@ -397,6 +416,10 @@ impl Browser {
             Event::Settings(settings) => {
                 self.setting_list.reset(Self::setting_rows(&settings).len());
                 self.settings = Some(settings);
+            }
+            Event::Searched(search) => {
+                self.searches.add(search);
+                self.find_searches(cx);
             }
             Event::Cleared => self.clearing = Clearing::Done,
             Event::Stopped => {
@@ -694,6 +717,8 @@ impl Browser {
             engine.close(tab.id);
         }
         engine.clear();
+        self.searches.clear();
+        self.recent.clear();
         cx.background_spawn(async { preview::keep_only(&[]) })
             .detach();
         self.whole = None;
@@ -750,13 +775,29 @@ impl Browser {
     /// The page's address, to change it.
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_picture();
-        let url = self.current_tab().map(|tab| tab.url.clone());
+        self.given = self
+            .current_tab()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
         self.editing = true;
         self.go(View::Home, cx);
+        let given = self.given.clone();
         self.search.update(cx, |search, cx| {
-            search.set_text(url.unwrap_or_default(), cx)
+            search.set_text(given, cx);
+            search.select_text(cx);
         });
         window.focus(&self.search.focus_handle(cx), cx);
+    }
+
+    /// Finds the past searches that go with what is typed: all of them while
+    /// the address is as it was put there. The page may have moved on since.
+    pub(crate) fn find_searches(&mut self, cx: &mut Context<Self>) {
+        let typed = self.search.read(cx).text().trim();
+        let untouched = self.editing && self.given.trim() == typed;
+        self.recent = self
+            .searches
+            .with(if untouched { "" } else { typed }, RECENT);
+        cx.notify();
     }
 
     /// Denial's Back gesture and Escape: out of the menu, the dialog, the
@@ -1145,6 +1186,73 @@ impl Browser {
         self.status_top + INSET + GROUP_HEIGHT + ISLAND_GAP
     }
 
+    /// The past searches, each with a button that forgets it.
+    fn recent(&self, cx: &mut Context<Self>) -> Div {
+        let radius = control_radius(&self.look);
+        let pressed = color(self.look.palette.foreground, PRESSED_FILL);
+        let secondary = solid(self.look.palette.secondary);
+        let rows = self.recent.iter().enumerate().map(|(index, search)| {
+            let (again, gone) = (search.clone(), search.clone());
+            div()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .id(("recent", index))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(TOUCH))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .px(px(8.))
+                        .rounded(radius)
+                        .cursor_pointer()
+                        .active(move |style| style.bg(pressed))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.open(&again, window, cx)),
+                        )
+                        .child(icon(Icon::Recent, px(18.), secondary))
+                        .child(div().flex_1().min_w_0().truncate().child(search.clone())),
+                )
+                .child(
+                    div()
+                        .id(("forget", index))
+                        .size(px(TOUCH))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(radius)
+                        .cursor_pointer()
+                        .active(move |style| style.bg(pressed))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.searches.remove(&gone);
+                            this.find_searches(cx);
+                        }))
+                        .child(icon(Icon::Close, px(16.), secondary)),
+                )
+        });
+        island(&self.look)
+            .w_full()
+            // The search keeps the keyboard while one is forgotten.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .p(px(8.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(8.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(solid(self.look.accent_text))
+                    .child(say("Recent searches").to_uppercase()),
+            )
+            .children(rows)
+    }
+
     fn home(&self, cx: &mut Context<Self>) -> Div {
         let radius = control_radius(&self.look);
         let pressed = color(self.look.palette.foreground, PRESSED_FILL);
@@ -1157,6 +1265,8 @@ impl Browser {
                 .on_click(cx.listener(move |this, _, window, cx| this.open(url, window, cx)))
                 .into_any_element()
         });
+        // The zoom draws the suggestions.
+        let zoomed = self.hero.as_ref().is_some_and(|hero| hero.home);
         div()
             .size_full()
             .pt(px(self.screen_top()))
@@ -1176,7 +1286,10 @@ impl Browser {
                             .clone()
                             .map(|failure| island(&self.look).w_full().p(px(16.)).child(failure)),
                     )
-                    .child(suggestions),
+                    .child(suggestions.when(zoomed, |island| island.invisible()))
+                    .when(self.searching && !self.recent.is_empty(), |home| {
+                        home.child(self.recent(cx))
+                    }),
             )
     }
 }
@@ -1193,6 +1306,10 @@ impl Render for Browser {
             self.tab_list.reset(grid_rows(self.tabs.len(), columns));
         }
         self.advance_hero(window, cx);
+        if self.view != View::Tabs {
+            self.searching =
+                self.view == View::Home && self.search.focus_handle(cx).is_focused(window);
+        }
         let zoom = gpui::app_zoom();
         let place = |side: i32| px(side as f32 / zoom);
         let place = Bounds::new(
@@ -1240,11 +1357,19 @@ impl Render for Browser {
                 View::Home if self.hero.is_some() => None,
                 View::Home => Some(self.home(cx).into_any_element()),
                 // It was over the page: it goes as the page's picture comes.
-                View::Tabs if self.hero.as_ref().is_some_and(|hero| hero.under_home) => Some(
-                    self.home(cx)
-                        .opacity((1.0 - 3.0 * tabs).max(0.0))
-                        .into_any_element(),
-                ),
+                // Of a tab's own home, only the past searches go this way.
+                View::Tabs
+                    if self
+                        .hero
+                        .as_ref()
+                        .is_some_and(|hero| hero.under_home || (hero.home && self.searching)) =>
+                {
+                    Some(
+                        self.home(cx)
+                            .opacity((1.0 - 3.0 * tabs).max(0.0))
+                            .into_any_element(),
+                    )
+                }
                 View::Settings => Some(self.settings_screen(cx)),
                 View::Page | View::Tabs => None,
             })

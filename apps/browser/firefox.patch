@@ -84,10 +84,10 @@ index 0000000000..ab09500798
 +}
 diff --git a/browser/denial/content/window.js b/browser/denial/content/window.js
 new file mode 100644
-index 0000000000..d537586f63
+index 0000000000..4cd4604938
 --- /dev/null
 +++ b/browser/denial/content/window.js
-@@ -0,0 +1,407 @@
+@@ -0,0 +1,425 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -109,7 +109,8 @@ index 0000000000..d537586f63
 + *      {event: "opened", tab, from}, {event: "closed", tab},
 + *      {event: "gone", tab} (its process died: its page has to load again),
 + *      {event: "settings", engines, engine, strict, httpsOnly, version},
-+ *      {event: "cleared"}
++ *      {event: "searched", text} (what was loaded is no address: it was
++ *      looked up), {event: "cleared"}
 + */
 +
 +"use strict";
@@ -205,6 +206,9 @@ index 0000000000..d537586f63
 +      if (tab === shown) {
 +        show(tab);
 +      }
++      if (searchedFor(text)) {
++        control.send({ event: "searched", text });
++      }
 +      break;
 +    case "select":
 +      show(tab);
@@ -244,6 +248,20 @@ index 0000000000..d537586f63
 +        () => control.send({ event: "cleared" })
 +      );
 +      break;
++  }
++}
++
++/** Whether what was typed is looked up, and no address. */
++function searchedFor(text) {
++  const { FIXUP_FLAG_ALLOW_KEYWORD_LOOKUP, FIXUP_FLAG_FIX_SCHEME_TYPOS } =
++    Ci.nsIURIFixup;
++  try {
++    return !!Services.uriFixup.getFixupURIInfo(
++      text,
++      FIXUP_FLAG_ALLOW_KEYWORD_LOOKUP | FIXUP_FLAG_FIX_SCHEME_TYPOS
++    ).keywordAsSent;
++  } catch {
++    return false;
 +  }
 +}
 +

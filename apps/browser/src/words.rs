@@ -22,6 +22,12 @@ pub static CHINESE: &[(&str, &str)] = &[
         "Asks before it opens a page without HTTPS",
         "打开非 HTTPS 网页前先询问",
     ),
+    ("Search history", "搜索历史"),
+    (
+        "Kept on this device. Turning it off deletes it",
+        "仅保存在此设备上，关闭后会删除",
+    ),
+    ("Recent searches", "最近搜索"),
     ("Clear browsing data", "清除浏览数据"),
     (
         "Cookies, site data, cache and history",

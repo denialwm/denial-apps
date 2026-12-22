@@ -49,6 +49,8 @@ pub enum Event {
     /// A tab's process died: its page has to load again.
     Gone(i64),
     Settings(Settings),
+    /// What was typed is no address: this was searched for.
+    Searched(String),
     /// The browsing data is deleted.
     Cleared,
     /// Firefox is gone.
@@ -338,6 +340,7 @@ fn parse(line: &str) -> Option<Event> {
             https_only: on("httpsOnly")?,
             version: text("version")?.into(),
         }),
+        "searched" => Event::Searched(text("text")?),
         "cleared" => Event::Cleared,
         _ => return None,
     })

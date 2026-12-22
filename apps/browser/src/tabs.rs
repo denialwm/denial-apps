@@ -136,16 +136,18 @@ pub fn saved(tabs: &[Tab]) -> String {
 }
 
 pub fn save(text: &str) {
-    let write = || {
-        let data = data_directory()?;
-        std::fs::create_dir_all(&data)?;
-        let new = data.join("tabs.json.new");
-        std::fs::write(&new, text)?;
-        std::fs::rename(new, data.join("tabs.json"))
-    };
-    if let Err(error) = write() {
+    if let Err(error) = write("tabs.json", text) {
         eprintln!("browser: keeping the tabs: {error}");
     }
+}
+
+/// Puts a file of `data_directory` in the place of the one before, whole.
+pub fn write(name: &str, text: &str) -> io::Result<()> {
+    let data = data_directory()?;
+    std::fs::create_dir_all(&data)?;
+    let new = data.join(format!("{name}.new"));
+    std::fs::write(&new, text)?;
+    std::fs::rename(new, data.join(name))
 }
 
 /// Whether an address is encrypted, and its host as the bar shows it.

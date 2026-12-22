@@ -25,6 +25,7 @@ pub(crate) enum Row {
     Engine(usize, Segment),
     Strict,
     HttpsOnly,
+    Searches,
     Clear,
     Version,
 }
@@ -40,6 +41,7 @@ impl Browser {
                 Row::Caption("Privacy"),
                 Row::Strict,
                 Row::HttpsOnly,
+                Row::Searches,
                 Row::Clear,
                 Row::Caption("About"),
                 Row::Version,
@@ -68,7 +70,7 @@ impl Browser {
     }
 
     fn setting(&self, row: Row, settings: &Settings, cx: &mut Context<Self>) -> Item {
-        let island = |ix, row: Stateful<Div>| Item::row(Segment::at(ix, 3), Some(PAD), row);
+        let island = |ix, row: Stateful<Div>| Item::row(Segment::at(ix, 4), Some(PAD), row);
         match row {
             Row::Caption(caption) => {
                 Item::apart(div().flex().child(chip(&self.look).child(say(caption))))
@@ -93,7 +95,7 @@ impl Browser {
                         "strict",
                         say("Strict tracking protection"),
                         Some(say("Blocks more trackers. Some pages may not work")),
-                        Segment::at(0, 3),
+                        Segment::at(0, 4),
                         self.toggle(on),
                     )
                     .on_click(cx.listener(move |this, _, _, _| this.set("strict", !on)));
@@ -106,11 +108,27 @@ impl Browser {
                         "https-only",
                         say("Only secure pages"),
                         Some(say("Asks before it opens a page without HTTPS")),
-                        Segment::at(1, 3),
+                        Segment::at(1, 4),
                         self.toggle(on),
                     )
                     .on_click(cx.listener(move |this, _, _, _| this.set("httpsOnly", !on)));
                 island(1, row)
+            }
+            Row::Searches => {
+                let on = self.searches.on();
+                let row = self
+                    .setting_row(
+                        "searches",
+                        say("Search history"),
+                        Some(say("Kept on this device. Turning it off deletes it")),
+                        Segment::at(2, 4),
+                        self.toggle(on),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.searches.turn(!on);
+                        this.find_searches(cx);
+                    }));
+                island(2, row)
             }
             Row::Clear => {
                 let state = match self.clearing {
@@ -126,7 +144,7 @@ impl Browser {
                         "clear",
                         say("Clear browsing data"),
                         Some(say("Cookies, site data, cache and history")),
-                        Segment::at(2, 3),
+                        Segment::at(3, 4),
                         state,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -135,7 +153,7 @@ impl Browser {
                             cx.notify();
                         }
                     }));
-                island(2, row)
+                island(3, row)
             }
             Row::Version => Item::row(
                 Segment::ALONE,
