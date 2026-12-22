@@ -1,0 +1,677 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/**
+ * `firefox --chrome chrome://denial/content/window.xhtml?control=SOCKET` opens
+ * this window, for Denial's browser to show inside its own. On a phone
+ * `&phone` is in it too.
+ *
+ * Web pages in tabs, one of them shown, driven by Denial's browser over the
+ * Unix socket: one JSON object per line each way. A tab is a number: Denial's
+ * browser gives those it opens positive ones, and those a page opens get
+ * negative ones here.
+ *
+ * In:  {cmd: "load", tab, text, private, desktop} (makes the tab if there is
+ *      none),
+ *      {cmd: "select", tab} (null: none is on screen), {cmd: "close", tab},
+ *      {cmd: "hold", tab, value} (it is closed for now, or is not after all),
+ *      {cmd: "back" | "forward" | "reload" | "stop", tab},
+ *      {cmd: "zoom", tab, value} (steps in or out, or 0 for none),
+ *      {cmd: "preview", tab, path, scale},
+ *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"},
+ *      {cmd: "answer", ...} (see asks.js),
+ *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js
+ *      and tools.js
+ * Out: {event: "location", tab, url, site, back, forward} (`site`: the extension
+ *      whose page it is), {event: "title", tab, title},
+ *      {event: "loading", tab, on}, {event: "shown", tab},
+ *      {event: "preview", tab, path, width, height},
+ *      {event: "opened", tab, from, popup, behind}, {event: "closed", tab},
+ *      {event: "gone", tab} (its process died: its page has to load again),
+ *      {event: "settings", engines, engine, strict, httpsOnly, version},
+ *      {event: "searched", text} (what was loaded is no address: it was
+ *      looked up), {event: "cleared"}, {event: "ask"}, {event: "unask"} (see
+ *      asks.js), {event: "fullscreen"} (see fullscreen.js), and those of
+ *      lists.js and tools.js
+ */
+
+/* import-globals-from asks.js */
+/* import-globals-from extensions.js */
+/* import-globals-from fullscreen.js */
+/* import-globals-from gbrowser.js */
+/* import-globals-from lists.js */
+/* import-globals-from tools.js */
+
+"use strict";
+
+const settings = new URLSearchParams(location.search);
+
+/** On a phone a page is laid out for one, and told it is touched by a finger. */
+if (settings.has("phone")) {
+  const version = Services.appinfo.version.split(".")[0];
+  const prefs = Services.prefs.getDefaultBranch("");
+  // Firefox for Android's own user agent, at this Firefox's version.
+  prefs.setStringPref(
+    "general.useragent.override",
+    `Mozilla/5.0 (Android 16; Mobile; rv:${version}.0) Gecko/${version}.0 Firefox/${version}.0`
+  );
+  prefs.setBoolPref("dom.meta-viewport.enabled", true);
+  prefs.setIntPref("dom.w3c_touch_events.enabled", 1);
+  prefs.setBoolPref("dom.w3c_touch_events.legacy_apis.enabled", true);
+  prefs.setIntPref("ui.primaryPointerCapabilities", 1);
+  prefs.setIntPref("ui.allPointerCapabilities", 1);
+}
+
+const { SearchService } = ChromeUtils.importESModule(
+  "moz-src:///toolkit/components/search/SearchService.sys.mjs"
+);
+const lazy = {};
+ChromeUtils.defineESModuleGetters(this, {
+  E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
+  PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+});
+ChromeUtils.defineESModuleGetters(lazy, {
+  ContentBlockingPrefs:
+    "moz-src:///browser/components/protections/ContentBlockingPrefs.sys.mjs",
+});
+const nav = Ci.nsIWebNavigation;
+
+/** Each tab's <browser>, by its number. */
+const tabs = new Map();
+let shown = null;
+let lastShown = null;
+let opened = 0;
+let control;
+
+class Control {
+  constructor(path) {
+    const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+    file.initWithPath(path);
+    const transport = Cc["@mozilla.org/network/socket-transport-service;1"]
+      .getService(Ci.nsISocketTransportService)
+      .createUnixDomainTransport(file);
+    this.output = transport.openOutputStream(0, 0, 0);
+    this.input = transport
+      .openInputStream(0, 0, 0)
+      .QueryInterface(Ci.nsIAsyncInputStream);
+    this.reader = Cc["@mozilla.org/binaryinputstream;1"].createInstance(
+      Ci.nsIBinaryInputStream
+    );
+    this.reader.setInputStream(this.input);
+    this.decoder = new TextDecoder();
+    this.pending = "";
+    this.wait();
+  }
+
+  wait() {
+    this.input.asyncWait(this, 0, 0, Services.tm.mainThread);
+  }
+
+  onInputStreamReady() {
+    let bytes;
+    try {
+      bytes = this.reader.readByteArray(this.input.available());
+    } catch {
+      // Denial's browser is gone, and with it the window this page is in.
+      Services.startup.quit(Ci.nsIAppStartup.eForceQuit);
+      return;
+    }
+    this.pending += this.decoder.decode(new Uint8Array(bytes), {
+      stream: true,
+    });
+    const lines = this.pending.split("\n");
+    this.pending = lines.pop();
+    this.wait();
+    for (const line of lines) {
+      command(JSON.parse(line)).catch(console.error);
+    }
+  }
+
+  send(message) {
+    const bytes = new TextEncoder().encode(JSON.stringify(message) + "\n");
+    let text = "";
+    for (const byte of bytes) {
+      text += String.fromCharCode(byte);
+    }
+    try {
+      this.output.write(text, text.length);
+    } catch (error) {
+      console.error(error);
+    }
+  }
+}
+
+async function command(message) {
+  const { cmd, tab, text, name, value, path, scale } = message;
+  let browser = tabs.get(tab);
+  switch (cmd) {
+    case "load":
+      if (!URL.canParse(text)) {
+        // Words are looked up with the default search engine.
+        await SearchService.init();
+      }
+      browser = tabs.get(tab);
+      if (!browser) {
+        browser = await addTab(tab, { isPrivate: message.private });
+        if (message.desktop) {
+          setDesktop(browser, true);
+        }
+      }
+      browser.fixupAndLoadURIString(text, {
+        loadFlags:
+          nav.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP |
+          nav.LOAD_FLAGS_FIXUP_SCHEME_TYPOS,
+        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+      });
+      if (tab === shown) {
+        show(tab);
+      }
+      if (!message.private && searchedFor(text)) {
+        control.send({ event: "searched", text });
+      }
+      break;
+    case "select":
+      show(tab);
+      break;
+    case "close":
+      removeTab(tab);
+      break;
+    case "hold":
+      hold(browser, value);
+      break;
+    case "back":
+      browser?.goBack();
+      break;
+    case "forward":
+      browser?.goForward();
+      break;
+    case "preview":
+      if (browser) {
+        await sendPreview(tab, browser, path, scale);
+      }
+      break;
+    case "reload":
+      browser?.reload();
+      break;
+    case "stop":
+      browser?.stop();
+      break;
+    case "zoom":
+      zoom(browser, value);
+      break;
+    case "settings":
+      await sendSettings();
+      break;
+    case "set":
+      await set(name, value);
+      await sendSettings();
+      break;
+    case "leaveFullscreen":
+      leaveFullscreen();
+      break;
+    case "answer":
+      answered(message);
+      break;
+    case "find":
+      if (browser) {
+        find(tab, browser, text, message.before);
+      }
+      break;
+    case "desktop":
+      if (browser) {
+        setDesktop(browser, value);
+        browser.reload();
+      }
+      break;
+    case "share":
+      if (browser) {
+        await share(browser, browser.currentURI.spec, browser.contentTitle);
+      }
+      break;
+    case "list":
+      await showList(message.list, text);
+      break;
+    case "row":
+      await rowTapped(message.id, message.action);
+      break;
+    case "star":
+      await bookmarks.toggle(tab);
+      break;
+    case "noticed":
+      await noticePressed(message.id);
+      break;
+    case "alert":
+      alertNotice(message.id);
+      break;
+    case "clear":
+      Services.clearData.deleteData(
+        Ci.nsIClearDataService.CLEAR_COOKIES_AND_SITE_DATA |
+          Ci.nsIClearDataService.CLEAR_ALL_CACHES |
+          Ci.nsIClearDataService.CLEAR_HISTORY,
+        () => control.send({ event: "cleared" })
+      );
+      break;
+  }
+}
+
+/** Makes a page larger or smaller, by one of Firefox's own steps. */
+function zoom(browser, by) {
+  if (browser && by) {
+    const steps = [0.3, 0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.2, 1.33, 1.5, 1.7, 2, 2.4, 3, 4, 5];
+    const now = browser.fullZoom;
+    browser.fullZoom =
+      (by > 0
+        ? steps.find(step => step > now + 0.01)
+        : steps.findLast(step => step < now - 0.01)) ?? now;
+  } else if (browser) {
+    browser.fullZoom = 1;
+  }
+}
+
+/** Whether what was typed is looked up, and no address. */
+function searchedFor(text) {
+  const { FIXUP_FLAG_ALLOW_KEYWORD_LOOKUP, FIXUP_FLAG_FIX_SCHEME_TYPOS } =
+    Ci.nsIURIFixup;
+  try {
+    return !!Services.uriFixup.getFixupURIInfo(
+      text,
+      FIXUP_FLAG_ALLOW_KEYWORD_LOOKUP | FIXUP_FLAG_FIX_SCHEME_TYPOS
+    ).keywordAsSent;
+  } catch {
+    return false;
+  }
+}
+
+/** The number of a <browser>'s tab. */
+function tabOf(browser) {
+  return browser?.denialTab?.number;
+}
+
+/** Where the private tabs are while there are any: a window in ours. */
+let privatePlace = null;
+
+/**
+ * Makes the place for a private tab. Firefox forgets what private tabs did
+ * when the last of them goes, and this with it.
+ */
+async function makePrivatePlace() {
+  privatePlace ??= new Promise(resolve => {
+    const frame = document.createXULElement("browser");
+    frame.setAttribute("disablehistory", "true");
+    frame.className = "place";
+    document.querySelector(".tabs").append(frame);
+    // Only before it has a page.
+    frame.browsingContext.usePrivateBrowsing = true;
+    frame.addEventListener("load", () => resolve(frame), {
+      capture: true,
+      once: true,
+    });
+    frame.setAttribute("src", "chrome://denial/content/private.xhtml");
+  });
+  return privatePlace;
+}
+
+/** Makes a tab, waiting for the place of a private one if need be. */
+function addTab(tab, { isPrivate }) {
+  return isPrivate
+    ? makePrivatePlace().then(({ contentDocument }) =>
+        makeTab(tab, contentDocument)
+      )
+    : makeTab(tab, document);
+}
+
+function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
+  const browser = place.createXULElement("browser");
+  for (const [name, value] of Object.entries({
+    type: "content",
+    nodefaultsrc: "true",
+    maychangeremoteness: "true",
+    // What Firefox does for the pages of its own tabs.
+    messagemanagergroup: "browsers",
+    autocompletepopup: "offers",
+    remote: "true",
+    remoteType: ChromeUtils.predictRemoteTypeForURI(null, { window }),
+  })) {
+    browser.setAttribute(name, value);
+  }
+  if (openWindowInfo) {
+    browser.openWindowInfo = openWindowInfo;
+  }
+  if (userContextId) {
+    browser.setAttribute("usercontextid", userContextId);
+  }
+  browser.denialTab = tabElement(tab, browser, popupOf);
+  tabs.set(tab, browser);
+  place.querySelector(".tabs").append(browser);
+  // The browser holds it weakly.
+  browser.denialProgress = progress(tab, browser);
+  browser.addProgressListener(
+    browser.denialProgress,
+    Ci.nsIWebProgress.NOTIFY_ALL
+  );
+  browser.addEventListener("pagetitlechanged", () => {
+    control.send({ event: "title", tab, title: browser.contentTitle });
+    browser.denialTab.say("TabAttrModified", { changed: ["label"] });
+  });
+  // Its page has closed itself.
+  browser.addEventListener("DOMWindowClose", event => {
+    event.preventDefault();
+    removeTab(tab);
+    control.send({ event: "closed", tab });
+  });
+  browser.addEventListener("oop-browser-crashed", event => {
+    if (event.isTopFrame) {
+      removeTab(tab);
+      control.send({ event: "gone", tab });
+    }
+  });
+  browser.docShellIsActive = false;
+  browser.denialTab.say("TabOpen");
+  return browser;
+}
+
+/** Writes what a tab shows to a file, as rows of RGBA. */
+async function sendPreview(tab, browser, path, scale) {
+  const image = await browser.browsingContext.currentWindowGlobal.drawSnapshot(
+    null,
+    window.devicePixelRatio * scale,
+    "white"
+  );
+  const { width, height } = image;
+  const context = new OffscreenCanvas(width, height).getContext("2d", {
+    alpha: false,
+    willReadFrequently: true,
+  });
+  context.drawImage(image, 0, 0);
+  image.close();
+  const pixels = context.getImageData(0, 0, width, height).data;
+  await IOUtils.write(path, new Uint8Array(pixels.buffer));
+  control.send({ event: "preview", tab, path, width, height });
+}
+
+function removeTab(tab) {
+  const browser = tabs.get(tab);
+  if (!browser) {
+    return;
+  }
+  browser.denialTab.say("TabClose");
+  tabs.delete(tab);
+  dropAsks(browser);
+  browser.removeProgressListener(browser.denialProgress);
+  browser.denialTab.remove();
+  const place = browser.ownerDocument;
+  browser.remove();
+  if (place != document && !place.querySelector("browser")) {
+    privatePlace?.then(frame => frame.remove());
+    privatePlace = null;
+  }
+}
+
+/** A tab is closed, but may come back for a moment. */
+function hold(browser, on) {
+  if (!browser) {
+    return;
+  }
+  if (on) {
+    dropAsks(browser);
+    browser.browsingContext.mediaController?.mute();
+  } else {
+    browser.browsingContext.mediaController?.unmute();
+  }
+}
+
+/** Shows a tab, and says so once there is something of it to see. */
+function show(tab) {
+  const previousTab = gBrowser.selectedTab;
+  shown = tab;
+  lastShown = tab ?? lastShown;
+  // A field in a page keeps its place there, but the keyboard comes up for a
+  // finger on it, not for its tab being shown again.
+  Services.focus.clearFocus(window);
+  for (const [other, browser] of tabs) {
+    const selected = other === tab;
+    browser.classList.toggle("shown", selected);
+    browser.setAttribute("primary", selected);
+    browser.docShellIsActive = selected;
+  }
+  const browser = tabs.get(tab);
+  privatePlace?.then(frame => {
+    frame.classList.toggle(
+      "shown",
+      browser?.ownerDocument == frame.contentDocument
+    );
+  });
+  if (!browser) {
+    return;
+  }
+  if (gBrowser.selectedTab != previousTab) {
+    browser.denialTab.lastAccessed = Date.now();
+    browser.denialTab.say("TabSelect", { previousTab });
+  }
+  const say = () => {
+    if (shown === tab) {
+      control.send({ event: "shown", tab });
+    }
+  };
+  if (browser.hasLayers) {
+    say();
+  } else {
+    browser.addEventListener("MozLayerTreeReady", say, { once: true });
+  }
+}
+
+const SETTINGS = {
+  strict: "browser.contentblocking.category",
+  httpsOnly: "dom.security.https_only_mode",
+};
+
+async function sendSettings() {
+  await SearchService.init();
+  const engines = await SearchService.getVisibleEngines();
+  control.send({
+    event: "settings",
+    engines: engines.map(engine => engine.name),
+    engine: SearchService.defaultEngine.name,
+    strict: Services.prefs.getStringPref(SETTINGS.strict, "") == "strict",
+    httpsOnly: Services.prefs.getBoolPref(SETTINGS.httpsOnly),
+    version: Services.appinfo.version,
+  });
+}
+
+async function set(name, value) {
+  switch (name) {
+    case "engine": {
+      const engines = await SearchService.getVisibleEngines();
+      const engine = engines.find(one => one.name == value);
+      if (engine) {
+        await SearchService.setDefault(
+          engine,
+          SearchService.CHANGE_REASON.USER
+        );
+      }
+      break;
+    }
+    case "strict": {
+      Services.prefs.setStringPref(
+        SETTINGS.strict,
+        value ? "strict" : "standard"
+      );
+      lazy.ContentBlockingPrefs.setPrefExpectationsAndUpdate();
+      break;
+    }
+    case "httpsOnly":
+      Services.prefs.setBoolPref(SETTINGS.httpsOnly, value);
+      break;
+  }
+}
+
+function progress(tab, browser) {
+  return {
+    QueryInterface: ChromeUtils.generateQI([
+      "nsIWebProgressListener",
+      "nsISupportsWeakReference",
+    ]),
+
+    onLocationChange(webProgress, request, location, flags) {
+      const { LOCATION_CHANGE_SAME_DOCUMENT } = Ci.nsIWebProgressListener;
+      if (webProgress.isTopLevel && !(flags & LOCATION_CHANGE_SAME_DOCUMENT)) {
+        PopupNotifications.locationChange(browser);
+      }
+      if (webProgress.isTopLevel && location.spec != "about:blank") {
+        control.send({
+          event: "location",
+          tab,
+          url: location.spec,
+          site: WebExtensionPolicy.getByURI(location)?.name,
+          back: browser.canGoBack,
+          forward: browser.canGoForward,
+        });
+        bookmarks.say(tab).catch(console.error);
+      }
+      gBrowser.tell("onLocationChange", browser, ...arguments);
+    },
+
+    onStateChange(webProgress, request, flags) {
+      const listener = Ci.nsIWebProgressListener;
+      if (webProgress.isTopLevel && flags & listener.STATE_IS_NETWORK) {
+        browser.denialTab.toggleAttribute(
+          "busy",
+          !!(flags & listener.STATE_START)
+        );
+        if (flags & listener.STATE_START) {
+          control.send({ event: "loading", tab, on: true });
+        } else if (flags & listener.STATE_STOP) {
+          control.send({ event: "loading", tab, on: false });
+          // A page that Back brings back whole does not say its title again.
+          control.send({ event: "title", tab, title: browser.contentTitle });
+        }
+      }
+      gBrowser.tell("onStateChange", browser, ...arguments);
+    },
+  };
+}
+
+/** Makes a tab that `from` opens: a private tab's are private. */
+function openTab(from, options) {
+  const tab = --opened;
+  const place = tabs.get(from)?.ownerDocument ?? document;
+  const browser = makeTab(tab, place, options);
+  const popup = options.popupOf !== undefined;
+  control.send({ event: "opened", tab, from, popup, behind: !!options.behind });
+  return browser;
+}
+
+/** Where a page's new tabs and windows open: in a tab, which is shown. */
+const pageOpener = {
+  QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
+
+  get tabCount() {
+    return tabs.size;
+  },
+
+  open(where, openWindowInfo) {
+    const from = shown;
+    if (where == Ci.nsIBrowserDOMWindow.OPEN_CURRENTWINDOW && tabs.has(from)) {
+      return tabs.get(from);
+    }
+    if (where == Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER) {
+      // Without an error Firefox opens a window of its own.
+      throw Components.Exception("No printing", Cr.NS_ERROR_ABORT);
+    }
+    return openTab(from, { openWindowInfo });
+  },
+
+  load(browser, uri, principal, policyContainer, referrerInfo) {
+    if (uri) {
+      browser.loadURI(uri, {
+        triggeringPrincipal: principal,
+        policyContainer,
+        referrerInfo,
+      });
+    }
+    return browser;
+  },
+
+  // Firefox loads the page itself in what these two make.
+  createContentWindow(uri, info, where) {
+    return this.open(where, info).browsingContext;
+  },
+
+  createContentWindowInFrame(uri, params, where) {
+    return this.open(where, params.openWindowInfo);
+  },
+
+  openURI(uri, info, where, flags, principal, policyContainer) {
+    const browser = this.open(where, info);
+    return this.load(browser, uri, principal, policyContainer).browsingContext;
+  },
+
+  openURIInFrame(uri, params, where) {
+    return this.load(
+      this.open(where, params.openWindowInfo),
+      uri,
+      params.triggeringPrincipal,
+      params.policyContainer,
+      params.referrerInfo
+    );
+  },
+
+  canClose() {
+    return true;
+  },
+};
+
+/** A link clicked with the middle button, or with Control held. */
+window.openLinkIn = (url, where, params) => {
+  const behind =
+    (where == "tab") ==
+    Services.prefs.getBoolPref("browser.tabs.loadInBackground");
+  const { openerBrowser, userContextId } = params;
+  const browser = openTab(tabOf(openerBrowser), { userContextId, behind });
+  pageOpener.load(
+    browser,
+    Services.io.newURI(url),
+    params.triggeringPrincipal,
+    params.policyContainer,
+    params.referrerInfo
+  );
+};
+
+// The mouse's own buttons for these.
+window.addEventListener("AppCommand", ({ command: name }) => {
+  const browser = tabs.get(shown);
+  if (name == "Back") {
+    browser?.goBack();
+  } else if (name == "Forward") {
+    browser?.goForward();
+  }
+});
+
+ChromeUtils.registerWindowActor("Denial", {
+  parent: { esModuleURI: "chrome://denial/content/DenialParent.sys.mjs" },
+  child: {
+    esModuleURI: "chrome://denial/content/DenialChild.sys.mjs",
+    events: {
+      pointerdown: { capture: true, passive: true, mozSystemGroup: true },
+      resize: { capture: true, mozSystemGroup: true },
+      contextmenu: { mozSystemGroup: true },
+    },
+  },
+  allFrames: true,
+  messageManagerGroups: ["browsers"],
+  safeForUntrustedWebProcess: true,
+});
+
+window.addEventListener(
+  "load",
+  () => {
+    window.browserDOMWindow = pageOpener;
+    control = new Control(settings.get("control"));
+    ChromeUtils.idleDispatch(() => {
+      downloads.start().catch(console.error);
+      knowAndroidLinks();
+    });
+  },
+  { once: true }
+);

@@ -139,6 +139,7 @@ impl Browser {
         island(&self.look)
             .id(("tab", id as u64))
             .cursor_pointer()
+            .map(|card| self.hovers(card))
             .active(move |style| style.bg(pressed))
             .on_click(cx.listener(move |this, _, window, cx| this.zoom_in(id, window, cx)))
             .when(current, |card| {
@@ -189,7 +190,7 @@ impl Browser {
 
     /// The icon of a site among the suggestions, or the first letter of any
     /// other.
-    fn tab_tile(&self, tab: &Tab) -> Div {
+    pub(crate) fn tab_tile(&self, tab: &Tab) -> Div {
         let radius = control_radius(&self.look).min(px(TILE / 3.0));
         let tile = div()
             .flex_none()

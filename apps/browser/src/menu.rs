@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use denial_look::mobile::{GROUP_HEIGHT, TOUCH};
-use denial_look::{INSET, Look, PRESSED_FILL, Tween, ease_out_cubic};
+use denial_look::{HOVER_FILL, INSET, Look, PRESSED_FILL, Tween, ease_out_cubic};
 use denial_look_gpui::{Icon, color, control_radius, icon, motion, say, shadow, solid};
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Font, MouseButton, SharedString, Stateful, WeakEntity,
@@ -77,8 +77,10 @@ pub struct Menu {
     pub buttons: Vec<(Choice, bool)>,
     /// Under them.
     pub choices: Vec<Choice>,
-    /// The status bar's height, which the button is under.
-    pub status_top: f32,
+    /// What the button's row is under.
+    pub top: f32,
+    /// There is a pointer to show.
+    pub wide: bool,
     pub appeared: Tween,
 }
 
@@ -164,6 +166,9 @@ impl Menu {
         let foreground = self.look.palette.foreground;
         element
             .cursor_pointer()
+            .when(self.wide, |element| {
+                element.hover(move |style| style.bg(color(foreground, HOVER_FILL)))
+            })
             .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
             .on_click(cx.listener(move |_, _, window, cx| {
                 cx.defer_in(window, move |this: &mut Self, _, cx| {
@@ -205,7 +210,7 @@ impl Render for Menu {
                 div()
                     .absolute()
                     // Its corner is the button's.
-                    .top(px(self.status_top + INSET + edge - DROP * (1.0 - shown)))
+                    .top(px(self.top + INSET + edge - DROP * (1.0 - shown)))
                     .right(px(INSET + edge))
                     .min_w(px(196.))
                     .p(px(6.))

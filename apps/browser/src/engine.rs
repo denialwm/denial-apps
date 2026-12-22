@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -49,6 +50,8 @@ pub enum Event {
         from: Option<i64>,
         /// An extension's, for the tab it is over.
         popup: bool,
+        /// It is for later.
+        behind: bool,
     },
     /// A page closed its tab.
     Closed(i64),
@@ -264,15 +267,15 @@ impl Sockets {
 }
 
 impl Engine {
-    /// Starts Firefox on the display at `sockets`, its pages at `density`
-    /// device pixels per CSS pixel, or Firefox's own choice.
+    /// Starts Firefox on the display at `sockets`, its pages a `phone`'s or a
+    /// computer's.
     pub fn start(
         sockets: &Sockets,
-        density: Option<f32>,
+        phone: bool,
         events: async_channel::Sender<Event>,
     ) -> io::Result<Self> {
         let listener = UnixListener::bind(sockets.control())?;
-        let firefox = launch(sockets, density)?;
+        let firefox = launch(sockets, phone)?;
         let (requests, wanted) = channel();
         let (gone, running) = async_channel::bounded(1);
         std::thread::Builder::new()
@@ -353,6 +356,11 @@ impl Engine {
         self.previews.set(number + 1);
         let path = self.directory.join(format!("preview-{number}"));
         self.send(json!({ "cmd": "preview", "tab": tab, "path": path, "scale": scale }));
+    }
+
+    /// Makes a tab's page a step larger or smaller, or as it is.
+    pub fn zoom(&self, tab: i64, by: i32) {
+        self.send(json!({ "cmd": "zoom", "tab": tab, "value": by }));
     }
 
     pub fn reload(&self, tab: i64) {
@@ -442,20 +450,46 @@ fn program() -> io::Result<PathBuf> {
         .join("firefox/firefox"))
 }
 
-fn launch(sockets: &Sockets, density: Option<f32>) -> io::Result<Child> {
+/// The window of ours that Firefox opens. See content/window.js.
+fn window(control: &Path, phone: bool) -> String {
+    let control: String = control
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .map(|byte| match byte {
+            b'/' | b'-' | b'.' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => {
+                char::from(*byte).into()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect();
+    let phone = if phone { "&phone" } else { "" };
+    format!("chrome://denial/content/window.xhtml?control={control}{phone}")
+}
+
+fn launch(sockets: &Sockets, phone: bool) -> io::Result<Child> {
     let profile = data_directory()?.join("profile");
     std::fs::create_dir_all(&profile)?;
     let program = program()?;
     let mut command = Command::new(&program);
+    // Firefox keeps what it made of its scripts until its version changes.
+    // Ours are among them, and change without it.
+    let scripts = std::fs::metadata(program.with_file_name("browser/omni.ja"))?
+        .mtime()
+        .to_string();
+    let known = profile.join("denial-scripts");
+    if std::fs::read_to_string(&known).ok().as_ref() != Some(&scripts) {
+        command.arg("--purgecaches");
+        std::fs::write(&known, scripts)?;
+    }
     command
         .arg("--no-remote")
+        // Its question about a profile from a newer Firefox could not be seen.
+        .arg("--allow-downgrade")
         .arg("--profile")
         .arg(profile)
-        .arg("--denial")
-        .arg(sockets.control());
-    if let Some(density) = density {
-        command.arg("--denial-density").arg(density.to_string());
-    }
+        .arg("--chrome")
+        .arg(window(&sockets.control(), phone));
     command
         .env("WAYLAND_DISPLAY", sockets.display())
         .env("GDK_BACKEND", "wayland")
@@ -554,6 +588,7 @@ fn parse(line: &str) -> Option<Event> {
             tab: tab()?,
             from: value["from"].as_i64(),
             popup: value["popup"] == true,
+            behind: value["behind"] == true,
         },
         "front" => Event::Front(tab()?),
         "closed" => Event::Closed(tab()?),
@@ -614,12 +649,14 @@ fn shared(value: &Value) -> SharedString {
 /// The icons by the names Firefox's side has for them.
 fn parse_icon(name: &Value) -> Option<Icon> {
     Some(match name.as_str()? {
+        "back" => Icon::Back,
         "block" => Icon::Block,
         "close" => Icon::Close,
         "copy" => Icon::Copy,
         "delete" => Icon::Delete,
         "extension" => Icon::Extension,
         "file" => Icon::File,
+        "forward" => Icon::Chevron,
         "image" => Icon::Photos,
         "key" => Icon::Key,
         "message" => Icon::Message,
@@ -631,6 +668,7 @@ fn parse_icon(name: &Value) -> Option<Icon> {
         "private" => Icon::Private,
         "recent" => Icon::Recent,
         "rename" => Icon::New,
+        "search" => Icon::Search,
         "retry" => Icon::Retry,
         "save" => Icon::Update,
         "send" => Icon::Send,
@@ -707,6 +745,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn firefox_opens_our_window() {
+        let window = |path: &str, phone| window(Path::new(path), phone);
+        let ours = "chrome://denial/content/window.xhtml?control=";
+        assert_eq!(window("/run/a-b/c", false), format!("{ours}/run/a-b/c"));
+        assert_eq!(window("/a b&", true), format!("{ours}/a%20b%26&phone"));
+    }
+
+    #[test]
     fn reads_what_firefox_says() {
         assert!(matches!(
             parse(r#"{"event":"location","tab":1,"url":"https://a.b/","back":true,"forward":false}"#),
@@ -717,7 +763,8 @@ mod tests {
             Some(Event::Opened {
                 tab: -1,
                 from: None,
-                popup: false
+                popup: false,
+                behind: false
             })
         ));
         assert!(matches!(

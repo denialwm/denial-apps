@@ -16,6 +16,7 @@ mod settings_view;
 mod sheet;
 mod tabs;
 mod tabs_view;
+mod wide;
 mod words;
 
 use std::time::{Duration, Instant};
@@ -28,7 +29,7 @@ use gpui::{
 use gpui_platform::application;
 use zbus::fdo::RequestNameFlags;
 
-use crate::browser::{Back, Browser};
+use crate::browser::{Back, Browser, Escape};
 use crate::instance::{InstanceProxy, Opener, Request};
 
 /// How long a browser that is quitting may hold up the next one.
@@ -71,8 +72,9 @@ fn main() {
             // Denial's Back gesture arrives as KEY_BACK, which GPUI names `back`.
             cx.bind_keys([
                 KeyBinding::new("back", Back, None),
-                KeyBinding::new("escape", Back, None),
+                KeyBinding::new("escape", Escape, None),
             ]);
+            wide::bind_keys(cx);
 
             let bounds = Bounds::centered(None, size(px(540.), px(1100.)), cx);
             let open_window = cx.open_window(

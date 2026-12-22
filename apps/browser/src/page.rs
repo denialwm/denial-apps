@@ -116,7 +116,12 @@ pub struct Page {
     stacking: Arc<OnceLock<Stacking>>,
     covered: bool,
     keys_kept: bool,
+    pressed: Arc<Mutex<Pointed>>,
 }
+
+/// Where the pointer or a finger was last, on the page, or none where that
+/// was not on the page.
+type Pointed = Option<(f64, f64)>;
 
 impl Page {
     /// Listens at `path` for Firefox, whose window will be a part of
@@ -142,10 +147,16 @@ impl Page {
         let stacking = Arc::new(OnceLock::new());
         let window = unsafe { client::ObjectId::from_ptr(WlSurface::interface(), surface.cast()) }
             .map_err(io::Error::other)?;
+        let pressed = Arc::new(Mutex::new(None));
         let thread = std::thread::Builder::new().name("page".into()).spawn({
-            let stacking = stacking.clone();
+            let (stacking, pressed) = (stacking.clone(), pressed.clone());
             move || {
-                let ran = run(host, window, listener, woken, received, rect, &stacking);
+                let place = Place {
+                    rect,
+                    pressed,
+                    stacking: &stacking,
+                };
+                let ran = run(host, window, listener, woken, received, place);
                 if let Err(error) = ran {
                     eprintln!("browser: the page's display: {error}");
                 }
@@ -160,6 +171,7 @@ impl Page {
             stacking,
             covered: false,
             keys_kept: false,
+            pressed,
         })
     }
 
@@ -175,6 +187,16 @@ impl Page {
             self.shown = shown;
             self.send(Command::Show(shown));
         }
+    }
+
+    /// Where the pointer or a finger was last, in the window's surface, if it
+    /// was on the page.
+    pub fn pointed(&self) -> Option<(f32, f32)> {
+        let (x, y) = (*self.pressed.lock().unwrap())?;
+        let Rect {
+            x: left, y: top, ..
+        } = self.placed;
+        Some((left as f32 + x as f32, top as f32 + y as f32))
     }
 
     pub fn shown(&self) -> bool {
@@ -371,6 +393,7 @@ struct Display {
     focus: Vec<Focus>,
     touches: HashSet<(server::ObjectId, i32)>,
     pointer: bool,
+    pressed: Arc<Mutex<Pointed>>,
     hidden_frames: Vec<server::ObjectId>,
     serial: u32,
 }
@@ -744,6 +767,7 @@ impl Display {
             }
             ("wl_keyboard", "key") if !self.typed_in() => return,
             ("wl_touch", "down") => {
+                self.point(&event, ours, 4);
                 if ours {
                     return;
                 }
@@ -771,6 +795,7 @@ impl Display {
             ("wl_touch", "cancel") => self.touches.retain(|(of, _)| *of != target),
             ("wl_pointer", "enter") => {
                 self.pointer = !ours;
+                self.point(&event, ours, 2);
                 if ours {
                     return;
                 }
@@ -783,6 +808,7 @@ impl Display {
             }
             ("wl_pointer", "frame") => {}
             ("wl_pointer", _) if !self.pointer => return,
+            ("wl_pointer", "motion") => self.point(&event, false, 1),
             _ if ours => return,
             _ => {}
         }
@@ -812,6 +838,16 @@ impl Display {
                 args,
             });
         }
+    }
+
+    /// Keeps where an event is, which its arguments say from `at` on.
+    fn point(&self, event: &HostMessage, ours: bool, at: usize) {
+        *self.pressed.lock().unwrap() = match event.args.get(at..at + 2) {
+            Some([Argument::Fixed(x), Argument::Fixed(y)]) if !ours => {
+                Some((f64::from(*x) / 256.0, f64::from(*y) / 256.0))
+            }
+            _ => None,
+        };
     }
 
     fn global(&mut self, handle: &Handle, event: HostMessage) {
@@ -992,14 +1028,20 @@ fn make_holder(
     Ok(subsurface)
 }
 
+/// Where the page is, and what is told of it.
+struct Place<'a> {
+    rect: Rect,
+    pressed: Arc<Mutex<Pointed>>,
+    stacking: &'a OnceLock<Stacking>,
+}
+
 fn run(
     host: Host,
     window: client::ObjectId,
     listener: UnixListener,
     mut woken: UnixStream,
     commands: Receiver<Command>,
-    rect: Rect,
-    stacking: &OnceLock<Stacking>,
+    place: Place,
 ) -> io::Result<()> {
     let inbox = Arc::new(Inbox::default());
     let registry = host
@@ -1042,17 +1084,18 @@ fn run(
         holder: null(),
         pixel: null(),
         toplevels: Vec::new(),
-        rect,
+        rect: place.rect,
         shown: false,
         keys_kept: false,
         focus: Vec::new(),
         touches: HashSet::new(),
         pointer: false,
+        pressed: place.pressed,
         hidden_frames: Vec::new(),
         serial: 0,
     };
     let subsurface = make_holder(&mut display, &window, &names)?;
-    let _ = stacking.set(Stacking {
+    let _ = place.stacking.set(Stacking {
         host: host.clone(),
         subsurface,
         window,

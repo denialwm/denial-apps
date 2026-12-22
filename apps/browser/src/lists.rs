@@ -120,7 +120,7 @@ impl Browser {
             } else {
                 "Nothing found"
             };
-            return div()
+            let said = div()
                 .pt(px(self.screen_top()))
                 .px(px(denial_look::mobile::CONTENT_EDGE))
                 .child(
@@ -128,11 +128,11 @@ impl Browser {
                         .p(px(PAD))
                         .text_color(solid(self.look.palette.secondary))
                         .child(say(text)),
-                )
-                .into_any_element();
+                );
+            return self.column(said).into_any_element();
         }
         let bottom = GESTURE_INSET + ISLAND_GAP + self.keyboard_over_page();
-        island_list(
+        let list = island_list(
             &listed.state,
             &self.look,
             self.screen_top(),
@@ -145,8 +145,8 @@ impl Browser {
                     None => Item::None,
                 }
             },
-        )
-        .into_any_element()
+        );
+        self.column(list).into_any_element()
     }
 
     fn entry(&self, row: &Entry, segment: Segment, cx: &mut Context<Self>) -> Item {
@@ -179,6 +179,7 @@ impl Browser {
             .when(segment.first, |row| row.rounded_t(radius))
             .when(segment.last, |row| row.rounded_b(radius))
             .cursor_pointer()
+            .map(|row| self.hovers(row))
             .active(move |style| style.bg(pressed))
             .on_click(cx.listener(move |this, _, _, _| tap(this, false)))
             .children(row.icon.map(|glyph| icon(glyph, px(ICON), secondary)))

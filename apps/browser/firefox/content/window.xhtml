@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+
+<?xml-stylesheet href="chrome://denial/content/window.css"?>
+
+<window
+  id="main-window"
+  windowtype="navigator:denial"
+  customtitlebar="true"
+  xmlns:html="http://www.w3.org/1999/xhtml"
+  xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+>
+  <linkset>
+    <html:link rel="localization" href="branding/brand.ftl" />
+    <html:link rel="localization" href="browser/browser.ftl" />
+  </linkset>
+  <script src="chrome://denial/content/asks.js" />
+  <script src="chrome://denial/content/fullscreen.js" />
+  <script src="chrome://denial/content/gbrowser.js" />
+  <script src="chrome://denial/content/lists.js" />
+  <script src="chrome://denial/content/logins.js" />
+  <script src="chrome://global/content/contentAreaUtils.js" />
+  <script src="chrome://denial/content/tools.js" />
+  <script src="chrome://denial/content/window.js" />
+  <script src="chrome://denial/content/extensions.js" />
+  <stack class="tabs" flex="1" />
+  <box id="tabbrowser-tabs" hidden="true" />
+  <!-- Buttons Firefox's own code turns on and off. -->
+  <box hidden="true">
+    <!-- Firefox offers nothing for a field without one: see logins.js. -->
+    <box id="offers" />
+    <box id="picture-in-picture-button" />
+    <box id="reader-mode-button" />
+    <box id="menu_readerModeItem" />
+    <box id="key_toggleReaderMode" />
+    <!-- Menus extensions add to. -->
+    <box id="menu_ToolsPopup" />
+    <box id="placesContext" />
+    <box id="sidebar-bookmarks-context-menu" />
+    <box id="sidebar-switcher-target" />
+    <box id="tabContextMenu" />
+  </box>
+</window>

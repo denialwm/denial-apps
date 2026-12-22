@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
-use denial_look::{INSET, Look, PRESSED_FILL, SettingsWatch, Tween, decelerate, lerp};
+use denial_look::{HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Tween, decelerate, lerp};
 use denial_look_gpui::input::{Submitted, TextInput};
 use denial_look_gpui::{
     Icon, backing, color, control_fill, control_radius, glass_group, icon, island, say, solid,
@@ -43,13 +43,10 @@ use crate::searches::Searches;
 use crate::sheet::Sheet;
 use crate::tabs::{self, Tab};
 
-actions!(browser, [Back]);
+actions!(browser, [Back, Escape]);
 
 /// An icon in the bar.
 const ICON: f32 = 22.0;
-/// Denial draws a phone at 225 logical pixels an inch, and a page made for
-/// phones expects 160 CSS pixels an inch.
-const PAGE_DENSITY: f32 = 225.0 / 160.0;
 
 /// How many of the past searches show under the suggestions, above the
 /// keyboard.
@@ -149,6 +146,10 @@ pub struct Browser {
     keyboard: Keyboard,
     /// The page has the whole screen, without the bar.
     fullscreen: bool,
+    /// The window has room for what `wide` puts in it.
+    pub(crate) wide: bool,
+    /// Its pages are a phone's.
+    phone: bool,
     saving: Task<()>,
     _settings: Task<()>,
     _events: Task<()>,
@@ -194,6 +195,13 @@ impl Focusable for Browser {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
+}
+
+/// Whether this is a phone or a tablet: its device tree says so, and a PC has
+/// none.
+fn is_phone() -> bool {
+    std::fs::read("/proc/device-tree/chassis-type")
+        .is_ok_and(|kind| matches!(kind.trim_ascii_end(), b"handset\0" | b"tablet\0"))
 }
 
 impl Browser {
@@ -245,6 +253,8 @@ impl Browser {
             look,
             keyboard,
             fullscreen: false,
+            wide: Self::is_wide(window),
+            phone: is_phone(),
             font,
             focus_handle: cx.focus_handle(),
             search,
@@ -379,15 +389,8 @@ impl Browser {
         self.page = Some(unsafe {
             Page::new(display, surface, &sockets.display(), self.page_rect(window))
         }?);
-        // Only a phone lays the window out under its status bar.
-        let density = (self.status_top > 0.0).then(|| window.scale_factor() * self.density());
-        self.engine = Some(Engine::start(&sockets, density, events)?);
+        self.engine = Some(Engine::start(&sockets, self.phone, events)?);
         Ok(())
-    }
-
-    /// Device pixels per CSS pixel, for each of the screen's own units.
-    fn density(&self) -> f32 {
-        PAGE_DENSITY / gpui::app_zoom()
     }
 
     /// Takes the page out of the window, which closes, and quits once Firefox
@@ -487,7 +490,12 @@ impl Browser {
                     self.seen(tab);
                 }
             }
-            Event::Opened { tab, from, popup } => {
+            Event::Opened {
+                tab,
+                from,
+                popup,
+                behind,
+            } => {
                 let mut opened = Tab::new(tab, "");
                 opened.popup = popup;
                 opened.private = from
@@ -501,7 +509,7 @@ impl Browser {
                     .map_or(self.tabs.len(), |at| at + 1);
                 self.tabs.insert(after, opened);
                 self.tabs_changed(cx);
-                if self.view == View::Page && Some(self.current) == from {
+                if !behind && self.view == View::Page && Some(self.current) == from {
                     self.ask_picture();
                     self.select(tab, window, cx);
                 }
@@ -613,7 +621,7 @@ impl Browser {
         self.tabs.iter_mut().find(|tab| tab.id == id)
     }
 
-    fn current_tab(&self) -> Option<&Tab> {
+    pub(crate) fn current_tab(&self) -> Option<&Tab> {
         self.tab(self.current)
     }
 
@@ -669,9 +677,27 @@ impl Browser {
             tab.loading = true;
         }
         self.whole = None;
-        self.wait = Wait::Location;
+        // The page that is still in sight stays until the next one is there.
+        if !self.over_page() {
+            self.wait = Wait::Location;
+        }
         self.go(View::Page, cx);
         window.focus(&self.focus_handle, cx);
+    }
+
+    /// The address is changed over its page, which stays in sight: a wide
+    /// window has room for both.
+    fn over_page(&self) -> bool {
+        self.wide && self.editing && self.view == View::Home
+    }
+
+    /// Leaves the address as it is.
+    fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.over_page() || self.wait != Wait::Nothing {
+            return self.select(self.current, window, cx);
+        }
+        window.focus(&self.focus_handle, cx);
+        self.go(View::Page, cx);
     }
 
     /// Shows a tab: its page, or its home.
@@ -746,7 +772,8 @@ impl Browser {
 
     fn zoom_out(&mut self, cx: &mut Context<Self>) {
         self.opening_tabs = false;
-        let from_page = self.view == View::Page;
+        let over_page = self.over_page();
+        let from_page = over_page || self.view == View::Page;
         let tab = self.current_tab();
         let picture = tab.and_then(|tab| self.picture(tab));
         let home = tab.is_some_and(|tab| tab.at_home);
@@ -756,7 +783,7 @@ impl Browser {
         };
         hero.home = home;
         // Its home was over the page, to change the address.
-        hero.under_home = !home && self.view == View::Home;
+        hero.under_home = !home && !over_page && self.view == View::Home;
         if from_page && self.wait == Wait::Nothing && !hero.moving() {
             // The page goes once a frame with its picture is on screen; see
             // `render`.
@@ -1064,7 +1091,8 @@ impl Browser {
     fn show_page(&mut self) {
         let zoomed = self.hero.as_ref().is_none_or(Hero::at_page);
         let leaving = self.hero.as_ref().is_some_and(|hero| hero.starting);
-        let shown = leaving || (self.view == View::Page && self.wait == Wait::Nothing && zoomed);
+        let there = self.view == View::Page || self.over_page();
+        let shown = leaving || (there && self.wait == Wait::Nothing && zoomed);
         if let Some(page) = &mut self.page {
             page.show(shown);
         }
@@ -1088,7 +1116,7 @@ impl Browser {
         }
         self.show_page();
         if let Some(engine) = &self.engine {
-            if matches!(view, View::Home | View::Settings | View::List) {
+            if matches!(view, View::Home | View::Settings | View::List) && !self.over_page() {
                 engine.select(None);
             }
             if view != View::List && self.listed.take().is_some() {
@@ -1135,7 +1163,7 @@ impl Browser {
     }
 
     /// The page's address, to change it.
-    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_picture();
         self.given = self
             .current_tab()
@@ -1188,11 +1216,25 @@ impl Browser {
             }
             View::Settings | View::List => self.select(self.current, window, cx),
             View::Tabs => self.zoom_in(self.current, window, cx),
-            View::Home if self.editing => self.select(self.current, window, cx),
+            View::Home if self.editing => self.stop_editing(window, cx),
             View::Home => {
                 self.close(cx);
                 window.remove_window();
             }
+        }
+    }
+
+    /// Escape: out of whatever is up, but it is no way back: a page has uses
+    /// of its own for it.
+    fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        let up = self.menu.is_some() || self.sheet.is_some() || self.find.is_some();
+        let stays = match self.view {
+            View::Page => true,
+            View::Home => !self.editing,
+            View::Tabs | View::Settings | View::List => false,
+        };
+        if up || !stays {
+            self.back(&Back, window, cx);
         }
     }
 
@@ -1274,11 +1316,13 @@ impl Browser {
         );
         if page {
             choices.push(Choice::Find);
-            choices.push(if tab.desktop {
-                Choice::PhoneSite
-            } else {
-                Choice::DesktopSite
-            });
+            if self.phone {
+                choices.push(if tab.desktop {
+                    Choice::PhoneSite
+                } else {
+                    Choice::DesktopSite
+                });
+            }
         }
         choices.push(Choice::Settings);
         let menu = Menu {
@@ -1288,7 +1332,8 @@ impl Browser {
             parent: Window::window_handle(window),
             buttons,
             choices,
-            status_top: self.status_top,
+            top: self.status_top + self.strip(),
+            wide: self.wide,
             appeared: self.look.tween(menu::APPEAR),
         };
         let opened = cx.open_window(menu::window_options(window), move |_, cx| cx.new(|_| menu));
@@ -1364,7 +1409,7 @@ impl Browser {
         let top = if self.fullscreen {
             0.0
         } else {
-            self.status_top + INSET + GROUP_HEIGHT + INSET
+            self.status_top + INSET + self.strip() + GROUP_HEIGHT + INSET
         };
         let top = (top * zoom).round() as i32;
         let bottom = f32::from(size.height) - self.keyboard.over_page();
@@ -1405,12 +1450,26 @@ impl Browser {
             .justify_center()
             .rounded(control_radius(&self.look))
             .cursor_pointer()
+            .map(|button| self.hovers(button))
             .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 // A row's button is not the row.
                 cx.stop_propagation();
                 action(this, window, cx)
             }))
+    }
+
+    /// Shows the pointer over it, where there is one. A finger would leave it
+    /// so.
+    pub(crate) fn hovers(&self, element: Stateful<Div>) -> Stateful<Div> {
+        let under = color(self.look.palette.foreground, HOVER_FILL);
+        element.when(self.wide, |element| {
+            element.hover(move |style| style.bg(under))
+        })
+    }
+
+    pub(crate) fn control_radius(&self) -> gpui::Pixels {
+        control_radius(&self.look)
     }
 
     /// The button to the tabs, with how many there are.
@@ -1532,23 +1591,39 @@ impl Browser {
             && let Some(ask) = wanted.cloned()
         {
             let look = self.look.clone();
-            self.sheet = Some(Sheet::new(ask, &look, window, cx));
+            let mut sheet = Sheet::new(ask, &look, window, cx);
+            if self.wide {
+                sheet.wide(&look, self.pointed(window));
+            }
+            self.sheet = Some(sheet);
         }
         if let Some(sheet) = &self.sheet {
             // One frame more than it moves takes it away.
             motion::drive(window, sheet.moving() || sheet.leaving());
         }
+        let over_page = self.over_page();
         if let Some(page) = &mut self.page {
-            page.cover(self.sheet.is_some());
+            page.cover(self.sheet.is_some() || over_page);
             // A field that loses the keyboard gives up its question.
             let asks = |sheet: &Sheet| !sheet.ask.in_field;
-            page.type_here(self.find.is_some() || self.sheet.as_ref().is_some_and(asks));
+            page.type_here(
+                over_page || self.find.is_some() || self.sheet.as_ref().is_some_and(asks),
+            );
+        }
+    }
+
+    /// Where the pointer or the finger is, or was last.
+    fn pointed(&self, window: &Window) -> gpui::Point<gpui::Pixels> {
+        let zoom = gpui::app_zoom();
+        match self.page.as_ref().and_then(Page::pointed) {
+            Some((x, y)) => gpui::point(px(x / zoom), px(y / zoom)),
+            None => window.mouse_position(),
         }
     }
 
     /// The bar: the search field on the home, the address on a page, the
     /// title of any other screen.
-    fn bar(&self, cx: &mut Context<Self>) -> Div {
+    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let secondary = solid(self.look.palette.secondary);
         let field = div()
             .flex_1()
@@ -1595,6 +1670,7 @@ impl Browser {
                 None => row,
             },
             (View::Page, Some(tab)) => row
+                .when(self.wide, |row| row.children(self.page_buttons(view, cx)))
                 .child(
                     field
                         .id("address")
@@ -1613,7 +1689,8 @@ impl Browser {
                             px(18.),
                             secondary,
                         ))
-                        .child(div().flex_1().min_w_0().truncate().child(tab.host.clone())),
+                        .child(div().flex_1().min_w_0().truncate().child(tab.host.clone()))
+                        .children(self.wide.then(|| self.star(tab, cx))),
                 )
                 .child(self.tabs_button(cx))
                 .child(self.menu_button(cx)),
@@ -1639,15 +1716,16 @@ impl Browser {
             }
             (View::Home | View::Page, _) => {
                 let search = self.search.focus_handle(cx);
-                row.child(
-                    field
-                        .id("search")
-                        .on_click(move |_, window, cx| window.focus(&search, cx))
-                        .child(icon(Icon::Search, px(ICON), secondary))
-                        .child(div().flex_1().min_w_0().child(self.search.clone())),
-                )
-                .child(self.tabs_button(cx))
-                .child(self.menu_button(cx))
+                row.when(self.wide, |row| row.children(self.page_buttons(view, cx)))
+                    .child(
+                        field
+                            .id("search")
+                            .on_click(move |_, window, cx| window.focus(&search, cx))
+                            .child(icon(Icon::Search, px(ICON), secondary))
+                            .child(div().flex_1().min_w_0().child(self.search.clone())),
+                    )
+                    .child(self.tabs_button(cx))
+                    .child(self.menu_button(cx))
             }
         };
         let row = row.opacity(faded.clamp(0.0, 1.0));
@@ -1656,8 +1734,15 @@ impl Browser {
             .top(px(self.status_top + INSET))
             .left(px(INSET))
             .right(px(INSET))
-            .h(px(GROUP_HEIGHT))
-            .child(glass_group(&self.look).size_full().child(row))
+            .h(px(self.strip() + GROUP_HEIGHT))
+            .child(
+                glass_group(&self.look)
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .children(self.wide.then(|| self.tab_strip(window, cx)))
+                    .child(div().flex_1().min_h_0().child(row)),
+            )
     }
 
     fn back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1668,7 +1753,7 @@ impl Browser {
 
     /// Where the first island of a screen that scrolls under the bar starts.
     pub(crate) fn screen_top(&self) -> f32 {
-        self.status_top + INSET + GROUP_HEIGHT + ISLAND_GAP
+        self.status_top + INSET + self.strip() + GROUP_HEIGHT + ISLAND_GAP
     }
 
     /// The past searches, each with a button that forgets it.
@@ -1738,6 +1823,28 @@ impl Browser {
             .children(rows)
     }
 
+    /// What is over the page while its address is changed.
+    fn over(&self, cx: &mut Context<Self>) -> Div {
+        let recent = (self.searching && !self.recent.is_empty()).then(|| self.recent(cx));
+        div()
+            .size_full()
+            .pt(px(self.screen_top()))
+            .px(px(CONTENT_EDGE))
+            .flex()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.stop_editing(window, cx)),
+            )
+            .children(recent.map(|recent| {
+                recent
+                    // No blur of ours reaches the page under it.
+                    .bg(color(self.look.palette.glass, 0.97))
+                    .max_w(px(COLUMN))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            }))
+    }
+
     fn home(&self, cx: &mut Context<Self>) -> Div {
         let radius = control_radius(&self.look);
         let pressed = color(self.look.palette.foreground, PRESSED_FILL);
@@ -1751,6 +1858,9 @@ impl Browser {
                 .into_any_element()
         });
         // The zoom draws the suggestions.
+        if self.over_page() {
+            return self.over(cx);
+        }
         let zoomed = self.hero.as_ref().is_some_and(|hero| hero.home);
         div()
             .size_full()
@@ -1793,6 +1903,7 @@ impl Browser {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.wide = Self::is_wide(window);
         self.advance_sheet(window, cx);
         // The page follows with the frame after the last it moves in.
         if self.keyboard.moving() {
@@ -1806,7 +1917,8 @@ impl Render for Browser {
             page.place(rect);
         }
         // Where the page is under the window, it shows through it.
-        let through = self.sheet.is_some() && self.page.as_ref().is_some_and(Page::shown);
+        let through = (self.sheet.is_some() || self.over_page())
+            && self.page.as_ref().is_some_and(Page::shown);
         let columns = Self::columns(window);
         if self.columns != columns {
             self.columns = columns;
@@ -1834,6 +1946,8 @@ impl Render for Browser {
             .key_context("Browser")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::back))
+            .on_action(cx.listener(Self::escape))
+            .on_action(cx.listener(Self::key))
             .relative()
             .size_full()
             .map(|root| {
@@ -1888,7 +2002,7 @@ impl Render for Browser {
                 View::List => Some(self.list_screen(cx)),
                 View::Page | View::Tabs => None,
             })
-            .children((!self.fullscreen).then(|| self.bar(cx)))
+            .children((!self.fullscreen).then(|| self.bar(window, cx)))
             .children(
                 (self.view == View::Settings && self.clearing == Clearing::Asked)
                     .then(|| self.clear_dialog(cx)),

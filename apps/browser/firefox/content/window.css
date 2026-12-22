@@ -1,0 +1,10 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* As the tabs of Firefox's own window: one that is not shown keeps its size,
+   but is not drawn and takes no input. Only a style sheet may say so: a style
+   attribute with it is ignored. */
+.tabs > browser:not(.shown) {
+  -moz-subtree-hidden-only-visually: 1;
+}

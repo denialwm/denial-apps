@@ -5,25 +5,42 @@
 use std::time::Instant;
 
 use denial_look::mobile::{TOUCH, bottom_inset};
-use denial_look::{Look, PRESSED_FILL, Tween, decelerate, motion};
+use denial_look::{INSET, Look, PRESSED_FILL, Tween, decelerate, motion};
 use denial_look_gpui::input::{Submitted, TextInput};
 use denial_look_gpui::{
-    Icon, color, control_fill, control_radius, icon, list_state, modal_layer, modal_sheet, say,
-    solid,
+    Icon, color, control_fill, control_radius, icon, list_state, modal_island, modal_layer,
+    modal_sheet, say, solid,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable, FontWeight, ListState, Stateful, Subscription,
-    Window, div, list, prelude::*, px,
+    AnyElement, Context, Div, Entity, Focusable, FontWeight, ListState, Pixels, Point, Stateful,
+    Subscription, Window, anchored, div, list, prelude::*, px,
 };
 
 use crate::browser::Browser;
 use crate::engine::{Answer, Ask};
+use crate::menu;
 use crate::picker::Picker;
 
 /// How much of the window a sheet may take, and a list on it.
 const HEIGHT: f32 = 0.8;
 const PAD: f32 = 16.0;
 const ROW: f32 = TOUCH;
+/// A menu's.
+const MENU_ROW: f32 = 34.0;
+const MENU: f32 = 280.0;
+/// One in the middle.
+const DIALOG: f32 = 440.0;
+
+/// Where a sheet is.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// At the window's bottom, as wide as it.
+    Bottom,
+    /// In the middle of a wide window.
+    Middle,
+    /// A menu, where the pointer is.
+    At(Point<Pixels>),
+}
 
 pub struct Sheet {
     pub ask: Ask,
@@ -34,6 +51,7 @@ pub struct Sheet {
     checked: bool,
     chosen: Option<i64>,
     options: ListState,
+    place: Place,
     _submits: Vec<Subscription>,
 }
 
@@ -89,8 +107,30 @@ impl Sheet {
             checked: ask.check.as_ref().is_some_and(|(_, on)| *on),
             chosen: ask.chosen,
             options,
+            place: Place::Bottom,
             _submits: submits,
             ask,
+        }
+    }
+
+    /// It is in a wide window, for something at `pointed`.
+    pub fn wide(&mut self, look: &Look, pointed: Point<Pixels>) {
+        let ask = &self.ask;
+        let menu = ask.buttons.is_empty() && ask.fields.is_empty() && ask.pick.is_none();
+        self.place = if menu {
+            self.motion = look.tween(menu::APPEAR);
+            Place::At(pointed)
+        } else {
+            Place::Middle
+        };
+    }
+
+    /// How high an option is: a pointer needs less of it than a finger.
+    fn row(&self) -> f32 {
+        if matches!(self.place, Place::At(_)) {
+            MENU_ROW
+        } else {
+            ROW
         }
     }
 
@@ -219,7 +259,7 @@ impl Browser {
                     .child(div().flex_1().min_w_0().child(field.clone()))
             }));
         let list = (!ask.options.is_empty()).then(|| {
-            let tall = ask.options.len() as f32 * ROW;
+            let tall = ask.options.len() as f32 * sheet.row();
             div()
                 .h(px(tall.min(height * HEIGHT - 2.0 * TOUCH)))
                 .px(px(PAD - 8.0))
@@ -285,21 +325,24 @@ impl Browser {
                 .pt(px(4.))
                 .children(buttons)
         });
-        let sheet = modal_sheet(&self.look)
+        let place = sheet.place;
+        let face = if place == Place::Bottom {
+            modal_sheet(&self.look)
+        } else {
+            modal_island(&self.look)
+        };
+        let face = face
             // The page under it is another surface, which no blur of ours
             // reaches: nearly opaque keeps the text readable.
             .bg(color(self.look.palette.glass, 0.97))
             .id("sheet")
-            .relative()
-            .top(px((1.0 - up) * height * 0.25))
             .opacity(up)
             .flex()
             .flex_col()
             .gap(px(8.))
-            .when(ask.is_plain(), |sheet| sheet.pt(px(8.)))
-            .pb(px(bottom_inset(keyboard)))
+            .when(ask.is_plain(), |face| face.pt(px(8.)))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .when(!ask.is_plain(), |sheet| sheet.child(body))
+            .when(!ask.is_plain(), |face| face.child(body))
             .children(
                 sheet
                     .picker
@@ -309,14 +352,36 @@ impl Browser {
             .children(list)
             .children(check)
             .children(buttons);
-        modal_layer(motion::DIM_ALPHA * up)
+        let dim = match place {
+            Place::At(_) => 0.0,
+            _ => motion::DIM_ALPHA * up,
+        };
+        let layer = modal_layer(dim)
             .id("asked")
             .flex()
             .flex_col()
-            .justify_end()
-            .on_click(cx.listener(|this, _, window, cx| this.answer(None, None, window, cx)))
-            .child(sheet)
-            .into_any_element()
+            .on_click(cx.listener(|this, _, window, cx| this.answer(None, None, window, cx)));
+        match place {
+            Place::Bottom => layer.justify_end().child(
+                face.relative()
+                    .top(px((1.0 - up) * height * 0.25))
+                    .pb(px(bottom_inset(keyboard))),
+            ),
+            Place::Middle => layer.items_center().justify_center().child(
+                face.w(px(DIALOG))
+                    .relative()
+                    .top(px((1.0 - up) * 24.0))
+                    .pb(px(PAD)),
+            ),
+            // In the window whole, wherever the pointer is.
+            Place::At(at) => layer.child(
+                anchored()
+                    .position(at)
+                    .snap_to_window_with_margin(px(INSET))
+                    .child(face.w(px(MENU)).pb(px(8.))),
+            ),
+        }
+        .into_any_element()
     }
 
     fn sheet_button(&self, ask: &Ask, at: usize, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -365,7 +430,7 @@ impl Browser {
         };
         let row = div()
             .w_full()
-            .h(px(ROW))
+            .h(px(sheet.row()))
             .flex()
             .items_center()
             .gap(px(12.))
@@ -403,7 +468,7 @@ impl Browser {
                 if option.disabled {
                     return row.opacity(0.4);
                 }
-                row.cursor_pointer()
+                self.hovers(row.cursor_pointer())
                     .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();

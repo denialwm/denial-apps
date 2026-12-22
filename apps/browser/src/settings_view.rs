@@ -56,7 +56,7 @@ impl Browser {
             return div().into_any_element();
         };
         let rows = Self::setting_rows(settings);
-        island_list(
+        let list = island_list(
             &self.setting_list,
             &self.look,
             self.screen_top(),
@@ -66,8 +66,8 @@ impl Browser {
                 (Some(row), Some(settings)) => this.setting(*row, settings, cx),
                 _ => Item::None,
             },
-        )
-        .into_any_element()
+        );
+        self.column(list).into_any_element()
     }
 
     fn setting(&self, row: Row, settings: &Settings, cx: &mut Context<Self>) -> Item {

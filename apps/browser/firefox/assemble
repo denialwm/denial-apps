@@ -1,0 +1,44 @@
+#!/bin/bash
+# assemble FIREFOX ARCH: turns FIREFOX, the folder of Mozilla's own Firefox
+# release for ARCH (aarch64 or x86_64), into the one the browser runs.
+# Nothing in it is compiled: our window and its settings go in, and what only
+# Mozilla's own Firefox needs goes out.
+set -euo pipefail
+ours=$(cd "$(dirname "$0")" && pwd)
+firefox=$(cd "$1" && pwd)
+arch=$2
+
+# Our window, into Firefox's own archive: it is stored, not compressed, in
+# the order Firefox reads it.
+archive=$firefox/browser/omni.ja
+files=$(mktemp -d)
+trap 'rm -rf "$files"' EXIT
+# Mozilla puts the archive's index first, and unzip says so with a 1.
+unzip -q "$archive" -d "$files/all" 2>/dev/null || [ $? -le 2 ]
+unzip -Z1 "$archive" 2>/dev/null >"$files/list" || [ -s "$files/list" ]
+rm "$archive"
+cd "$files/all"
+mkdir chrome/denial
+cp "$ours"/content/* chrome/denial/
+cat >>chrome.manifest <<'END'
+content denial chrome/denial/
+category webextension-scripts denial chrome://denial/content/ext-denial.js
+END
+# Firefox is Mozilla's name, for Mozilla's own.
+sed -i -E 's/^(-brand-[a-z-]+ =|-vendor-short-name =|trademarkInfo =).*/\1 Browser/' \
+  localization/en-US/branding/brand.ftl
+sed -i -E 's/^(brand[A-Za-z]+=).*/\1Browser/' \
+  chrome/en-US/locale/branding/brand.properties
+{ cat "$files/list"; printf '%s\n' chrome/denial/*; } | zip -q -0 -X -D "$archive" -@
+
+mkdir -p "$firefox/browser/defaults/preferences"
+cp "$ours/denial.js" "$firefox/browser/defaults/preferences/"
+if [ "$arch" = aarch64 ]; then
+  cp "$ours/denial-video.js" "$firefox/browser/defaults/preferences/"
+fi
+rm -rf "$firefox/distribution"
+install -Dm644 "$ours/policies.json" "$firefox/distribution/policies.json"
+
+cd "$firefox"
+rm -rf crashhelper crashreporter pingsender updater updater.ini \
+  update-settings.ini precomplete removed-files icons browser/chrome ./*.sig
