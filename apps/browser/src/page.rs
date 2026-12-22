@@ -154,20 +154,22 @@ impl Page {
         let window = unsafe { client::ObjectId::from_ptr(WlSurface::interface(), surface.cast()) }
             .map_err(io::Error::other)?;
         let pressed = Arc::new(Mutex::new(None));
-        let thread = std::thread::Builder::new().name("page".into()).spawn({
-            let (stacking, pressed) = (stacking.clone(), pressed.clone());
-            move || {
-                let place = Place {
-                    rect,
-                    pressed,
-                    stacking: &stacking,
-                };
-                let ran = run(host, window, listener, woken, received, place);
-                if let Err(error) = ran {
-                    eprintln!("browser: the page's display: {error}");
+        let thread = std::thread::Builder::new()
+            .name("wayland-proxy".into())
+            .spawn({
+                let (stacking, pressed) = (stacking.clone(), pressed.clone());
+                move || {
+                    let place = Place {
+                        rect,
+                        pressed,
+                        stacking: &stacking,
+                    };
+                    let ran = run(host, window, listener, woken, received, place);
+                    if let Err(error) = ran {
+                        eprintln!("browser: the page's display: {error}");
+                    }
                 }
-            }
-        })?;
+            })?;
         Ok(Self {
             commands,
             wake,
@@ -850,7 +852,7 @@ impl Display {
             let client = handle.get_client(target.clone()).ok()?;
             let version = handle.object_info(target.clone()).ok()?.version;
             let new = handle
-                .create_object::<Display>(client, id.interface(), version, Arc::new(Role::Passed))
+                .create_object::<Display>(client, id.interface(), version, passed_role())
                 .ok()?;
             made.push((new.clone(), id.clone()));
             Some(new)
