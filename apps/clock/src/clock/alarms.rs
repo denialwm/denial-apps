@@ -180,7 +180,7 @@ impl Clock {
                 }
                 if view.alarm_rows.is_empty() {
                     if ix == 1 {
-                        return Item::apart(view.empty_alarms_card(cx));
+                        return Item::apart(view.empty_alarms_card());
                     }
                     return Item::None;
                 }
@@ -252,7 +252,7 @@ impl Clock {
             .child(wake_badge)
     }
 
-    fn empty_alarms_card(&self, cx: &mut Context<Self>) -> Div {
+    fn empty_alarms_card(&self) -> Div {
         let look = self.look.clone();
         island(&look)
             .px(px(24.))
@@ -288,16 +288,6 @@ impl Clock {
                     .text_color(secondary(&look))
                     .child(tr("Add an alarm to wake up on time.")),
             )
-            .child(div().pt(px(6.)).child(text_button(
-                "empty-new-alarm",
-                &look,
-                tr("New alarm"),
-                ButtonTone::Accent,
-                true,
-                self.wide,
-                cx,
-                |this, window, cx| this.open_new_alarm(window, cx),
-            )))
     }
 
     fn alarm_row_item(&self, ix: usize, cx: &mut Context<Self>) -> Item {

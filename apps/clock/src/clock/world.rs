@@ -29,6 +29,7 @@ use crate::haptics::Haptics;
 
 pub enum WorldEvent {
     CitiesChanged(Vec<WorldCity>),
+    PickerChanged,
 }
 
 struct CityDisplay {
@@ -155,12 +156,14 @@ impl WorldClockView {
         self.search_input.update(cx, |input, cx| input.clear(cx));
         self.rebuild_picker_hits(cx);
         window.focus(&self.search_input.focus_handle(cx), cx);
+        cx.emit(WorldEvent::PickerChanged);
         cx.notify();
     }
 
     pub fn close_picker(&mut self, cx: &mut Context<Self>) {
         if self.picker_open {
             self.picker_open = false;
+            cx.emit(WorldEvent::PickerChanged);
             cx.notify();
         }
     }
@@ -265,6 +268,7 @@ impl WorldClockView {
         });
         self.picker_open = false;
         self.refresh_now(cx);
+        cx.emit(WorldEvent::PickerChanged);
         cx.emit(WorldEvent::CitiesChanged(self.cities.clone()));
     }
 

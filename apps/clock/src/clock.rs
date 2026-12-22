@@ -20,19 +20,21 @@ use denial_clock::schedule::{now_epoch_ms, now_epoch_secs, read_twenty_four_hour
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TAB_BAR, content_bottom, content_top};
 use denial_look::words::tr;
 use denial_look::{
-    HOVER_FILL, INSET, Look, SettingsWatch, Tween, decelerate, floating, lerp_rgb, motion,
+    HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Tween, decelerate, floating, lerp_rgb,
+    motion,
 };
 use denial_look_gpui::{
-    Icon, backing, bar_fill, color, glass_group, island, list_state, solid, under_status_bar,
+    Icon, backing, bar_fill, color, glass_group, island, list_state, shadow, solid,
+    under_status_bar,
 };
 use futures_lite::StreamExt;
 use gpui::{
     App, AsyncApp, Context, Div, Entity, FocusHandle, Focusable, Font, FontWeight, KeyboardInset,
-    ListState, Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
+    ListState, Stateful, Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
 };
 
 use alarms::{AlarmEditor, AlarmRow};
-use parts::{ButtonTone, Glyph, icon_button, render_glyph, secondary};
+use parts::{Glyph, render_glyph, secondary};
 use ringing::{RingingEvent, RingingView};
 use stopwatch::StopwatchView;
 use timers::{TimerEvent, TimersView};
@@ -64,6 +66,7 @@ const CONTENT_MAX_WIDTH: f32 = 760.0;
 const PILL_WIDTH: f32 = 54.0;
 const PILL_HEIGHT: f32 = 28.0;
 const PILL_TOP: f32 = 6.0;
+const FAB_CLEARANCE: f32 = 80.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -200,6 +203,7 @@ impl Clock {
         subs.push(
             cx.subscribe(&world, |this, _, event: &WorldEvent, cx| match event {
                 WorldEvent::CitiesChanged(cities) => this.save_cities(cities.clone(), cx),
+                WorldEvent::PickerChanged => cx.notify(),
             }),
         );
         subs.push(
@@ -831,32 +835,8 @@ impl Clock {
 
     // --- Chrome (mobile top group + tab bar, desktop sidebar) ---
 
-    fn top_group(&self, cx: &mut Context<Self>) -> Div {
+    fn top_group(&self) -> Div {
         let look = self.look.clone();
-        let action = match self.tab {
-            Tab::Alarms => Some(icon_button(
-                "top-add-alarm",
-                &look,
-                Glyph::Std(Icon::Plus),
-                ButtonTone::Accent,
-                true,
-                false,
-                cx,
-                |this, window, cx| this.open_new_alarm(window, cx),
-            )),
-            Tab::World => Some(icon_button(
-                "top-add-city",
-                &look,
-                Glyph::Std(Icon::Plus),
-                ButtonTone::Accent,
-                true,
-                false,
-                cx,
-                |this, window, cx| this.world.update(cx, |w, cx| w.open_picker(window, cx)),
-            )),
-            Tab::Timers | Tab::Stopwatch => None,
-        };
-
         div()
             .absolute()
             .top(px(self.status_top + INSET))
@@ -866,19 +846,79 @@ impl Clock {
             .child(
                 glass_group(&look)
                     .size_full()
-                    .px(px(14.))
+                    .px(px(16.))
                     .flex()
                     .items_center()
-                    .justify_between()
                     .child(
                         div()
                             .text_size(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(solid(look.palette.foreground))
                             .child(tr(self.tab.title())),
-                    )
-                    .children(action),
+                    ),
             )
+    }
+
+    fn fab(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if self.editor.is_some() || self.world.read(cx).is_picker_open() {
+            return None;
+        }
+        let (id, label, tab) = match self.tab {
+            Tab::Alarms => ("fab-new-alarm", tr("New alarm"), Tab::Alarms),
+            Tab::World => ("fab-add-city", tr("Add city"), Tab::World),
+            Tab::Timers | Tab::Stopwatch => return None,
+        };
+        let look = self.look.clone();
+        let accent = look.accent;
+        let fg = look.palette.foreground;
+        let hover_bg = solid(lerp_rgb(accent, fg, HOVER_FILL));
+        let pressed_bg = solid(lerp_rgb(accent, fg, PRESSED_FILL));
+        let on_accent = solid(look.on_accent);
+
+        let btn = div()
+            .id(id)
+            .absolute()
+            .occlude()
+            .rounded_full()
+            .bg(solid(accent))
+            .shadow(shadow(&look))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(self.wide, |el| el.hover(move |s| s.bg(hover_bg)))
+            .active(move |s| s.bg(pressed_bg))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                match tab {
+                    Tab::Alarms => this.open_new_alarm(window, cx),
+                    Tab::World => this.world.update(cx, |w, cx| w.open_picker(window, cx)),
+                    Tab::Timers | Tab::Stopwatch => {}
+                }
+            }));
+
+        if self.wide {
+            Some(
+                btn.right(px(24.))
+                    .bottom(px(24.))
+                    .h(px(52.))
+                    .pl(px(18.))
+                    .pr(px(22.))
+                    .gap(px(10.))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(on_accent)
+                    .child(render_glyph(Glyph::Std(Icon::Plus), 20.0, on_accent))
+                    .child(label),
+            )
+        } else {
+            Some(
+                btn.right(px(16.))
+                    .bottom(px(TAB_BAR + GESTURE_INSET + 16.))
+                    .size(px(56.))
+                    .child(render_glyph(Glyph::Std(Icon::Plus), 24.0, on_accent)),
+            )
+        }
     }
 
     fn mobile_tab_bar(&self, width: f32, now: Instant, cx: &mut Context<Self>) -> Div {
@@ -1060,73 +1100,16 @@ impl Clock {
             );
         }
 
-        let quick_action = match self.tab {
-            Tab::Alarms => Some(
-                parts::text_button(
-                    "desk-new-alarm",
-                    &look,
-                    tr("New alarm"),
-                    ButtonTone::Accent,
-                    true,
-                    true,
-                    cx,
-                    |this, window, cx| this.open_new_alarm(window, cx),
-                )
-                .w_full(),
-            ),
-            Tab::World => Some(
-                parts::text_button(
-                    "desk-add-city",
-                    &look,
-                    tr("Add city"),
-                    ButtonTone::Accent,
-                    true,
-                    true,
-                    cx,
-                    |this, window, cx| this.world.update(cx, |w, cx| w.open_picker(window, cx)),
-                )
-                .w_full(),
-            ),
-            Tab::Timers | Tab::Stopwatch => None,
-        };
-
         div()
             .w(px(SIDEBAR_WIDTH))
             .flex_none()
             .h_full()
-            .p(px(12.))
+            .pt(px(16.))
+            .px(px(12.))
+            .pb(px(12.))
             .flex()
             .flex_col()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .pt(px(6.))
-                            .pb(px(4.))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(render_glyph(
-                                Glyph::Clock(ClockIcon::Alarm),
-                                22.0,
-                                solid(look.accent_text),
-                            ))
-                            .child(
-                                div()
-                                    .text_size(px(20.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(solid(look.palette.foreground))
-                                    .child(tr("Clock")),
-                            ),
-                    )
-                    .child(nav),
-            )
-            .child(div().flex().flex_col().gap(px(8.)).children(quick_action))
+            .child(nav)
     }
 
     fn active_tab_content(
@@ -1174,6 +1157,11 @@ impl Render for Clock {
         } else {
             content_bottom(self.keyboard_height, TAB_BAR, 0.0)
         };
+        let fab_bottom_pad = if self.wide {
+            92.0
+        } else {
+            content_bottom(self.keyboard_height, TAB_BAR + FAB_CLEARANCE, 0.0)
+        };
 
         // Keep sub-entities synchronized with current geometry without unnecessary notifies.
         let wide_flag = self.wide;
@@ -1181,7 +1169,7 @@ impl Render for Clock {
         self.world.update(cx, |w, _| {
             w.wide = wide_flag;
             w.top_pad = top_pad;
-            w.bottom_pad = bottom_pad;
+            w.bottom_pad = fab_bottom_pad;
         });
         self.timers.update(cx, |t, _| {
             t.wide = wide_flag;
@@ -1220,7 +1208,7 @@ impl Render for Clock {
         }
 
         if self.wide {
-            let content = self.active_tab_content(top_pad, bottom_pad, cx);
+            let content = self.active_tab_content(top_pad, fab_bottom_pad, cx);
             return root
                 .child(
                     div()
@@ -1243,14 +1231,16 @@ impl Render for Clock {
                                 ),
                         ),
                 )
+                .children(self.fab(cx))
                 .children(self.alarm_editor_overlay(cx));
         }
 
         // Mobile narrow layout: content scrolls under top glass group and bottom tab bar.
-        let content = self.active_tab_content(top_pad, bottom_pad, cx);
+        let content = self.active_tab_content(top_pad, fab_bottom_pad, cx);
         root.child(content)
-            .child(self.top_group(cx))
+            .child(self.top_group())
             .child(self.mobile_tab_bar(width, now, cx))
+            .children(self.fab(cx))
             .children(self.alarm_editor_overlay(cx))
     }
 }
