@@ -524,13 +524,13 @@ impl Browser {
                     if let Some(sheet) = &mut self.sheet
                         && sheet.ask.id == ask.id
                     {
-                        sheet.change(ask.clone());
+                        sheet.change((*ask).clone());
                     }
-                    *other = ask;
+                    *other = *ask;
                 }
                 None => {
                     self.close_notice(cx);
-                    self.asks.push(ask);
+                    self.asks.push(*ask);
                 }
             },
             Event::Fullscreen(on) => {
@@ -961,13 +961,6 @@ impl Browser {
         self.close_notice(cx);
     }
 
-    /// Whether the page has the keys, or a field of ours beside it.
-    pub(crate) fn page_typed_in(&mut self, on: bool) {
-        if let Some(page) = &mut self.page {
-            page.type_here(!on);
-        }
-    }
-
     /// What the keyboard takes of a screen that scrolls.
     pub(crate) fn keyboard_over_page(&self) -> f32 {
         self.keyboard.over_page()
@@ -1067,17 +1060,11 @@ impl Browser {
     /// Goes to a screen. The page rests under the home and the settings.
     pub(crate) fn go(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
-        if self
-            .find
-            .take_if(|find| view != View::Page || find.tab != self.current)
-            .is_some_and(|find| {
-                if let Some(engine) = &self.engine {
-                    engine.find(find.tab, "", false);
-                }
-                true
-            })
+        let left = |find: &mut Find| view != View::Page || find.tab != self.current;
+        if let Some(find) = self.find.take_if(left)
+            && let Some(engine) = &self.engine
         {
-            self.page_typed_in(true);
+            engine.find(find.tab, "", false);
         }
         self.opening_tabs = false;
         if view != View::Home {
@@ -1259,7 +1246,15 @@ impl Browser {
         if !self.closed.is_empty() {
             choices.push(Choice::Reopen);
         }
-        choices.extend([List::Bookmarks, List::History, List::Downloads].map(Choice::List));
+        choices.extend(
+            [
+                List::Bookmarks,
+                List::History,
+                List::Downloads,
+                List::Passwords,
+            ]
+            .map(Choice::List),
+        );
         if page {
             choices.push(Choice::Find);
             choices.push(if tab.desktop {
@@ -1528,6 +1523,9 @@ impl Browser {
         }
         if let Some(page) = &mut self.page {
             page.cover(self.sheet.is_some());
+            // A field that loses the keyboard gives up its question.
+            let asks = |sheet: &Sheet| !sheet.ask.in_field;
+            page.type_here(self.find.is_some() || self.sheet.as_ref().is_some_and(asks));
         }
     }
 

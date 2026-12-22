@@ -18,6 +18,7 @@ use gpui::{
 
 use crate::browser::Browser;
 use crate::engine::{Answer, Ask};
+use crate::picker::Picker;
 
 /// How much of the window a sheet may take, and a list on it.
 const HEIGHT: f32 = 0.8;
@@ -29,6 +30,7 @@ pub struct Sheet {
     motion: Tween,
     leaving: bool,
     fields: Vec<Entity<TextInput>>,
+    pub picker: Option<Picker>,
     checked: bool,
     chosen: Option<i64>,
     options: ListState,
@@ -60,7 +62,11 @@ impl Sheet {
                 )
             })
             .collect();
-        if let Some(first) = fields.first() {
+        // Two that are filled are there to look over, not to type in.
+        let filled = ask.fields.len() > 1 && ask.fields.iter().all(|one| !one.value.is_empty());
+        if let Some(first) = fields.first()
+            && !filled
+        {
             window.focus(&first.focus_handle(cx), cx);
         }
         let options = list_state(ask.options.len());
@@ -79,6 +85,7 @@ impl Sheet {
             motion: look.tween(motion::SLIDE),
             leaving: false,
             fields,
+            picker: ask.pick.clone().map(Picker::new),
             checked: ask.check.as_ref().is_some_and(|(_, on)| *on),
             chosen: ask.chosen,
             options,
@@ -152,6 +159,7 @@ impl Browser {
                 .fields
                 .iter()
                 .map(|field| field.read(cx).text().to_owned())
+                .chain(sheet.picker.as_ref().map(Picker::value))
                 .collect(),
             check: sheet.checked,
         };
@@ -292,6 +300,12 @@ impl Browser {
             .pb(px(bottom_inset(keyboard)))
             .on_click(|_, _, cx| cx.stop_propagation())
             .when(!ask.is_plain(), |sheet| sheet.child(body))
+            .children(
+                sheet
+                    .picker
+                    .as_ref()
+                    .map(|picker| self.picker_element(picker, cx)),
+            )
             .children(list)
             .children(check)
             .children(buttons);

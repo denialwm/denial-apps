@@ -9,6 +9,7 @@ mod lists;
 mod menu;
 mod notice;
 mod page;
+mod picker;
 mod preview;
 mod searches;
 mod settings_view;

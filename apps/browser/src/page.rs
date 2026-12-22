@@ -115,8 +115,6 @@ pub struct Page {
     shown: bool,
     stacking: Arc<OnceLock<Stacking>>,
     covered: bool,
-    /// A field of ours over the page has the keys.
-    typing: bool,
     keys_kept: bool,
 }
 
@@ -161,7 +159,6 @@ impl Page {
             shown: false,
             stacking,
             covered: false,
-            typing: false,
             keys_kept: false,
         })
     }
@@ -185,8 +182,8 @@ impl Page {
     }
 
     /// Puts the page under our window, whose transparent parts show it then,
-    /// or back over it. Firefox has no keyboard while it is under. The change
-    /// is the window's next frame's: call it while that is drawn.
+    /// or back over it. The change is the window's next frame's: call it while
+    /// that is drawn. Whether Firefox has the keyboard then is `type_here`'s.
     pub fn cover(&mut self, covered: bool) {
         if self.covered == covered {
             return;
@@ -201,20 +198,13 @@ impl Page {
         if let Err(error) = stacking.host.send_request(request, None, None) {
             eprintln!("browser: moving the page: {error}");
         }
-        self.keep_keys();
     }
 
-    /// Whether a field of ours beside the page is typed in.
-    pub fn type_here(&mut self, typing: bool) {
-        self.typing = typing;
-        self.keep_keys();
-    }
-
-    fn keep_keys(&mut self) {
-        let kept = self.covered || self.typing;
-        if self.keys_kept != kept {
-            self.keys_kept = kept;
-            self.send(Command::KeepKeys(kept));
+    /// Whether what is typed is ours, not Firefox's.
+    pub fn type_here(&mut self, ours: bool) {
+        if self.keys_kept != ours {
+            self.keys_kept = ours;
+            self.send(Command::KeepKeys(ours));
         }
     }
 

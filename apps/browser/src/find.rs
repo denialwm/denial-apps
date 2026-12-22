@@ -47,7 +47,6 @@ impl Browser {
             found: None,
             _subscriptions: subscriptions,
         });
-        self.page_typed_in(false);
         cx.notify();
     }
 
@@ -59,7 +58,6 @@ impl Browser {
             engine.find(find.tab, "", false);
         }
         window.focus(&self.focus_handle, cx);
-        self.page_typed_in(true);
         cx.notify();
     }
 

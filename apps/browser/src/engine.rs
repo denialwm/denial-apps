@@ -13,6 +13,7 @@ use denial_look_gpui::Icon;
 use gpui::SharedString;
 use serde_json::{Value, json};
 
+use crate::picker::{Pick, parse_day};
 use crate::tabs::{Tab, data_directory};
 
 /// What Firefox says of its tabs.
@@ -55,7 +56,7 @@ pub enum Event {
     /// The browsing data is deleted.
     Cleared,
     /// A page or Firefox asks something, or asks it otherwise.
-    Ask(Ask),
+    Ask(Box<Ask>),
     /// It needs no answer any more.
     Unask(i64),
     /// The page takes the whole screen, or gives it back.
@@ -111,16 +112,23 @@ pub enum List {
     Bookmarks,
     History,
     Downloads,
+    Passwords,
 }
 
 impl List {
-    const ALL: [Self; 3] = [Self::Bookmarks, Self::History, Self::Downloads];
+    const ALL: [Self; 4] = [
+        Self::Bookmarks,
+        Self::History,
+        Self::Downloads,
+        Self::Passwords,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::Bookmarks => "bookmarks",
             Self::History => "history",
             Self::Downloads => "downloads",
+            Self::Passwords => "passwords",
         }
     }
 
@@ -164,6 +172,11 @@ pub struct Ask {
     pub options: Vec<Choice>,
     pub chosen: Option<i64>,
     pub fields: Vec<Field>,
+    /// A day, a time or a color, which is the first of the answer's fields.
+    pub pick: Option<Pick>,
+    /// It is for the field of the page that is typed in, which keeps the
+    /// keyboard.
+    pub in_field: bool,
     pub check: Option<(SharedString, bool)>,
     /// The one that agrees is first. One without a label is OK, or Cancel.
     pub buttons: Vec<Option<SharedString>>,
@@ -546,7 +559,7 @@ fn parse(line: &str) -> Option<Event> {
         }),
         "searched" => Event::Searched(text("text")?),
         "cleared" => Event::Cleared,
-        "ask" => Event::Ask(parse_ask(&value)?),
+        "ask" => Event::Ask(Box::new(parse_ask(&value)?)),
         "fullscreen" => Event::Fullscreen(on("on")?),
         "unask" => Event::Unask(value["id"].as_i64()?),
         "list" => Event::List(
@@ -589,6 +602,7 @@ fn shared(value: &Value) -> SharedString {
 /// The icons by the names Firefox's side has for them.
 fn parse_icon(name: &Value) -> Option<Icon> {
     Some(match name.as_str()? {
+        "block" => Icon::Block,
         "close" => Icon::Close,
         "copy" => Icon::Copy,
         "delete" => Icon::Delete,
@@ -598,6 +612,7 @@ fn parse_icon(name: &Value) -> Option<Icon> {
         "key" => Icon::Key,
         "message" => Icon::Message,
         "more" => Icon::More,
+        "site" => Icon::Language,
         "person" => Icon::Person,
         "plus" => Icon::Plus,
         "private" => Icon::Private,
@@ -649,6 +664,21 @@ fn parse_ask(value: &Value) -> Option<Ask> {
                 secret: field["secret"] == true,
             })
             .collect(),
+        in_field: value["inField"] == true,
+        pick: value["pick"].is_object().then(|| {
+            let pick = &value["pick"];
+            let names = |name: &str| pick[name].as_array().into_iter().flatten().map(shared);
+            Pick {
+                value: pick["value"].as_str().unwrap_or_default().to_owned(),
+                date: pick["date"] == true,
+                time: pick["time"] == true,
+                min: pick["min"].as_str().and_then(parse_day),
+                max: pick["max"].as_str().and_then(parse_day),
+                months: names("months").collect(),
+                weekdays: names("weekdays").collect(),
+                first: pick["first"].as_i64().unwrap_or(0),
+            }
+        }),
         check: value["check"]
             .is_object()
             .then(|| (text(&value["check"]["label"]), value["check"]["on"] == true)),
@@ -690,9 +720,11 @@ mod tests {
                 "fields":[{"label":"Password","value":"","secret":true}],
                 "check":{"label":"Again","on":true}}"#
             ),
-            Some(Event::Ask(Ask { id: 4, tab: Some(1), options, chosen: None, fields, check: Some((_, true)), buttons, .. }))
-                if options.len() == 1 && fields[0].secret && buttons[0].is_none()
-                    && buttons[1].as_deref() == Some("No")
+            Some(Event::Ask(ask))
+                if ask.id == 4 && ask.tab == Some(1) && ask.options.len() == 1
+                    && ask.chosen.is_none() && ask.fields[0].secret
+                    && ask.check.as_ref().is_some_and(|(_, on)| *on)
+                    && ask.buttons[0].is_none() && ask.buttons[1].as_deref() == Some("No")
         ));
         assert!(matches!(
             parse(

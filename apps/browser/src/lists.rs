@@ -40,6 +40,7 @@ impl List {
             List::Bookmarks => "Search bookmarks",
             List::History => "Search history",
             List::Downloads => "Search downloads",
+            List::Passwords => "Search passwords",
         }
     }
 
@@ -48,6 +49,7 @@ impl List {
             List::Bookmarks => "Pages you bookmark show here",
             List::History => "Pages you visit show here",
             List::Downloads => "Files you download show here",
+            List::Passwords => "Passwords you save show here",
         }
     }
 }

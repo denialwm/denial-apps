@@ -174,10 +174,10 @@ index 0000000000..d0ebce2236
 +}
 diff --git a/browser/denial/content/asks.js b/browser/denial/content/asks.js
 new file mode 100644
-index 0000000000..ff89f99447
+index 0000000000..1077bf9bcf
 --- /dev/null
 +++ b/browser/denial/content/asks.js
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,557 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -194,6 +194,9 @@ index 0000000000..ff89f99447
 + *      options: [{label, value, icon, heading, disabled}]; without buttons, a tap on
 + *      one is the answer. fields: [{label, value, secret}]. check: {label, on}.
 + *      buttons: labels, the one that agrees first; null is OK or Cancel.
++ *      pick: {value, date, time, min, max, months, weekdays, first}, a day, a
++ *      time or, with neither, a color: the first of the answer's fields.
++ *      inField: it is for the field that is typed in, which keeps the keyboard.
 + * In:  {cmd: "answer", id, button, option, fields, check}; button and option
 + *      are null when the person turned away.
 + */
@@ -478,6 +481,142 @@ index 0000000000..ff89f99447
 +    }
 +  },
 +});
++
++// The date, the time and the color fields.
++
++const { InputPickerParentCommon } = ChromeUtils.importESModule(
++  "moz-src:///toolkit/actors/InputPickerParentCommon.sys.mjs"
++);
++
++const two = number => String(number).padStart(2, "0");
++
++/** What a date or time field has, or now, as <input> writes it. */
++function dateValue(value, date, time) {
++  const now = new Date();
++  const {
++    year = now.getFullYear(),
++    month = now.getMonth() + 1,
++    day = now.getDate(),
++    hour = now.getHours(),
++    minute = now.getMinutes(),
++  } = typeof value == "object" ? value : {};
++  const parts = [];
++  if (date) {
++    parts.push(`${String(year).padStart(4, "0")}-${two(month)}-${two(day)}`);
++  }
++  if (time) {
++    parts.push(`${two(hour)}:${two(minute)}`);
++  }
++  return parts.join("T");
++}
++
++function dateNames() {
++  const { firstDayOfWeek } = Services.intl.getCalendarInfo(
++    Services.locale.appLocaleAsBCP47
++  );
++  const first = firstDayOfWeek % 7;
++  const name = (options, ...at) =>
++    new Date(...at).toLocaleDateString(undefined, options);
++  return {
++    first,
++    months: Array.from({ length: 12 }, (_, at) =>
++      name({ month: "long" }, 2023, at, 1)
++    ),
++    // The first of January 2023 was a Sunday.
++    weekdays: Array.from({ length: 7 }, (_, at) =>
++      name({ weekday: "short" }, 2023, 0, 1 + first + at)
++    ),
++  };
++}
++
++const dayOf = time =>
++  Number.isFinite(time) ? new Date(time).toISOString().slice(0, 10) : null;
++
++InputPickerParentCommon.prototype.showPicker = async function ({
++  type,
++  detail,
++}) {
++  if (!this.browsingContext.canOpenModalPicker) {
++    return;
++  }
++  const isColor = type == "color";
++  const date = !isColor && type != "time";
++  const time = !isColor && type != "date";
++  let pick;
++  if (isColor) {
++    const { component1, component2, component3 } = detail.value;
++    const hex = [component1, component2, component3].map(part =>
++      Math.round(Math.min(Math.max(part, 0), 1) * 255)
++        .toString(16)
++        .padStart(2, "0")
++    );
++    pick = { value: `#${hex.join("")}` };
++  } else {
++    pick = {
++      value: dateValue(detail.value, date, time),
++      date,
++      time,
++      min: date ? dayOf(detail.min) : null,
++      max: date ? dayOf(detail.max) : null,
++      ...dateNames(),
++    };
++  }
++  this.denialQuestion?.cancel();
++  const question = ask(this.browsingContext.top.embedderElement, {
++    pick,
++    inField: true,
++    buttons: ["Set", isColor ? null : "Clear"],
++  });
++  this.denialQuestion = question;
++  const answer = await question.answer;
++  if (this.denialQuestion != question) {
++    return;
++  }
++  this.denialQuestion = null;
++  try {
++    if (answer?.button === 0) {
++      this.sendAsyncMessage(
++        "InputPicker:ValueChanged",
++        pickedValue(answer.fields[0], date, time)
++      );
++    } else if (answer?.button === 1 && !isColor) {
++      this.sendAsyncMessage("InputPicker:ValueChanged", null);
++    }
++    this.sendAsyncMessage("InputPicker:Closed", {});
++  } catch {
++    // The page is gone.
++  }
++};
++
++InputPickerParentCommon.prototype.close = function () {
++  this.denialQuestion?.cancel();
++};
++
++// Its own asks for a panel before it would close one.
++const receivePicker = InputPickerParentCommon.prototype.receiveMessage;
++InputPickerParentCommon.prototype.receiveMessage = function (message) {
++  if (message.name == "InputPicker:Close") {
++    this.close();
++    return;
++  }
++  receivePicker.call(this, message);
++};
++
++function pickedValue(text, date, time) {
++  if (!date && !time) {
++    const parts = [1, 3, 5].map(at => parseInt(text.slice(at, at + 2), 16) / 255);
++    return { rgb: [...parts, 1] };
++  }
++  const [day, clock] = date ? text.split("T") : [null, text];
++  const value = {};
++  if (date) {
++    [value.year, value.month, value.day] = day.split("-").map(Number);
++  }
++  if (time) {
++    [value.hour, value.minute] = clock.split(":").map(Number);
++  }
++  return value;
++}
 +
 +// The camera and the microphone.
 +
@@ -1265,6 +1404,261 @@ index 0000000000..4be7d5cac5
 +      }
 +    });
 +}
+diff --git a/browser/denial/content/logins.js b/browser/denial/content/logins.js
+new file mode 100644
+index 0000000000..fb90532e6a
+--- /dev/null
++++ b/browser/denial/content/logins.js
+@@ -0,0 +1,249 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/**
++ * The passwords Firefox keeps: asks before it saves one, offers those there
++ * are for a field that is tapped, and shows them all in a list.
++ */
++
++/* import-globals-from asks.js */
++/* import-globals-from lists.js */
++/* import-globals-from window.js */
++
++"use strict";
++
++const { LoginManagerPrompter } = ChromeUtils.importESModule(
++  "resource://gre/modules/LoginManagerPrompter.sys.mjs"
++);
++const { AutoCompleteParent } = ChromeUtils.importESModule(
++  "moz-src:///toolkit/actors/AutoCompleteParent.sys.mjs"
++);
++
++const savedLogins = {
++  async rows(text) {
++    const rows = (await Services.logins.getAllLogins())
++      .map(login => ({
++        title: hostOf(login.origin),
++        detail: login.username,
++        icon: "key",
++        end: "more",
++        login,
++      }))
++      .concat(
++        Services.logins.getAllDisabledHosts().map(origin => ({
++          title: hostOf(origin),
++          detail: "Never saved here",
++          icon: "block",
++          end: "close",
++          origin,
++        }))
++      );
++    return rows
++      .filter(({ title, detail }) =>
++        `${title} ${detail}`.toLowerCase().includes(text)
++      )
++      .sort((a, b) => a.title.localeCompare(b.title));
++  },
++
++  async tap({ login, origin, title }, action) {
++    if (origin) {
++      if (action == "end") {
++        Services.logins.setLoginSavingEnabled(origin, true);
++        listChanged("passwords");
++      }
++      return;
++    }
++    await offer(null, { title, text: login.username }, [
++      ["Copy password", "copy", () => copy(login.password)],
++      ...(login.username
++        ? [["Copy username", "person", () => copy(login.username)]]
++        : []),
++      ["Show password", "key", () => this.show(login, title)],
++      ["Edit", "rename", () => this.edit(login, title)],
++      ...(/^https?:/.test(login.origin)
++        ? [["Open the site", "site", () => openPage(login.origin, "new")]]
++        : []),
++      [
++        "Delete",
++        "delete",
++        async () => {
++          await Services.logins.removeLoginAsync(login);
++          notice("Password deleted", "Undo", () =>
++            Services.logins.addLoginAsync(login)
++          );
++        },
++      ],
++    ]);
++  },
++
++  show(login, title) {
++    return ask(null, { title, text: login.password, buttons: [null] }).answer;
++  },
++
++  async edit(login, title) {
++    const answer = await ask(null, {
++      title,
++      fields: loginFields(login),
++      buttons: ["Save", null],
++    }).answer;
++    if (answer?.button === 0 && answer.fields[1]) {
++      const changed = login.clone();
++      [changed.username, changed.password] = answer.fields;
++      await LoginManagerPrompter._updateLogin(login, changed);
++    }
++  },
++};
++
++LISTS.passwords = savedLogins;
++
++const loginFields = ({ username, password }) => [
++  { label: "Username", value: username },
++  { label: "Password", value: password, secret: true },
++];
++
++Services.obs.addObserver(
++  () => listChanged("passwords"),
++  "passwordmgr-storage-changed"
++);
++
++// The question before one is saved.
++
++/**
++ * `old` is the one that is saved already, if there is. Firefox tells early of
++ * what is typed, before it is sent anywhere: `dismissed`, and nothing to ask.
++ */
++function askToSave(browser, login, old, dismissed, isSaved) {
++  if (isSaved) {
++    notice("Password saved");
++  }
++  if (dismissed || isSaved) {
++    return { dismiss() {} };
++  }
++  browser.denialSaving?.cancel();
++  const question = ask(browser, {
++    title: old ? "Update the password?" : "Save the password?",
++    text: hostOf(login.origin),
++    fields: loginFields(login),
++    buttons: old ? ["Update", "Not now"] : ["Save", "Not now", "Never here"],
++  });
++  browser.denialSaving = question;
++  question.answer
++    .then(async answer => {
++      if (browser.denialSaving == question) {
++        browser.denialSaving = null;
++      }
++      if (answer?.button === 2) {
++        Services.logins.setLoginSavingEnabled(login.origin, false);
++      }
++      if (answer?.button !== 0 || !answer.fields[1]) {
++        return;
++      }
++      const saved = login.clone();
++      [saved.username, saved.password] = answer.fields;
++      // The name may have been changed to that of another one.
++      const same = (
++        await Services.logins.searchLoginsAsync({
++          origin: login.origin,
++          httpRealm: login.httpRealm,
++        })
++      ).find(one => one.username == saved.username);
++      const there = same ?? old;
++      if (there) {
++        await LoginManagerPrompter._updateLogin(there, saved);
++      } else {
++        await Services.logins.addLoginAsync(saved);
++      }
++      notice("Password saved");
++    })
++    .catch(console.error);
++  return { dismiss: () => question.cancel() };
++}
++
++LoginManagerPrompter.prototype.promptToSavePassword = (
++  browser,
++  login,
++  dismissed = false,
++  isSaved = false
++) => askToSave(browser, login, null, dismissed, isSaved);
++
++LoginManagerPrompter.prototype.promptToChangePassword = (
++  browser,
++  old,
++  login,
++  dismissed = false,
++  isSaved = false
++) => askToSave(browser, login, old, dismissed, isSaved);
++
++// What there is for a field, in place of the popup under it. Firefox looks for
++// it again with every letter: only an empty field asks, and once a page.
++
++const startSearch = AutoCompleteParent.prototype.receiveMessage;
++AutoCompleteParent.prototype.receiveMessage = function (message) {
++  if (message.name == "AutoComplete:StartSearch") {
++    this.denialTyped = message.data.searchString;
++    if (this.denialTyped) {
++      this.denialQuestion?.cancel();
++    }
++  } else if (message.name == "AutoComplete:ClosePopup") {
++    this.denialQuestion?.cancel();
++  }
++  return startSearch.call(this, message);
++};
++
++AutoCompleteParent.prototype.showPopupWithResults = async function ({
++  results,
++}) {
++  const closed = () =>
++    this.sendAsyncMessage("AutoComplete:PopupClosed", {
++      selectedRowComment: "",
++      selectedRowStyle: "",
++    });
++  const offers = results
++    .filter(({ style }) => /^(loginWithOrigin|generatedPassword)$/.test(style))
++    .map(({ style, label, comment }) => ({
++      label,
++      made: style == "generatedPassword",
++      ...JSON.parse(comment),
++    }));
++  if (
++    !offers.length ||
++    this.denialTyped ||
++    this.denialDeclined ||
++    this.denialQuestion ||
++    !this.browsingContext.canOpenModalPicker
++  ) {
++    closed();
++    return;
++  }
++  const isMade = offers.every(({ made }) => made);
++  const question = ask(this.browsingContext.top.embedderElement, {
++    title: isMade ? "Use a strong password?" : "Use a saved password?",
++    text: isMade ? "It is saved for this site" : "",
++    options: offers.map(({ label, made, generatedPassword }, value) => ({
++      label: made ? generatedPassword : label,
++      icon: made ? "key" : "person",
++      value,
++    })),
++    inField: true,
++  });
++  this.denialQuestion = question;
++  const answer = await question.answer;
++  this.denialQuestion = null;
++  try {
++    const chosen = offers[answer?.option];
++    if (chosen) {
++      await this.manager
++        .getActor("LoginManager")
++        .onAutoCompleteEntrySelected(
++          chosen.fillMessageName,
++          chosen.fillMessageData
++        );
++    } else if (answer) {
++      this.denialDeclined = true;
++    }
++    closed();
++  } catch {
++    // The page is gone.
++  }
++};
 diff --git a/browser/denial/content/private.js b/browser/denial/content/private.js
 new file mode 100644
 index 0000000000..db85228abb
@@ -1560,10 +1954,10 @@ index 0000000000..9e4252657b
 +}
 diff --git a/browser/denial/content/window.js b/browser/denial/content/window.js
 new file mode 100644
-index 0000000000..3e5663d7f0
+index 0000000000..51dc970404
 --- /dev/null
 +++ b/browser/denial/content/window.js
-@@ -0,0 +1,583 @@
+@@ -0,0 +1,584 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1852,6 +2246,7 @@ index 0000000000..3e5663d7f0
 +    maychangeremoteness: "true",
 +    // What Firefox does for the pages of its own tabs.
 +    messagemanagergroup: "browsers",
++    autocompletepopup: "offers",
 +    remote: "true",
 +    remoteType: ChromeUtils.predictRemoteTypeForURI(null, { window }),
 +  })) {
@@ -2149,10 +2544,10 @@ index 0000000000..3e5663d7f0
 +);
 diff --git a/browser/denial/content/window.xhtml b/browser/denial/content/window.xhtml
 new file mode 100644
-index 0000000000..6c71fea889
+index 0000000000..0b44690d39
 --- /dev/null
 +++ b/browser/denial/content/window.xhtml
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,38 @@
 +<?xml version="1.0"?>
 +<!-- This Source Code Form is subject to the terms of the Mozilla Public
 +   - License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -2175,6 +2570,7 @@ index 0000000000..6c71fea889
 +  <script src="chrome://denial/content/fullscreen.js" />
 +  <script src="chrome://denial/content/gbrowser.js" />
 +  <script src="chrome://denial/content/lists.js" />
++  <script src="chrome://denial/content/logins.js" />
 +  <script src="chrome://global/content/contentAreaUtils.js" />
 +  <script src="chrome://denial/content/tools.js" />
 +  <script src="chrome://denial/content/window.js" />
@@ -2182,6 +2578,8 @@ index 0000000000..6c71fea889
 +  <box id="tabbrowser-tabs" hidden="true" />
 +  <!-- Buttons Firefox's own code turns on and off. -->
 +  <box hidden="true">
++    <!-- Firefox offers nothing for a field without one: see logins.js. -->
++    <box id="offers" />
 +    <box id="picture-in-picture-button" />
 +    <box id="reader-mode-button" />
 +    <box id="menu_readerModeItem" />
@@ -2190,10 +2588,10 @@ index 0000000000..6c71fea889
 +</window>
 diff --git a/browser/denial/denial.js b/browser/denial/denial.js
 new file mode 100644
-index 0000000000..26317c0d1d
+index 0000000000..665c9138b4
 --- /dev/null
 +++ b/browser/denial/denial.js
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,59 @@
 +#filter substitution
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -2243,12 +2641,22 @@ index 0000000000..26317c0d1d
 +
 +// There is no window for a picture in a picture.
 +pref("media.videocontrols.picture-in-picture.enabled", false);
++
++// Our own sheet picks a color, not GTK's window.
++pref("dom.forms.html_color_picker.enabled", true);
++
++// What is typed in a page's fields is not offered again, so it is not kept.
++pref("browser.formfill.enable", false);
++// Firefox's own page of passwords, and other browsers' ones.
++pref("signon.showAutoCompleteFooter", false);
++pref("signon.showAutoCompleteImport", "");
++pref("signon.firefoxRelay.feature", "disabled");
 diff --git a/browser/denial/jar.mn b/browser/denial/jar.mn
 new file mode 100644
-index 0000000000..09a81afdb6
+index 0000000000..ca5ce06272
 --- /dev/null
 +++ b/browser/denial/jar.mn
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,19 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -2261,6 +2669,7 @@ index 0000000000..09a81afdb6
 +    content/denial/fullscreen.js  (content/fullscreen.js)
 +    content/denial/gbrowser.js    (content/gbrowser.js)
 +    content/denial/lists.js       (content/lists.js)
++    content/denial/logins.js       (content/logins.js)
 +    content/denial/private.js     (content/private.js)
 +    content/denial/private.xhtml  (content/private.xhtml)
 +    content/denial/tools.js       (content/tools.js)
