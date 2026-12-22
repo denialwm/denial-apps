@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use denial_clock::dbus::{Clock1Proxy, load_state, state_path};
 use denial_clock::model::{AlarmTone, ClockSnapshot, WorldCity};
-use denial_clock::schedule::{now_epoch_ms, now_epoch_secs, read_twenty_four_hour_clock};
+use denial_clock::schedule::{
+    now_epoch_ms, now_epoch_secs, read_twenty_four_hour_clock, read_vibration_strength,
+};
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TAB_BAR, content_bottom, content_top};
 use denial_look::words::tr;
 use denial_look::{
@@ -155,7 +157,7 @@ impl Clock {
         let look = Rc::new(Look::load());
         let twenty_four = read_twenty_four_hour_clock();
         let font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
-        let (haptics, haptics_fut) = Haptics::start(look.vibration_strength);
+        let (haptics, haptics_fut) = Haptics::start(read_vibration_strength());
         cx.background_spawn(haptics_fut).detach();
 
         // Load initial persisted state immediately so first paint has zero blank flicker.
@@ -286,12 +288,18 @@ impl Clock {
             if watch.changed().await.is_err() {
                 return;
             }
-            let (look, twenty_four) = cx
-                .background_spawn(async { (Look::load(), read_twenty_four_hour_clock()) })
+            let (look, twenty_four, vibration_strength) = cx
+                .background_spawn(async {
+                    (
+                        Look::load(),
+                        read_twenty_four_hour_clock(),
+                        read_vibration_strength(),
+                    )
+                })
                 .await;
             let ok = this.update(cx, |view, cx| {
                 view.font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
-                view.haptics.set_strength(look.vibration_strength);
+                view.haptics.set_strength(vibration_strength);
                 view.twenty_four = twenty_four;
                 let look = Rc::new(look);
                 view.look = look.clone();
