@@ -636,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "browser"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "denial-look",
@@ -644,6 +644,7 @@ dependencies = [
  "futures-lite",
  "gpui",
  "gpui_platform",
+ "image",
  "raw-window-handle",
  "rustix",
  "serde_json",

@@ -1,41 +1,67 @@
 //! The open tabs, and the file they are kept in while the browser is closed.
-//! A tab of the last time loads its page when it is first shown.
+//! A tab of the last time loads its page when it is first shown. An empty
+//! tab, which shows the home, is a tab like any other but is not kept.
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui::SharedString;
+use denial_look_gpui::say;
+use gpui::{RenderImage, SharedString};
 use serde_json::{Value, json};
 
 pub struct Tab {
     /// Positive for those opened here, negative for those a page opened.
     pub id: i64,
+    /// Names its preview's file, the next time too.
+    pub key: u64,
+    /// It shows the home: it is empty, or Back went past its first page.
+    pub at_home: bool,
     pub url: String,
     pub title: SharedString,
     /// The address as the bar shows it.
     pub host: SharedString,
     pub secure: bool,
     pub can_go_back: bool,
+    pub can_go_forward: bool,
     pub loading: bool,
     /// Firefox has it. One of the last time, or one whose process died,
     /// has only its address.
     pub live: bool,
     /// The tab whose page opened it, to go back to.
     pub opener: Option<i64>,
+    /// What it showed last, for its card.
+    pub preview: Option<Arc<RenderImage>>,
+}
+
+/// A key no tab has had: the time, or one more where that is taken.
+fn new_key() -> u64 {
+    static LAST: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |now| now.as_micros() as u64);
+    let mut last = LAST.lock().unwrap();
+    *last = now.max(*last + 1);
+    *last
 }
 
 impl Tab {
     pub fn new(id: i64, url: &str) -> Self {
         let mut tab = Self {
             id,
+            key: new_key(),
+            at_home: url.is_empty(),
             url: String::new(),
             title: SharedString::default(),
             host: SharedString::default(),
             secure: false,
             can_go_back: false,
+            can_go_forward: false,
             loading: false,
             live: false,
             opener: None,
+            preview: None,
         };
         tab.go(url.to_owned());
         tab
@@ -51,7 +77,9 @@ impl Tab {
 
     /// Its page's title, or where it is until the page has one.
     pub fn name(&self) -> SharedString {
-        if self.title.is_empty() {
+        if self.at_home {
+            say("New tab")
+        } else if self.title.is_empty() {
             self.host.clone()
         } else {
             self.title.clone()
@@ -86,11 +114,13 @@ fn parse(text: &str) -> Vec<Tab> {
     let saved: Vec<Value> = serde_json::from_str(text).unwrap_or_default();
     saved
         .iter()
-        .filter_map(|tab| Some((tab["url"].as_str()?, tab["title"].as_str()?)))
+        .filter_map(|tab| Some((tab["url"].as_str()?, tab["title"].as_str()?, &tab["key"])))
         .zip(1..)
-        .map(|((url, title), id)| Tab {
-            title: title.to_owned().into(),
-            ..Tab::new(id, url)
+        .map(|((url, title, key), id)| {
+            let mut tab = Tab::new(id, url);
+            tab.title = title.to_owned().into();
+            tab.key = key.as_u64().unwrap_or(tab.key);
+            tab
         })
         .collect()
 }
@@ -99,8 +129,8 @@ fn parse(text: &str) -> Vec<Tab> {
 pub fn saved(tabs: &[Tab]) -> String {
     let tabs: Vec<_> = tabs
         .iter()
-        .filter(|tab| !tab.url.is_empty())
-        .map(|tab| json!({ "url": tab.url, "title": tab.title.as_ref() }))
+        .filter(|tab| !tab.at_home && !tab.url.is_empty())
+        .map(|tab| json!({ "url": tab.url, "title": tab.title.as_ref(), "key": tab.key }))
         .collect();
     Value::from(tabs).to_string()
 }
@@ -161,12 +191,15 @@ mod tests {
     fn tabs_come_back() {
         let mut first = Tab::new(7, "https://www.a.b/c");
         first.title = "A \"b\"".into();
+        let key = first.key;
         // One a page opened and never sent anywhere is not kept.
         let tabs = parse(&saved(&[first, Tab::new(-1, ""), Tab::new(9, "http://d/")]));
         assert_eq!(tabs.len(), 2);
         assert_eq!((tabs[0].id, tabs[0].name()), (1, "A \"b\"".into()));
         assert_eq!((tabs[1].id, tabs[1].name()), (2, "d".into()));
-        assert!(!tabs[0].live);
+        assert!(!tabs[0].live && !tabs[0].at_home);
+        assert_eq!(tabs[0].key, key);
+        assert_ne!(tabs[1].key, key);
         assert!(parse("broken").is_empty());
     }
 }

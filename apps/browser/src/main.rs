@@ -1,7 +1,10 @@
 mod browser;
 mod engine;
+mod hero;
 mod instance;
+mod menu;
 mod page;
+mod preview;
 mod settings_view;
 mod tabs;
 mod tabs_view;
@@ -86,7 +89,13 @@ fn main() {
                 }
             })
             .detach();
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            // The menu is a window too.
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
             cx.activate(true);
         });
 }

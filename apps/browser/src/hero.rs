@@ -1,0 +1,158 @@
+//! The zoom between a tab's card and its page: one picture that moves from
+//! the one's place to the other's.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use denial_look::{Look, Spring, lerp, springs};
+use gpui::{
+    AnyElement, Bounds, Corners, Hsla, Pixels, RenderImage, Window, canvas, fill, point,
+    prelude::*, px, size,
+};
+
+/// Where the card's picture is, as the grid laid it out in this frame.
+pub type CardPlace = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+pub struct Hero {
+    pub tab: i64,
+    /// None for a tab at its home, which has no picture: a pane that grows
+    /// into the window.
+    pub picture: Option<Arc<RenderImage>>,
+    /// 0 is the page, 1 the card.
+    at: Spring,
+    /// The page is still over its picture, which no frame has shown yet.
+    pub starting: bool,
+}
+
+impl Hero {
+    pub fn new(tab: i64, picture: Option<Arc<RenderImage>>, look: &Look, card: bool) -> Self {
+        Self {
+            tab,
+            picture,
+            at: look.spring(springs::GENTLE, if card { 1.0 } else { 0.0 }),
+            starting: false,
+        }
+    }
+
+    pub fn head_for(&mut self, card: bool) {
+        self.at
+            .set_target(if card { 1.0 } else { 0.0 }, Instant::now());
+    }
+
+    pub fn advance(&mut self, now: Instant) {
+        self.at.advance(now);
+    }
+
+    /// 0 at the page, 1 at the card, a little past them on the way.
+    pub fn at(&self) -> f32 {
+        self.at.value()
+    }
+
+    pub fn moving(&self) -> bool {
+        !self.at.at_rest()
+    }
+
+    /// It has arrived at its page.
+    pub fn at_page(&self) -> bool {
+        !self.moving() && self.at.target() == 0.0
+    }
+
+    /// Paints it over the window, between `page` and the card.
+    pub fn element(
+        &self,
+        page: Bounds<Pixels>,
+        card: CardPlace,
+        radius: Pixels,
+        pane: Hsla,
+    ) -> AnyElement {
+        let at = self.at();
+        let picture = self.picture.clone();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                // A card out of sight: the page shrinks where it is.
+                let card = card.get().unwrap_or_else(|| {
+                    let small = page.size.map(|side| side * 0.5);
+                    Bounds::new(
+                        page.center() - point(small.width / 2., small.height / 2.),
+                        small,
+                    )
+                });
+                let bounds = between(page, card, at);
+                let corners = Corners::all(radius * at.clamp(0.0, 1.0));
+                match &picture {
+                    Some(picture) => paint(window, picture, bounds, corners),
+                    None => {
+                        let mut pane = pane;
+                        pane.a *= at.clamp(0.0, 1.0);
+                        window.paint_quad(fill(bounds, pane).corner_radii(corners));
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
+    }
+}
+
+fn between(from: Bounds<Pixels>, to: Bounds<Pixels>, at: f32) -> Bounds<Pixels> {
+    let mix = |a: Pixels, b: Pixels| px(lerp(a.into(), b.into(), at));
+    Bounds::new(
+        point(
+            mix(from.origin.x, to.origin.x),
+            mix(from.origin.y, to.origin.y),
+        ),
+        size(
+            mix(from.size.width, to.size.width).max(px(1.)),
+            mix(from.size.height, to.size.height).max(px(1.)),
+        ),
+    )
+}
+
+/// Paints a page's picture as wide as `bounds`, its top first.
+fn paint(
+    window: &mut Window,
+    picture: &Arc<RenderImage>,
+    bounds: Bounds<Pixels>,
+    corners: Corners<Pixels>,
+) {
+    let whole = picture.size(0);
+    let height = bounds.size.width * (whole.height.0 as f32 / whole.width.0.max(1) as f32);
+    let image = Bounds::new(bounds.origin, size(bounds.size.width, height));
+    // A page shorter than its card, as one of a window that was lower.
+    if height < bounds.size.height {
+        window.paint_quad(fill(bounds, gpui::white()).corner_radii(corners));
+    }
+    if let Err(error) = window.paint_image(bounds, image, corners, picture.clone(), 0, false) {
+        eprintln!("browser: a preview: {error}");
+    }
+}
+
+/// A page's picture in its card.
+pub fn still(picture: Arc<RenderImage>, radius: Pixels) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| paint(window, &picture, bounds, Corners::all(radius)),
+    )
+    .size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn goes_from_the_page_to_the_card() {
+        let bounds =
+            |x, y, width, height| Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        let (page, card) = (bounds(0., 80., 400., 800.), bounds(20., 200., 180., 240.));
+        assert_eq!(between(page, card, 0.0), page);
+        assert_eq!(between(page, card, 1.0), card);
+        assert_eq!(between(page, card, 0.5), bounds(10., 140., 290., 520.));
+        // A spring's overshoot never turns it inside out.
+        assert!(between(page, bounds(0., 0., 1., 1.), 1.1).size.width >= px(1.));
+    }
+}

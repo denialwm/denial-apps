@@ -304,7 +304,7 @@ struct Display {
     rect: Rect,
     shown: bool,
     focus: Vec<Focus>,
-    touches: HashSet<i32>,
+    touches: HashSet<(server::ObjectId, i32)>,
     pointer: bool,
     hidden_frames: Vec<server::ObjectId>,
     serial: u32,
@@ -653,7 +653,7 @@ impl Display {
                     return;
                 }
                 if let Some(Argument::Int(id)) = event.args.get(3) {
-                    self.touches.insert(*id);
+                    self.touches.insert((target.clone(), *id));
                 }
             }
             ("wl_touch", "up" | "motion" | "shape" | "orientation") => {
@@ -665,14 +665,15 @@ impl Display {
                 let Some(Argument::Int(id)) = event.args.get(index) else {
                     return;
                 };
-                if !self.touches.contains(id) {
+                let touch = (target.clone(), *id);
+                if !self.touches.contains(&touch) {
                     return;
                 }
                 if desc.name == "up" {
-                    self.touches.remove(id);
+                    self.touches.remove(&touch);
                 }
             }
-            ("wl_touch", "cancel") => self.touches.clear(),
+            ("wl_touch", "cancel") => self.touches.retain(|(of, _)| *of != target),
             ("wl_pointer", "enter") => {
                 self.pointer = !ours;
                 if ours {

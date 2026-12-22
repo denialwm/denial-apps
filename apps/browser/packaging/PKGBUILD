@@ -1,7 +1,7 @@
 # The browser and its Firefox for the phones, from what is already built:
 # see ../README.md. It becomes a Phonewave recipe once Firefox is built there.
 pkgname=denial-app-browser
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Web browser for Denial, on Firefox'
 arch=(aarch64)

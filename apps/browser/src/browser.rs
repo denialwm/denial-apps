@@ -2,29 +2,37 @@
 //! denial/docs/MOBILE_APP_MATERIALS.md). The home has a search bar and the
 //! suggestions; a page has its address in the same bar and Firefox's page
 //! under it. The home is ours and shows at once, while Firefox starts behind
-//! it. The tabs and the settings are screens of ours too (`tabs_view`,
+//! it. Each tab has a home of its own: an empty one shows nothing else.
+//! The tabs and the settings are screens of ours too (`tabs_view`,
 //! `settings_view`): Firefox's page lies over the window, so nothing of ours
-//! can come up over it, and it is hidden while they show.
+//! can come up over it, and it is hidden while they show. The menu is a
+//! popup window, which does come up over it (`menu`).
 
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
 use denial_look::{INSET, Look, PRESSED_FILL, SettingsWatch};
 use denial_look_gpui::input::{Submitted, TextInput};
-use denial_look_gpui::list_state;
 use denial_look_gpui::{
     Icon, backing, color, control_fill, control_radius, glass_group, icon, island, say, solid,
 };
+use denial_look_gpui::{grid_rows, list_state, motion};
 use gpui::{
-    AnyElement, App, AsyncApp, Context, Div, FocusHandle, Focusable, Font, FontWeight, Image,
-    ImageFormat, ListState, SharedString, Stateful, Subscription, Task, WeakEntity, Window,
-    actions, div, img, prelude::*, px,
+    AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, Context, Div, FocusHandle, Focusable, Font,
+    FontWeight, Image, ImageFormat, ListState, RenderImage, SharedString, Stateful, Subscription,
+    Task, TouchDragEvent, TouchPhase, Transformation, WeakEntity, Window, actions, canvas, div,
+    img, prelude::*, px,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::engine::{Engine, Event, Settings, Sockets};
+use crate::hero::{CardPlace, Hero};
+use crate::menu::{self, Choice, Menu};
 use crate::page::{Page, Rect};
+use crate::preview;
 use crate::tabs::{self, Tab};
 
 actions!(browser, [Back]);
@@ -94,6 +102,13 @@ impl Site {
     }
 }
 
+/// How long the zoom to the tabs waits for a fresh picture of the page.
+const PICTURE_WAIT: Duration = Duration::from_millis(160);
+/// A picture this new needs no other.
+const FRESH: Duration = Duration::from_millis(1000);
+/// How long the zoom's picture stays under the page that takes its place.
+const HANDOVER: Duration = Duration::from_millis(120);
+
 /// How long the tabs may change before they are written down.
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 
@@ -117,19 +132,33 @@ enum Wait {
 }
 
 pub struct Browser {
-    pub(crate) look: Look,
+    pub(crate) look: Rc<Look>,
     font: Font,
     focus_handle: FocusHandle,
     search: gpui::Entity<TextInput>,
     pub(crate) sites: Vec<Site>,
     pub(crate) view: View,
     pub(crate) tabs: Vec<Tab>,
-    /// The tab on screen, or the one the home opens pages in; a new one
-    /// without it.
-    pub(crate) current: Option<i64>,
+    /// The tab on screen; there is always one.
+    pub(crate) current: i64,
     wait: Wait,
-    /// Back returns to the page: the home or the tabs were opened over it.
-    over_page: bool,
+    /// The home is over the current tab's page, to change its address.
+    editing: bool,
+    /// The newest whole picture of a page, and whose it is. One is kept: they
+    /// are several megabytes.
+    pub(crate) whole: Option<(i64, Arc<RenderImage>)>,
+    /// When the newest picture of the current page was asked for, and when
+    /// it came.
+    asked: Option<Instant>,
+    came: Option<Instant>,
+    /// The tabs open as soon as the picture is there.
+    opening_tabs: bool,
+    pub(crate) hero: Option<Hero>,
+    pub(crate) card_place: CardPlace,
+    /// The page is over the zoom's picture: it goes shortly.
+    drop_hero: bool,
+    columns: usize,
+    menu: Option<AnyWindowHandle>,
     next_tab: i64,
     pub(crate) tab_list: ListState,
     pub(crate) settings: Option<Settings>,
@@ -164,7 +193,7 @@ impl Focusable for Browser {
 
 impl Browser {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let look = Look::load();
+        let look = Rc::new(Look::load());
         let font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
         let search = cx.new(|cx| TextInput::new(say("Search or enter address"), &look, 1, cx));
         let mut subscriptions = vec![
@@ -184,7 +213,12 @@ impl Browser {
             denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
         subscriptions.extend(insets);
         let (events, received) = async_channel::unbounded();
-        let tabs = tabs::load();
+        // An empty tab to start in, after those of the last time.
+        let mut tabs = tabs::load();
+        let current = tabs.len() as i64 + 1;
+        tabs.push(Tab::new(current, ""));
+        let keys: Vec<_> = tabs.iter().map(|tab| (tab.id, tab.key)).collect();
+        let columns = Self::columns(window);
         let mut browser = Self {
             look,
             font,
@@ -192,11 +226,20 @@ impl Browser {
             search,
             sites: sites(),
             view: View::Home,
-            current: None,
+            current,
             wait: Wait::Nothing,
-            over_page: false,
-            next_tab: tabs.len() as i64 + 1,
-            tab_list: list_state(tabs.len()),
+            editing: false,
+            whole: None,
+            asked: None,
+            came: None,
+            opening_tabs: false,
+            hero: None,
+            card_place: CardPlace::default(),
+            drop_hero: false,
+            columns,
+            menu: None,
+            next_tab: current + 1,
+            tab_list: list_state(grid_rows(tabs.len(), columns)),
             tabs,
             settings: None,
             setting_list: list_state(0),
@@ -217,11 +260,39 @@ impl Browser {
             }),
             _subscriptions: subscriptions,
         };
+        browser.load_previews(keys, cx);
         if let Err(error) = browser.start(events, window) {
             eprintln!("browser: {error}");
             browser.failure = Some(error.to_string().into());
         }
         browser
+    }
+
+    /// Brings back the pictures the last tabs were left with.
+    fn load_previews(&self, tabs: Vec<(i64, u64)>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let keys: Vec<_> = tabs.iter().map(|(_, key)| *key).collect();
+            cx.background_spawn(async move { preview::keep_only(&keys) })
+                .await;
+            for (id, key) in tabs {
+                let kept = cx.background_spawn(async move { preview::kept(key) }).await;
+                let Some(kept) = kept else {
+                    continue;
+                };
+                let taken = this.update(cx, |view, cx| {
+                    if let Some(tab) = view.tab_mut(id)
+                        && tab.preview.is_none()
+                    {
+                        tab.preview = Some(kept);
+                        cx.notify();
+                    }
+                });
+                if taken.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Makes the page's place in the window and starts Firefox on it.
@@ -283,7 +354,7 @@ impl Browser {
             let taken = this.update(cx, |view, cx| {
                 view.font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
                 view.search.update(cx, |input, cx| input.restyle(&look, cx));
-                view.look = look;
+                view.look = Rc::new(look);
                 cx.notify();
             });
             if taken.is_err() {
@@ -294,16 +365,28 @@ impl Browser {
 
     fn take(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            Event::Location { tab, url, back } => {
+            Event::Location {
+                tab,
+                url,
+                back,
+                forward,
+            } => {
                 let Some(at) = self.tab_mut(tab) else {
                     return;
                 };
                 at.go(url);
                 at.can_go_back = back;
+                at.can_go_forward = forward;
                 self.save_soon(cx);
                 // There is something of it to show.
                 self.seen(tab);
             }
+            Event::Preview {
+                tab,
+                path,
+                width,
+                height,
+            } => return self.take_preview(tab, path, width, height, cx),
             Event::Title { tab, title } => {
                 let Some(at) = self.tab_mut(tab) else {
                     return;
@@ -331,13 +414,15 @@ impl Browser {
             Event::Opened { tab, from } => {
                 let mut opened = Tab::new(tab, "");
                 opened.live = true;
+                opened.at_home = false;
                 opened.opener = from;
                 let after = from
                     .and_then(|from| self.tabs.iter().position(|tab| tab.id == from))
                     .map_or(self.tabs.len(), |at| at + 1);
                 self.tabs.insert(after, opened);
                 self.tabs_changed(cx);
-                if self.view == View::Page && self.current == from {
+                if self.view == View::Page && Some(self.current) == from {
+                    self.ask_picture();
                     self.select(tab, window, cx);
                 }
             }
@@ -348,8 +433,7 @@ impl Browser {
                 };
                 at.live = false;
                 at.loading = false;
-                if self.current == Some(tab) && self.view == View::Page {
-                    self.over_page = false;
+                if self.current == tab && self.view == View::Page {
                     self.go(View::Tabs, cx);
                 }
             }
@@ -376,12 +460,21 @@ impl Browser {
     }
 
     fn current_tab(&self) -> Option<&Tab> {
-        self.tab(self.current?)
+        self.tab(self.current)
     }
 
     /// Tabs came or went.
     fn tabs_changed(&mut self, cx: &mut Context<Self>) {
-        self.tab_list.reset(self.tabs.len());
+        // What stays keeps its place in the scroll.
+        let (had, rows) = (
+            self.tab_list.item_count(),
+            grid_rows(self.tabs.len(), self.columns),
+        );
+        if rows < had {
+            self.tab_list.splice(rows..had, 0);
+        } else if rows > had {
+            self.tab_list.splice(had..had, rows - had);
+        }
         self.save_soon(cx);
     }
 
@@ -397,44 +490,45 @@ impl Browser {
 
     /// `tab` can be seen now.
     fn seen(&mut self, tab: i64) {
-        if self.current == Some(tab) {
+        if self.current == tab {
             self.wait = Wait::Nothing;
             self.show_page();
         }
     }
 
-    /// Opens an address or looks words up, from the home.
+    /// Opens an address or looks words up, in the tab whose home it is.
     pub(crate) fn open(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(engine) = &self.engine else {
             return;
         };
-        let id = self.current.unwrap_or(self.next_tab);
+        let id = self.current;
         engine.select(Some(id));
         engine.load(id, text);
-        if self.current.is_none() {
-            self.next_tab += 1;
-            self.tabs.push(Tab::new(id, text));
-            self.current = Some(id);
-            self.tabs_changed(cx);
-        }
         if let Some(tab) = self.tab_mut(id) {
             tab.go(text.to_owned());
             tab.title = SharedString::default();
+            tab.at_home = false;
             tab.live = true;
             tab.loading = true;
         }
+        self.whole = None;
         self.wait = Wait::Location;
         self.go(View::Page, cx);
         window.focus(&self.focus_handle, cx);
     }
 
-    /// Shows a tab.
+    /// Shows a tab: its page, or its home.
     pub(crate) fn select(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(engine) = &self.engine else {
-            return;
-        };
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return;
+        };
+        self.current = id;
+        window.focus(&self.focus_handle, cx);
+        if tab.at_home {
+            return self.go(View::Home, cx);
+        }
+        let Some(engine) = &self.engine else {
+            return self.go(View::Home, cx);
         };
         engine.select(Some(id));
         if tab.live {
@@ -444,11 +538,132 @@ impl Browser {
             tab.live = true;
             tab.loading = true;
             tab.can_go_back = false;
+            tab.can_go_forward = false;
             self.wait = Wait::Location;
         }
-        self.current = Some(id);
         self.go(View::Page, cx);
+    }
+
+    /// Opens a tab from its card, which grows into it.
+    pub(crate) fn zoom_in(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(id) else {
+            return;
+        };
+        let picture = self.picture(tab);
+        let mut hero = match self.hero.take() {
+            // Back to the page it is still leaving.
+            Some(hero) if hero.tab == id => hero,
+            _ => Hero::new(id, picture, &self.look, true),
+        };
+        hero.starting = false;
+        hero.head_for(false);
+        self.hero = Some(hero);
+        self.select(id, window, cx);
+    }
+
+    /// Opens the tabs, the page shrinking into its card. It takes a picture
+    /// of the page first, which `ask_picture` had made as the finger came
+    /// down, and does not wait long for it.
+    fn open_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        if self.view != View::Page || self.wait != Wait::Nothing {
+            return self.zoom_out(cx);
+        }
+        self.ask_picture();
+        if self.asked.is_none() {
+            return self.zoom_out(cx);
+        }
+        self.opening_tabs = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PICTURE_WAIT).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.opening_tabs {
+                    view.zoom_out(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        self.opening_tabs = false;
+        let from_page = self.view == View::Page;
+        let picture = if from_page {
+            self.current_tab().and_then(|tab| self.picture(tab))
+        } else {
+            None
+        };
+        let mut hero = match self.hero.take() {
+            Some(hero) if hero.tab == self.current => hero,
+            _ => Hero::new(self.current, picture, &self.look, false),
+        };
+        if from_page && self.wait == Wait::Nothing && !hero.moving() {
+            // The page goes once a frame with its picture is on screen; see
+            // `render`.
+            hero.starting = true;
+        } else {
+            hero.head_for(true);
+        }
+        self.hero = Some(hero);
+        self.editing = false;
+        self.go(View::Tabs, cx);
+        if let Some(at) = self.tabs.iter().position(|tab| tab.id == self.current) {
+            self.tab_list.scroll_to_reveal_item(at / self.columns);
+        }
+    }
+
+    /// Has Firefox draw the page for its card, unless it just did.
+    fn ask_picture(&mut self) {
+        let fresh = self.came.is_some_and(|came| came.elapsed() < FRESH);
+        if self.view != View::Page || self.wait != Wait::Nothing || self.asked.is_some() || fresh {
+            return;
+        }
+        if let Some(engine) = &self.engine {
+            engine.preview(self.current, preview::SCALE);
+            self.asked = Some(Instant::now());
+        }
+    }
+
+    fn take_preview(
+        &mut self,
+        id: i64,
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.asked = None;
+        let Some(key) = self.tab(id).map(|tab| tab.key) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let taken = cx
+                .background_spawn(async move { preview::take(&path, width, height) })
+                .await;
+            let whole = match taken {
+                Ok(whole) => whole,
+                Err(error) => return eprintln!("browser: a preview: {error}"),
+            };
+            let picture = whole.clone();
+            let _ = this.update(cx, |view, cx| {
+                view.whole = Some((id, picture));
+                view.came = Some(Instant::now());
+                if view.opening_tabs {
+                    view.zoom_out(cx);
+                }
+                cx.notify();
+            });
+            let card = cx
+                .background_spawn(async move { preview::card(&whole, key) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if let Some(tab) = view.tab_mut(id) {
+                    tab.preview = card;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn close_tab(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -458,33 +673,56 @@ impl Browser {
         self.drop_tab(id, window, cx);
     }
 
-    /// Takes out a tab Firefox no longer has. Its opener shows in its place.
+    /// Takes out a tab Firefox no longer has. Its opener shows in its place,
+    /// or the tab beside it.
     fn drop_tab(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
-        let opener = self.tabs.remove(at).opener;
-        self.tabs_changed(cx);
-        if self.current == Some(id) {
-            self.over_page = false;
-            self.current = opener.filter(|opener| self.tab(*opener).is_some());
-            match self.current {
-                Some(opener) if self.view == View::Page => self.select(opener, window, cx),
-                _ if self.view == View::Page => self.go(View::Home, cx),
-                _ => {}
-            }
+        let tab = self.tabs.remove(at);
+        let keys: Vec<_> = self.tabs.iter().map(|tab| tab.key).collect();
+        cx.background_spawn(async move { preview::keep_only(&keys) })
+            .detach();
+        if self.hero.as_ref().is_some_and(|hero| hero.tab == id) {
+            self.hero = None;
         }
-        if self.tabs.is_empty() && self.view == View::Tabs {
-            self.go(View::Home, cx);
+        if self.tabs.is_empty() {
+            self.add_tab();
+            self.view = View::Home;
+        }
+        self.tabs_changed(cx);
+        if self.current == id {
+            let beside = at.min(self.tabs.len() - 1);
+            self.current = tab
+                .opener
+                .filter(|opener| self.tab(*opener).is_some())
+                .unwrap_or(self.tabs[beside].id);
+            if self.view != View::Tabs {
+                self.select(self.current, window, cx);
+            }
         }
         cx.notify();
     }
 
-    /// The home, for a page in a tab of its own.
-    pub(crate) fn new_tab(&mut self, cx: &mut Context<Self>) {
-        self.current = None;
-        self.over_page = false;
-        self.go(View::Home, cx);
+    /// An empty tab, which is the current one then.
+    fn add_tab(&mut self) {
+        self.current = self.next_tab;
+        self.next_tab += 1;
+        self.tabs.push(Tab::new(self.current, ""));
+    }
+
+    pub(crate) fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_picture();
+        let from_tabs = self.view == View::Tabs;
+        self.add_tab();
+        self.tabs_changed(cx);
+        if from_tabs {
+            self.tab_list
+                .scroll_to_reveal_item((self.tabs.len() - 1) / self.columns);
+            self.zoom_in(self.current, window, cx);
+        } else {
+            self.select(self.current, window, cx);
+        }
     }
 
     /// Deletes the browsing data, and closes the tabs it is of.
@@ -496,23 +734,37 @@ impl Browser {
             engine.close(tab.id);
         }
         engine.clear();
-        self.current = None;
-        self.over_page = false;
+        cx.background_spawn(async { preview::keep_only(&[]) })
+            .detach();
+        self.whole = None;
+        self.hero = None;
+        self.add_tab();
         self.clearing = Clearing::Running;
         self.tabs_changed(cx);
         cx.notify();
     }
 
+    /// Firefox's page is over the window: it is the screen, it can be seen,
+    /// and no zoom is on its way to it. One that leaves it starts under it.
     fn show_page(&mut self) {
-        let shown = self.view == View::Page && self.wait == Wait::Nothing;
+        let zoomed = self.hero.as_ref().is_none_or(Hero::at_page);
+        let leaving = self.hero.as_ref().is_some_and(|hero| hero.starting);
+        let shown = leaving || (self.view == View::Page && self.wait == Wait::Nothing && zoomed);
         if let Some(page) = &mut self.page {
             page.show(shown);
+        }
+        if shown && !leaving && self.hero.is_some() {
+            self.drop_hero = true;
         }
     }
 
     /// Goes to a screen. The page rests under the home and the settings.
     fn go(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
+        self.opening_tabs = false;
+        if view != View::Home {
+            self.editing = false;
+        }
         self.show_page();
         if matches!(view, View::Home | View::Settings)
             && let Some(engine) = &self.engine
@@ -525,26 +777,8 @@ impl Browser {
         cx.notify();
     }
 
-    /// The home, over the page Back returns to.
-    fn go_home(&mut self, cx: &mut Context<Self>) {
-        self.over_page = true;
-        self.go(View::Home, cx);
-    }
-
-    fn open_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.over_page |= self.view == View::Page;
-        window.focus(&self.focus_handle, cx);
-        self.go(View::Tabs, cx);
-        if let Some(at) = self
-            .tabs
-            .iter()
-            .position(|tab| Some(tab.id) == self.current)
-        {
-            self.tab_list.scroll_to_reveal_item(at);
-        }
-    }
-
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_picture();
         self.clearing = Clearing::No;
         window.focus(&self.focus_handle, cx);
         self.go(View::Settings, cx);
@@ -556,49 +790,142 @@ impl Browser {
     /// The page's address, to change it.
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.current_tab().map(|tab| tab.url.clone());
-        self.go_home(cx);
+        self.editing = true;
+        self.go(View::Home, cx);
         self.search.update(cx, |search, cx| {
             search.set_text(url.unwrap_or_default(), cx)
         });
         window.focus(&self.search.focus_handle(cx), cx);
     }
 
-    /// Denial's Back gesture and Escape: the page before, the tab that opened
-    /// this one, the home, then the window closes.
+    /// Denial's Back gesture and Escape: out of the menu, the dialog, the
+    /// settings or the tabs; the page before; the tab that opened this one;
+    /// the tab's home; then the window closes.
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            return self.close_menu(cx);
+        }
         match self.view {
-            View::Page => {
-                let Some(tab) = self.current_tab() else {
-                    return self.go(View::Home, cx);
-                };
-                let (id, back, opener) = (tab.id, tab.can_go_back, tab.opener);
-                if back {
-                    if let Some(engine) = &self.engine {
-                        engine.back(id);
-                    }
-                } else if opener.is_some_and(|opener| self.tab(opener).is_some()) {
-                    self.close_tab(id, window, cx);
-                } else {
-                    self.over_page = false;
-                    self.go(View::Home, cx);
-                }
-            }
+            View::Page => self.page_back(window, cx),
             View::Settings if self.clearing == Clearing::Asked => {
                 self.clearing = Clearing::No;
                 cx.notify();
             }
-            View::Settings => self.go(View::Home, cx),
-            View::Home | View::Tabs => match self.current.filter(|_| self.over_page) {
-                Some(tab) => {
-                    self.over_page = false;
-                    self.select(tab, window, cx);
+            View::Settings => self.select(self.current, window, cx),
+            View::Tabs => self.zoom_in(self.current, window, cx),
+            View::Home if self.editing => self.select(self.current, window, cx),
+            View::Home => {
+                self.close();
+                window.remove_window();
+            }
+        }
+    }
+
+    fn page_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.current_tab() else {
+            return;
+        };
+        let (id, opener) = (tab.id, tab.opener);
+        if tab.can_go_back {
+            if let Some(engine) = &self.engine {
+                engine.back(id);
+            }
+        } else if opener.is_some_and(|opener| self.tab(opener).is_some()) {
+            self.close_tab(id, window, cx);
+        } else {
+            // Forward brings its page back.
+            if let Some(tab) = self.tab_mut(id) {
+                tab.at_home = true;
+            }
+            self.go(View::Home, cx);
+        }
+    }
+
+    fn page_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.current;
+        let Some(tab) = self.tab_mut(id) else {
+            return;
+        };
+        if tab.at_home {
+            tab.at_home = false;
+            self.select(id, window, cx);
+        } else if let Some(engine) = &self.engine {
+            engine.forward(id);
+        }
+    }
+
+    fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.current_tab() else {
+            return;
+        };
+        let page = self.view == View::Page;
+        let reload = if tab.loading && page {
+            Choice::Stop
+        } else {
+            Choice::Reload
+        };
+        let choices = vec![
+            (Choice::Back, page || self.editing),
+            (
+                Choice::Forward,
+                if tab.at_home {
+                    !tab.url.is_empty()
+                } else {
+                    page && tab.can_go_forward
+                },
+            ),
+            (reload, page),
+            (Choice::NewTab, true),
+            (Choice::Settings, true),
+        ];
+        let menu = Menu {
+            look: self.look.clone(),
+            font: self.font.clone(),
+            browser: cx.entity().downgrade(),
+            parent: Window::window_handle(window),
+            choices,
+            status_top: self.status_top,
+            appeared: self.look.tween(menu::APPEAR),
+        };
+        let opened = cx.open_window(menu::window_options(window), move |_, cx| cx.new(|_| menu));
+        cx.spawn(async move |this, cx| {
+            let opened = match opened.await {
+                Ok(opened) => opened,
+                Err(error) => return eprintln!("browser: the menu: {error}"),
+            };
+            let kept = this.update(cx, |view, _| view.menu.replace(opened.into()));
+            // Two taps in a row opened two.
+            if let Ok(Some(other)) = kept {
+                let _ = other.update(cx, |_, window, _| window.remove_window());
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if let Some(menu) = self.menu.take() {
+            cx.defer(move |cx| {
+                let _ = menu.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+    }
+
+    pub(crate) fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.current;
+        match choice {
+            Choice::Back => self.back(&Back, window, cx),
+            Choice::Forward => self.page_forward(window, cx),
+            Choice::Reload | Choice::Stop => {
+                if let Some(engine) = &self.engine {
+                    if choice == Choice::Stop {
+                        engine.stop(id);
+                    } else {
+                        engine.reload(id);
+                    }
                 }
-                None if self.view == View::Tabs => self.go(View::Home, cx),
-                None => {
-                    self.close();
-                    window.remove_window();
-                }
-            },
+            }
+            Choice::NewTab => self.new_tab(window, cx),
+            Choice::Settings => self.open_settings(window, cx),
         }
     }
 
@@ -628,8 +955,8 @@ impl Browser {
             .child(icon(glyph, px(ICON), foreground))
     }
 
-    /// A button in the bar or a row, for what `button` or a caller puts in it.
-    fn press(
+    /// A button in the bar or a card, for what `button` or a caller puts in it.
+    pub(crate) fn press(
         &self,
         id: impl Into<gpui::ElementId>,
         cx: &mut Context<Self>,
@@ -674,6 +1001,80 @@ impl Browser {
                     .font_weight(FontWeight::BOLD)
                     .child(count),
             )
+            // The page's picture is asked for as the finger comes down, so
+            // that it is there when the finger lifts.
+            .child(
+                canvas(|bounds, _, _| bounds, {
+                    let browser = cx.entity().downgrade();
+                    move |_, bounds: Bounds<gpui::Pixels>, window, _| {
+                        window.on_mouse_event(move |event: &TouchDragEvent, phase, _, cx| {
+                            if phase.bubble()
+                                && event.phase == TouchPhase::Started
+                                && bounds.contains(&event.start_position)
+                            {
+                                let _ = browser.update(cx, |view, _| view.ask_picture());
+                            }
+                        });
+                    }
+                })
+                .absolute()
+                .inset_0(),
+            )
+    }
+
+    fn menu_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let foreground = solid(self.look.palette.foreground);
+        self.press("menu", cx, |this, window, cx| this.open_menu(window, cx))
+            .child(
+                icon(Icon::More, px(ICON), foreground)
+                    .with_transformation(Transformation::rotate(gpui::percentage(0.25))),
+            )
+    }
+
+    /// Moves the zoom on, and lets the page and its picture change places at
+    /// its ends.
+    fn advance_hero(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hero) = &mut self.hero else {
+            return;
+        };
+        if hero.starting {
+            // This frame puts the picture under the page. At the next one it
+            // is on screen: the page goes and the zoom starts.
+            cx.on_next_frame(window, |view, _, cx| {
+                if let Some(hero) = &mut view.hero
+                    && hero.starting
+                {
+                    hero.starting = false;
+                    hero.head_for(true);
+                    view.show_page();
+                    cx.notify();
+                }
+            });
+            return;
+        }
+        hero.advance(Instant::now());
+        motion::drive(window, hero.moving());
+        if hero.moving() {
+            return;
+        }
+        if !hero.at_page() || self.view != View::Page {
+            self.hero = None;
+            return;
+        }
+        self.show_page();
+        if std::mem::take(&mut self.drop_hero) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HANDOVER).await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.view == View::Page && view.hero.as_ref().is_some_and(Hero::at_page) {
+                        view.hero = None;
+                        view.whole = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     /// The bar: the search field on the home, the address on a page, the
@@ -705,47 +1106,49 @@ impl Browser {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(say(title))
         };
-        let row = match (self.view, self.current_tab()) {
-            (View::Page, Some(tab)) => {
-                let id = tab.id;
-                let (name, glyph) = if tab.loading {
-                    ("stop", Icon::Close)
+        // The bar changes halfway through the zoom, out and in again.
+        let (view, faded) = match &self.hero {
+            Some(hero) if hero.at() > 0.5 => (View::Tabs, 2.0 * hero.at() - 1.0),
+            Some(hero) if self.view == View::Tabs => (
+                if hero.picture.is_some() {
+                    View::Page
                 } else {
-                    ("reload", Icon::Retry)
-                };
-                let loading = tab.loading;
-                row.child(self.button("home", Icon::Home, cx, |this, _, cx| this.go_home(cx)))
-                    .child(
-                        field
-                            .id("address")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)))
-                            .child(icon(
-                                if tab.secure {
-                                    Icon::Lock
-                                } else {
-                                    Icon::Language
-                                },
-                                px(18.),
-                                secondary,
-                            ))
-                            .child(div().flex_1().min_w_0().truncate().child(tab.host.clone())),
-                    )
-                    .child(self.button(name, glyph, cx, move |this, _, _| {
-                        if let Some(engine) = &this.engine {
-                            if loading {
-                                engine.stop(id);
+                    View::Home
+                },
+                1.0 - 2.0 * hero.at(),
+            ),
+            Some(hero) => (self.view, 1.0 - 2.0 * hero.at()),
+            None => (self.view, 1.0),
+        };
+        let row = match (view, self.current_tab()) {
+            (View::Page, Some(tab)) => row
+                .child(
+                    field
+                        .id("address")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)))
+                        .child(icon(
+                            if tab.loading {
+                                Icon::Progress
+                            } else if tab.secure {
+                                Icon::Lock
                             } else {
-                                engine.reload(id);
-                            }
-                        }
+                                Icon::Language
+                            },
+                            px(18.),
+                            secondary,
+                        ))
+                        .child(div().flex_1().min_w_0().truncate().child(tab.host.clone())),
+                )
+                .child(self.tabs_button(cx))
+                .child(self.menu_button(cx)),
+            (View::Tabs, _) => {
+                row.child(self.back_button(cx))
+                    .child(title("Tabs"))
+                    .child(self.button("new-tab", Icon::Plus, cx, |this, window, cx| {
+                        this.new_tab(window, cx)
                     }))
-                    .child(self.tabs_button(cx))
             }
-            (View::Tabs, _) => row
-                .child(self.back_button(cx))
-                .child(title("Tabs"))
-                .child(self.button("new-tab", Icon::Plus, cx, |this, _, cx| this.new_tab(cx))),
             (View::Settings, _) => row.child(self.back_button(cx)).child(title("Settings")),
             (View::Home | View::Page, _) => {
                 let search = self.search.focus_handle(cx);
@@ -757,14 +1160,10 @@ impl Browser {
                         .child(div().flex_1().min_w_0().child(self.search.clone())),
                 )
                 .child(self.tabs_button(cx))
-                .child(self.button(
-                    "settings",
-                    Icon::Settings,
-                    cx,
-                    |this, window, cx| this.open_settings(window, cx),
-                ))
+                .child(self.menu_button(cx))
             }
         };
+        let row = row.opacity(faded.clamp(0.0, 1.0));
         div()
             .absolute()
             .top(px(self.status_top + INSET))
@@ -874,6 +1273,25 @@ impl Render for Browser {
         if let Some(page) = &mut self.page {
             page.place(rect);
         }
+        let columns = Self::columns(window);
+        if self.columns != columns {
+            self.columns = columns;
+            self.tab_list.reset(grid_rows(self.tabs.len(), columns));
+        }
+        self.advance_hero(window, cx);
+        let zoom = gpui::app_zoom();
+        let place = |side: i32| px(side as f32 / zoom);
+        let place = Bounds::new(
+            gpui::point(place(rect.x), place(rect.y)),
+            gpui::size(place(rect.width), place(rect.height)),
+        );
+        // How much of the tabs shows: all, none, or as the zoom has it.
+        let tabs = match &self.hero {
+            Some(hero) => hero.at().clamp(0.0, 1.0),
+            None if self.view == View::Tabs => 1.0,
+            None => 0.0,
+        };
+        self.card_place.set(None);
         div()
             .key_context("Browser")
             .track_focus(&self.focus_handle)
@@ -884,12 +1302,46 @@ impl Render for Browser {
             .font(self.font.clone())
             .text_size(px(15.))
             .text_color(solid(self.look.palette.foreground))
-            .children(match self.view {
-                View::Home => Some(self.home(cx).into_any_element()),
-                View::Page => None,
-                View::Tabs => Some(self.tabs_screen(cx)),
-                View::Settings => Some(self.settings_screen(cx)),
+            .when(tabs > 0.0, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(tabs)
+                        .child(self.tabs_screen(window, cx)),
+                )
             })
+            .children(self.hero.as_ref().map(|hero| {
+                hero.element(
+                    place,
+                    self.card_place.clone(),
+                    self.picture_radius(),
+                    self.pane(),
+                )
+            }))
+            .children(
+                match self.view {
+                    // The home leaves and comes in the zoom's last third.
+                    View::Home => Some((self.home(cx).into_any_element(), tabs)),
+                    View::Tabs
+                        if self
+                            .hero
+                            .as_ref()
+                            .is_some_and(|hero| hero.picture.is_none()) =>
+                    {
+                        Some((self.home(cx).into_any_element(), tabs))
+                    }
+                    View::Settings => Some((self.settings_screen(cx), 0.0)),
+                    View::Page | View::Tabs => None,
+                }
+                .map(|(screen, tabs)| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity((1.0 - 3.0 * tabs).max(0.0))
+                        .child(screen)
+                }),
+            )
             .child(self.bar(cx))
             .children(
                 (self.view == View::Settings && self.clearing == Clearing::Asked)

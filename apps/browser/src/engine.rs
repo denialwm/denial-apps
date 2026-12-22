@@ -2,6 +2,7 @@
 //! open over a Unix socket, one JSON object per line each way. The other end
 //! is browser/denial/content/window.js in our Firefox.
 
+use std::cell::Cell;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,14 @@ pub enum Event {
         tab: i64,
         url: String,
         back: bool,
+        forward: bool,
+    },
+    /// What a tab shows is in a file, as rows of RGBA.
+    Preview {
+        tab: i64,
+        path: PathBuf,
+        width: u32,
+        height: u32,
     },
     Title {
         tab: i64,
@@ -59,6 +68,9 @@ pub struct Settings {
 /// Closing it closes Firefox: it leaves when its socket does.
 pub struct Engine {
     requests: Sender<Value>,
+    directory: PathBuf,
+    /// How many previews were asked for: each has a file of its own.
+    previews: Cell<u64>,
 }
 
 /// The sockets of this browser, in the session's runtime directory, which is
@@ -110,7 +122,11 @@ impl Engine {
                 }
                 let _ = events.send_blocking(Event::Stopped);
             })?;
-        Ok(Self { requests })
+        Ok(Self {
+            requests,
+            directory: sockets.directory.clone(),
+            previews: Cell::new(0),
+        })
     }
 
     /// Opens an address in a tab, or looks the words up. Makes the tab if it
@@ -130,6 +146,18 @@ impl Engine {
 
     pub fn back(&self, tab: i64) {
         self.send(json!({ "cmd": "back", "tab": tab }));
+    }
+
+    pub fn forward(&self, tab: i64) {
+        self.send(json!({ "cmd": "forward", "tab": tab }));
+    }
+
+    /// Asks for `Event::Preview`, at `scale` of the screen's resolution.
+    pub fn preview(&self, tab: i64, scale: f32) {
+        let number = self.previews.get();
+        self.previews.set(number + 1);
+        let path = self.directory.join(format!("preview-{number}"));
+        self.send(json!({ "cmd": "preview", "tab": tab, "path": path, "scale": scale }));
     }
 
     pub fn reload(&self, tab: i64) {
@@ -261,6 +289,13 @@ fn parse(line: &str) -> Option<Event> {
             tab: tab()?,
             url: text("url")?,
             back: on("back")?,
+            forward: on("forward")?,
+        },
+        "preview" => Event::Preview {
+            tab: tab()?,
+            path: text("path")?.into(),
+            width: value["width"].as_u64()?.try_into().ok()?,
+            height: value["height"].as_u64()?.try_into().ok()?,
         },
         "title" => Event::Title {
             tab: tab()?,
@@ -300,8 +335,8 @@ mod tests {
     #[test]
     fn reads_what_firefox_says() {
         assert!(matches!(
-            parse(r#"{"event":"location","tab":1,"url":"https://a.b/","back":true}"#),
-            Some(Event::Location { tab: 1, url, back: true }) if url == "https://a.b/"
+            parse(r#"{"event":"location","tab":1,"url":"https://a.b/","back":true,"forward":false}"#),
+            Some(Event::Location { tab: 1, url, back: true, forward: false }) if url == "https://a.b/"
         ));
         assert!(matches!(
             parse(r#"{"event":"opened","tab":-1,"from":null}"#),

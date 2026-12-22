@@ -68,10 +68,10 @@ index 0000000000..2632b8c900
 +]
 diff --git a/browser/denial/content/window.js b/browser/denial/content/window.js
 new file mode 100644
-index 0000000000..f1b5c0003d
+index 0000000000..f6188c9200
 --- /dev/null
 +++ b/browser/denial/content/window.js
-@@ -0,0 +1,375 @@
+@@ -0,0 +1,405 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -84,10 +84,12 @@ index 0000000000..f1b5c0003d
 + *
 + * In:  {cmd: "load", tab, text} (makes the tab if there is none),
 + *      {cmd: "select", tab} (null: none is on screen), {cmd: "close", tab},
-+ *      {cmd: "back" | "reload" | "stop", tab},
++ *      {cmd: "back" | "forward" | "reload" | "stop", tab},
++ *      {cmd: "preview", tab, path, scale},
 + *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"}
-+ * Out: {event: "location", tab, url, back}, {event: "title", tab, title},
++ * Out: {event: "location", tab, url, back, forward}, {event: "title", tab, title},
 + *      {event: "loading", tab, on}, {event: "shown", tab},
++ *      {event: "preview", tab, path, width, height},
 + *      {event: "opened", tab, from}, {event: "closed", tab},
 + *      {event: "gone", tab} (its process died: its page has to load again),
 + *      {event: "settings", engines, engine, strict, httpsOnly, version},
@@ -170,7 +172,7 @@ index 0000000000..f1b5c0003d
 +  }
 +}
 +
-+async function command({ cmd, tab, text, name, value }) {
++async function command({ cmd, tab, text, name, value, path, scale }) {
 +  const browser = tabs.get(tab);
 +  switch (cmd) {
 +    case "load":
@@ -196,6 +198,14 @@ index 0000000000..f1b5c0003d
 +      break;
 +    case "back":
 +      browser?.goBack();
++      break;
++    case "forward":
++      browser?.goForward();
++      break;
++    case "preview":
++      if (browser) {
++        await sendPreview(tab, browser, path, scale);
++      }
 +      break;
 +    case "reload":
 +      browser?.reload();
@@ -260,6 +270,25 @@ index 0000000000..f1b5c0003d
 +  });
 +  browser.docShellIsActive = false;
 +  return browser;
++}
++
++/** Writes what a tab shows to a file, as rows of RGBA. */
++async function sendPreview(tab, browser, path, scale) {
++  const image = await browser.browsingContext.currentWindowGlobal.drawSnapshot(
++    null,
++    window.devicePixelRatio * scale,
++    "white"
++  );
++  const { width, height } = image;
++  const context = new OffscreenCanvas(width, height).getContext("2d", {
++    alpha: false,
++    willReadFrequently: true,
++  });
++  context.drawImage(image, 0, 0);
++  image.close();
++  const pixels = context.getImageData(0, 0, width, height).data;
++  await IOUtils.write(path, new Uint8Array(pixels.buffer));
++  control.send({ event: "preview", tab, path, width, height });
 +}
 +
 +function removeTab(tab) {
@@ -359,6 +388,7 @@ index 0000000000..f1b5c0003d
 +          tab,
 +          url: location.spec,
 +          back: browser.canGoBack,
++          forward: browser.canGoForward,
 +        });
 +      }
 +    },
