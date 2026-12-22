@@ -62,25 +62,12 @@ impl Files {
                 .into_any_element();
         }
 
-        // Loading notice only when empty (avoid flicker on live inotify refreshes).
-        if (self.loading || (self.searching && self.search_busy)) && self.active_shown().is_empty()
-        {
-            let title = if self.searching {
-                tr("Searching")
-            } else {
-                tr("Opening folder")
-            };
-            return div()
-                .size_full()
-                .px(px(CONTENT_EDGE))
-                .pt(px(top))
-                .pb(px(bottom))
-                .child(notice_island(&look, Icon::Progress, title, "", None))
-                .into_any_element();
-        }
-
-        // Empty state notice.
+        // Empty state notice (only once loading/searching has finished so
+        // fast folder switches never flash a loading or empty card).
         if self.active_shown().is_empty() {
+            if self.loading || (self.searching && self.search_busy) {
+                return div().size_full().into_any_element();
+            }
             let (glyph, title, body, action) = if self.searching {
                 (
                     Icon::Search,
@@ -308,6 +295,9 @@ impl Files {
 
         let mut row = div()
             .id(("file-row", shown_ix))
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .min_h(px(if self.wide { 50.0 } else { 58.0 }))
             .px(px(ROW_PAD))
             .py(px(if self.wide { 6.0 } else { 8.0 }))
@@ -354,18 +344,26 @@ impl Files {
 
         row = row.child(self.entry_tile(&entry, ROW_ICON, 20.0));
 
-        // Wide layout shows multi-column details; narrow layout shows two clean lines.
-        if self.wide {
+        // Responsive list columns: drop extra right columns before text can
+        // ever crowd or overflow when the pane narrows (such as with the
+        // Preview inspector open).
+        let show_wide_cols = self.wide && self.content_width >= 420.0;
+        let show_date_col = self.wide && self.content_width >= 560.0;
+
+        if show_wide_cols {
             row = row
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .overflow_hidden()
                         .flex()
                         .flex_col()
                         .gap(px(1.))
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis_middle()
@@ -381,6 +379,8 @@ impl Files {
                         .when(!entry.subtitle_prefix.is_empty(), |col| {
                             col.child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .truncate()
                                     .text_size(px(12.))
                                     .text_color(secondary(&look))
@@ -390,6 +390,8 @@ impl Files {
                         .when_some(entry.trash.as_ref(), |col, trash| {
                             col.child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .truncate()
                                     .text_size(px(12.))
                                     .text_color(secondary(&look))
@@ -400,44 +402,61 @@ impl Files {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(88.))
-                        .text_right()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .text_color(secondary(&look))
-                        .child(entry.size_text.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(108.))
-                        .text_right()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .text_color(secondary(&look))
+                        .w(px(74.))
+                        .overflow_hidden()
+                        .flex()
+                        .justify_end()
                         .child(
-                            entry
-                                .trash
-                                .as_ref()
-                                .map(|t| t.deleted.clone())
-                                .unwrap_or_else(|| entry.date_text.clone()),
+                            div()
+                                .max_w_full()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .text_color(secondary(&look))
+                                .child(entry.size_text.clone()),
                         ),
-                );
+                )
+                .when(show_date_col, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .w(px(92.))
+                            .overflow_hidden()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .max_w_full()
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .text_color(secondary(&look))
+                                    .child(
+                                        entry
+                                            .trash
+                                            .as_ref()
+                                            .map(|t| t.deleted.clone())
+                                            .unwrap_or_else(|| entry.date_text.clone()),
+                                    ),
+                            ),
+                    )
+                });
         } else {
             row = row
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .overflow_hidden()
                         .flex()
                         .flex_col()
                         .gap(px(2.))
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis_middle()
-                                .text_size(px(15.))
+                                .text_size(px(if self.wide { 14.0 } else { 15.0 }))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(solid(if selected {
                                     look.accent_text
@@ -448,13 +467,15 @@ impl Files {
                         )
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .truncate()
                                 .text_size(px(12.5))
                                 .text_color(secondary(&look))
                                 .child(entry.meta_line.clone()),
                         ),
                 )
-                .when(!self.selection_mode, |r| {
+                .when(!self.wide && !self.selection_mode, |r| {
                     r.child(
                         div()
                             .id(("row-more", shown_ix))
@@ -532,23 +553,28 @@ impl Files {
             self.bare_grid_icon(&entry).into_any_element()
         };
 
+        // Always reserve the 1 px border so selecting never shifts tile height.
         let tile = div()
             .id(("file-tile", shown_ix))
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .px(px(6.))
             .py(px(10.))
             .rounded(control_radius(&look))
+            .border(px(1.))
+            .border_color(if selected {
+                color(look.accent, 0.7)
+            } else {
+                gpui::transparent_black()
+            })
             .flex()
             .flex_col()
             .items_center()
             .gap(px(8.))
             .cursor_pointer()
             .when(is_cut, |t| t.opacity(0.5))
-            .when(selected, |t| {
-                t.bg(color(look.accent, 0.22))
-                    .border(px(1.))
-                    .border_color(color(look.accent, 0.7))
-            })
+            .when(selected, |t| t.bg(color(look.accent, 0.22)))
             .when(self.wide && !selected, |t| t.hover(move |s| s.bg(hover)))
             .active(move |s| s.bg(pressed))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {

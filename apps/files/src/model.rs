@@ -721,9 +721,23 @@ pub fn statvfs_bytes(path: &Path) -> Option<(u64, u64)> {
     Some((total, available))
 }
 
-pub fn volume_free_label(path: &Path) -> Option<SharedString> {
-    let (_, available) = statvfs_bytes(path)?;
-    Some(fill("{free} free", &[("free", &format_size(available))]).into())
+#[derive(Clone, Debug)]
+pub struct VolumeInfo {
+    pub free_label: SharedString,
+    pub used_ratio: f32,
+}
+
+pub fn volume_info(path: &Path) -> Option<VolumeInfo> {
+    let (total, available) = statvfs_bytes(path)?;
+    if total == 0 {
+        return None;
+    }
+    let used = total.saturating_sub(available);
+    let used_ratio = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
+    Some(VolumeInfo {
+        free_label: fill("{free} free", &[("free", &format_size(available))]).into(),
+        used_ratio,
+    })
 }
 
 fn unescape_mount_path(raw: &str) -> String {

@@ -12,7 +12,7 @@ use denial_look::{HOVER_FILL, INSET, PRESSED_FILL, lerp_rgb};
 use denial_look_gpui::{
     Icon, bar_fill, chip, color, control_fill, control_radius, glass_group, icon, solid,
 };
-use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px};
+use gpui::{Context, Div, FontWeight, Transformation, Window, div, prelude::*, px, radians, relative};
 
 use super::parts::{Face, Fill, button, secondary};
 use super::{FileClipboard, Files, MobileTab, Sheet};
@@ -29,9 +29,38 @@ const MOBILE_TABS: [(MobileTab, Icon, &str); 3] = [
 ];
 
 impl Files {
+    /// Subtle spinning indicator rendered inside a fixed slot in the path or
+    /// search bar only while slow loading or recursive search is running.
+    fn loading_spinner(&self, now: Instant) -> Option<Div> {
+        if !(self.loading_indicator || self.search_busy) {
+            return None;
+        }
+        let look = &self.look;
+        let angle = if look.reduced_motion() {
+            0.0
+        } else {
+            let secs = self
+                .loading_since
+                .map_or(0.0, |since| now.saturating_duration_since(since).as_secs_f32());
+            std::f32::consts::TAU * (secs / 0.85).fract()
+        };
+        Some(
+            div()
+                .flex_none()
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    icon(Icon::Progress, px(15.), secondary(look))
+                        .with_transformation(Transformation::rotate(radians(angle))),
+                ),
+        )
+    }
+
     /// Full-width desktop glass toolbar spanning the whole window top, aligned
     /// with the `CONTENT_EDGE` outer grid.
-    pub(super) fn desktop_top_bar(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn desktop_top_bar(&self, now: Instant, cx: &mut Context<Self>) -> Div {
         let look = self.look.clone();
         let can_back = !self.history_back.is_empty();
         let can_forward = !self.history_forward.is_empty();
@@ -42,11 +71,11 @@ impl Files {
             .is_some();
 
         let center: Div = if self.searching {
-            self.search_box(true, cx)
+            self.search_box(true, now, cx)
         } else if self.editing_path {
             self.path_box(cx)
         } else {
-            self.desktop_breadcrumbs(cx)
+            self.desktop_breadcrumbs(now, cx)
         };
 
         let view_icon = match self.prefs.view_mode {
@@ -174,11 +203,12 @@ impl Files {
 
     /// Breadcrumb bar: clicking any segment navigates there; clicking any
     /// empty space in the bar switches to direct path editing.
-    fn desktop_breadcrumbs(&self, cx: &mut Context<Self>) -> Div {
+    fn desktop_breadcrumbs(&self, now: Instant, cx: &mut Context<Self>) -> Div {
         let look = &self.look;
         let foreground = look.palette.foreground;
         let hover = color(foreground, HOVER_FILL);
         let pressed = color(foreground, PRESSED_FILL);
+        let spinner = self.loading_spinner(now);
 
         if !matches!(self.location, Location::Folder(_)) {
             return div().w_full().child(
@@ -186,7 +216,8 @@ impl Files {
                     .id("special-location-bar")
                     .h(px(40.))
                     .w_full()
-                    .px(px(12.))
+                    .pl(px(12.))
+                    .pr(px(6.))
                     .rounded(control_radius(look))
                     .bg(control_fill(look))
                     .flex()
@@ -208,10 +239,13 @@ impl Files {
                     ))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(14.))
                             .child(self.location.title(&self.home)),
-                    ),
+                    )
+                    .children(spinner),
             );
         }
 
@@ -282,6 +316,7 @@ impl Files {
         div()
             .h(px(40.))
             .w_full()
+            .pr(px(6.))
             .rounded(control_radius(look))
             .bg(control_fill(look))
             .flex()
@@ -289,6 +324,7 @@ impl Files {
             .overflow_hidden()
             .child(row)
             .child(empty_spacer)
+            .children(spinner)
     }
 
     fn path_box(&self, cx: &mut Context<Self>) -> Div {
@@ -319,7 +355,7 @@ impl Files {
             ))
     }
 
-    fn search_box(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+    fn search_box(&self, compact: bool, now: Instant, cx: &mut Context<Self>) -> Div {
         let look = &self.look;
         let height = if compact { 40.0 } else { TOUCH };
         div()
@@ -334,6 +370,7 @@ impl Files {
             .pr(px(4.))
             .child(icon(Icon::Search, px(18.), secondary(look)))
             .child(div().flex_1().min_w_0().child(self.search_input.clone()))
+            .children(self.loading_spinner(now))
             .child(button(
                 look,
                 "close-search",
@@ -347,7 +384,7 @@ impl Files {
     }
 
     /// Mobile top floating glass group under the status bar.
-    pub(super) fn mobile_top_group(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn mobile_top_group(&self, now: Instant, cx: &mut Context<Self>) -> Div {
         let look = self.look.clone();
         let mut inner = div()
             .size_full()
@@ -357,7 +394,7 @@ impl Files {
             .px(px(4.));
 
         if self.searching {
-            inner = inner.child(div().flex_1().min_w_0().child(self.search_box(false, cx)));
+            inner = inner.child(div().flex_1().min_w_0().child(self.search_box(false, now, cx)));
         } else if self.selection_mode {
             let count = self.selected.len();
             inner = inner
@@ -436,7 +473,7 @@ impl Files {
                     .child(title),
             );
             if self.mobile_tab == MobileTab::Files && self.location.folder().is_some() {
-                inner = inner.child(button(
+                inner = inner.children(self.loading_spinner(now)).child(button(
                     &look,
                     "mobile-search",
                     Face::Icon(Icon::Search),
@@ -613,7 +650,7 @@ impl Files {
                     |this, _, cx| this.clear_clipboard(cx),
                 ));
             let bottom = if self.wide {
-                44.0
+                50.0
             } else {
                 TAB_BAR + GESTURE_INSET + INSET
             };
@@ -666,7 +703,7 @@ impl Files {
                     |this, _, cx| this.open_sheet(Sheet::ConfirmEmptyTrash, cx),
                 ));
             let bottom = if self.wide {
-                44.0
+                50.0
             } else {
                 TAB_BAR + GESTURE_INSET + INSET
             };
@@ -777,81 +814,199 @@ impl Files {
         )
     }
 
-    /// Desktop footer aligned cleanly to the content island's exact left and
-    /// right edges (`CONTENT_EDGE`): item/selection pill on the left, free
-    /// space pill on the right.
+    /// Refined desktop footer aligned flush with the content island's exact
+    /// left and right edges (`CONTENT_EDGE`): item/selection pill and grouped
+    /// quick actions on the left, storage usage bar + free space pill on the
+    /// right.
     pub(super) fn desktop_status_bar(&self, cx: &mut Context<Self>) -> Div {
         let look = &self.look;
         let has_sel = !self.selected.is_empty();
+        let single_sel = self.selected.len() == 1;
         let in_trash = self.location == Location::Trash;
+        let sep = color(look.palette.separator, look.palette.separator_alpha);
 
-        let mut actions = div().flex().items_center().gap(px(6.));
-        if has_sel {
+        // Left info pill (item count or accent-tinted selection summary).
+        let mut info_pill = chip(look)
+            .h(px(30.))
+            .px(px(12.))
+            .py_0()
+            .gap(px(7.))
+            .text_size(px(12.5))
+            .when(has_sel, |p| {
+                p.bg(color(look.accent, 0.20))
+                    .border_color(color(look.accent, 0.45))
+            })
+            .child(icon(
+                if has_sel {
+                    Icon::Delivered
+                } else {
+                    match self.location {
+                        Location::Recent => Icon::Recent,
+                        Location::Trash => Icon::Delete,
+                        Location::Folder(_) => Icon::Folder,
+                    }
+                },
+                px(14.),
+                if has_sel {
+                    solid(look.accent_text)
+                } else {
+                    secondary(look)
+                },
+            ))
+            .child(
+                div()
+                    .font_weight(if has_sel {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(solid(if has_sel {
+                        look.accent_text
+                    } else {
+                        look.palette.foreground
+                    }))
+                    .child(self.status_primary.clone()),
+            );
+        if !self.status_secondary.is_empty() {
+            info_pill = info_pill
+                .child(div().text_color(secondary(look)).child("·"))
+                .child(
+                    div()
+                        .text_color(secondary(look))
+                        .child(self.status_secondary.clone()),
+                );
+        }
+
+        // Grouped selection actions pill (only shown when items are selected).
+        let actions_pill = has_sel.then(|| {
+            let mut group = chip(look)
+                .h(px(30.))
+                .px(px(3.))
+                .py_0()
+                .gap(px(2.));
+            let divider = || div().w(px(1.)).h(px(14.)).bg(sep);
             if in_trash {
-                actions = actions
+                group = group
                     .child(self.status_action(
                         "st-restore",
                         Icon::Retry,
                         tr("Restore"),
+                        false,
                         cx,
                         |this, _, cx| this.restore_selected(cx),
                     ))
+                    .child(divider())
                     .child(self.status_action(
                         "st-del",
                         Icon::Delete,
                         tr("Delete"),
+                        true,
                         cx,
                         |this, _, cx| this.confirm_delete_selected(cx),
                     ));
             } else {
-                actions = actions
+                group = group
                     .child(self.status_action(
                         "st-copy",
                         Icon::Copy,
                         tr("Copy"),
+                        false,
                         cx,
                         |this, _, cx| this.copy_selected(cx),
                     ))
+                    .child(divider())
                     .child(self.status_action(
                         "st-cut",
                         Icon::Cut,
                         tr("Cut"),
+                        false,
                         cx,
                         |this, _, cx| this.cut_selected(cx),
-                    ))
-                    .child(self.status_action(
-                        "st-trash",
-                        Icon::Delete,
-                        tr("Trash"),
-                        cx,
-                        |this, _, cx| this.trash_selected(cx),
                     ));
+                if single_sel {
+                    group = group.child(divider()).child(self.status_action(
+                        "st-rename",
+                        Icon::New,
+                        tr("Rename"),
+                        false,
+                        cx,
+                        |this, window, cx| {
+                            if let Some(entry) = this.first_selected_entry() {
+                                this.open_rename(entry, window, cx);
+                            }
+                        },
+                    ));
+                }
+                group = group.child(divider()).child(self.status_action(
+                    "st-trash",
+                    Icon::Delete,
+                    tr("Trash"),
+                    true,
+                    cx,
+                    |this, _, cx| this.trash_selected(cx),
+                ));
             }
-        }
+            group
+        });
+
+        // Right storage pill with inline mini capacity gauge + free space.
+        let volume_pill = self.volume.as_ref().map(|vol| {
+            let bar_fill = if vol.used_ratio > 0.9 {
+                solid(look.palette.error)
+            } else {
+                solid(look.accent)
+            };
+            chip(look)
+                .h(px(30.))
+                .px(px(12.))
+                .py_0()
+                .gap(px(8.))
+                .text_size(px(12.5))
+                .child(icon(Icon::Storage, px(14.), secondary(look)))
+                .child(
+                    div()
+                        .w(px(40.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(control_fill(look))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(vol.used_ratio.clamp(0.04, 1.0)))
+                                .rounded_full()
+                                .bg(bar_fill),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(vol.free_label.clone()),
+                )
+        });
 
         div()
             .flex_none()
-            .h(px(38.))
+            .h(px(46.))
             .px(px(CONTENT_EDGE))
-            .pb(px(8.))
-            .pt(px(4.))
+            .pt(px(6.))
+            .pb(px(10.))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.))
+            .gap(px(10.))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(chip(look).child(self.status_summary.clone()))
-                    .child(actions),
+                    .overflow_hidden()
+                    .child(info_pill)
+                    .children(actions_pill),
             )
-            .children(
-                self.free_label
-                    .as_ref()
-                    .map(|free| chip(look).child(free.clone())),
-            )
+            .children(volume_pill)
     }
 
     fn status_action(
@@ -859,14 +1014,44 @@ impl Files {
         id: &'static str,
         glyph: Icon,
         label: &'static str,
+        danger: bool,
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<Div> {
         let look = &self.look;
-        let hover = color(look.palette.foreground, HOVER_FILL);
-        let pressed = color(look.palette.foreground, PRESSED_FILL);
-        chip(look)
+        let ink = if danger {
+            look.palette.error
+        } else {
+            look.palette.foreground
+        };
+        let hover = color(
+            if danger {
+                look.palette.error
+            } else {
+                look.palette.foreground
+            },
+            0.12,
+        );
+        let pressed = color(
+            if danger {
+                look.palette.error
+            } else {
+                look.palette.foreground
+            },
+            PRESSED_FILL,
+        );
+        div()
             .id(id)
+            .flex_none()
+            .h(px(24.))
+            .px(px(9.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(solid(ink))
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .active(move |s| s.bg(pressed))
@@ -874,7 +1059,7 @@ impl Files {
                 cx.stop_propagation();
                 action(this, window, cx);
             }))
-            .child(icon(glyph, px(13.), solid(look.palette.foreground)))
+            .child(icon(glyph, px(13.), solid(ink)))
             .child(label)
     }
 }

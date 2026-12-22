@@ -85,7 +85,7 @@ impl Files {
                 .h_full()
                 .pr(px(denial_look::mobile::CONTENT_EDGE))
                 .pt_0()
-                .pb(px(38.))
+                .pb(px(46.))
                 .child(
                     island(&look)
                         .size_full()

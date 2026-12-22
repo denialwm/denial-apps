@@ -312,7 +312,7 @@ impl Files {
             Icon::Delivered
         };
         let bottom = if self.wide {
-            48.0
+            54.0
         } else {
             denial_look::mobile::TAB_BAR + denial_look::mobile::GESTURE_INSET + 14.0
         };

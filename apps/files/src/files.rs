@@ -26,14 +26,14 @@ use denial_look_gpui::{backing, color, grid_rows, keep_count, list_state, solid}
 use gpui::{
     AnyElement, AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Entity,
     FocusHandle, Focusable, Font, KeyboardInset, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollHandle, SharedString,
-    StyleRefinement, Subscription, Task, WeakEntity, Window, actions, canvas, div, point,
-    prelude::*, px,
+    MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, RenderImage, ScrollHandle,
+    SharedString, StyleRefinement, Subscription, Task, WeakEntity, Window, actions, canvas, div,
+    point, prelude::*, px,
 };
 
 use crate::model::{
-    Entry, Location, Mount, Place, Preferences, SortField, ViewMode, breadcrumbs, expand_path,
-    format_size, home_dir, mounts, shown_path, sort_indices, user_places, volume_free_label,
+    Entry, Location, Mount, Place, Preferences, SortField, ViewMode, VolumeInfo, breadcrumbs,
+    expand_path, format_size, home_dir, mounts, shown_path, sort_indices, user_places, volume_info,
 };
 use crate::ops::{self, TransferKind};
 use crate::thumbs::{self, Loaded as ThumbLoaded, Request as ThumbRequest};
@@ -178,6 +178,7 @@ pub struct Files {
     wide: bool,
     viewport_width: f32,
     viewport_height: f32,
+    content_width: f32,
     status_top: f32,
     keyboard: Keyboard,
 
@@ -188,7 +189,7 @@ pub struct Files {
     places: Vec<Place>,
     mounts: Vec<Mount>,
     trash_count: usize,
-    free_label: Option<SharedString>,
+    volume: Option<VolumeInfo>,
     breadcrumbs: Vec<(SharedString, PathBuf)>,
     mobile_tab: MobileTab,
     moving: Option<TabMove>,
@@ -196,9 +197,13 @@ pub struct Files {
     entries: Vec<Entry>,
     shown: Vec<usize>,
     loading: bool,
+    /// Becomes true only when a folder read takes longer than 150 ms.
+    loading_indicator: bool,
+    loading_since: Option<Instant>,
     error: Option<SharedString>,
     grid_columns: usize,
-    status_summary: SharedString,
+    status_primary: SharedString,
+    status_secondary: SharedString,
 
     selected: HashSet<PathBuf>,
     focused_index: Option<usize>,
@@ -251,6 +256,7 @@ pub struct Files {
     _settings: Task<()>,
     _thumbs: Task<()>,
     _load: Task<()>,
+    _load_timer: Task<()>,
     _watch: Task<()>,
     _search: Task<()>,
     _places: Task<()>,
@@ -341,6 +347,7 @@ impl Files {
             wide,
             viewport_width: vw,
             viewport_height: vh,
+            content_width: if wide { (vw - SIDEBAR_WIDTH).max(260.0) } else { vw },
             status_top,
             keyboard,
 
@@ -351,7 +358,7 @@ impl Files {
             places: Vec::new(),
             mounts: Vec::new(),
             trash_count: 0,
-            free_label: None,
+            volume: None,
             breadcrumbs: start_crumbs,
             mobile_tab: MobileTab::Files,
             moving: None,
@@ -359,9 +366,12 @@ impl Files {
             entries: Vec::new(),
             shown: Vec::new(),
             loading: true,
+            loading_indicator: false,
+            loading_since: None,
             error: None,
             grid_columns: Self::grid_columns_for(if wide { vw - SIDEBAR_WIDTH } else { vw }),
-            status_summary: SharedString::default(),
+            status_primary: SharedString::default(),
+            status_secondary: SharedString::default(),
 
             selected: HashSet::new(),
             focused_index: None,
@@ -422,6 +432,7 @@ impl Files {
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
             _thumbs: cx.spawn(async move |this, cx| Self::follow_thumbs(this, thumb_rx, cx).await),
             _load: Task::ready(()),
+            _load_timer: Task::ready(()),
             _watch: Task::ready(()),
             _search: Task::ready(()),
             _places: Task::ready(()),
@@ -651,13 +662,25 @@ impl Files {
     fn load_location(&mut self, keep_existing: bool, cx: &mut Context<Self>) {
         let location = self.location.clone();
         let home = self.home.clone();
-        if !keep_existing {
-            self.entries.clear();
-            self.shown.clear();
-            self.loading = true;
-            self.sync_list_counts(true);
-        }
+        self.loading = true;
+        self.loading_indicator = false;
         self.error = None;
+
+        // Only surface the subtle top-bar spinner if reading takes past 150 ms
+        // so fast folder switches feel instant with zero flicker.
+        let delayed_loc = location.clone();
+        self._load_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.loading && view.location == delayed_loc {
+                    view.loading_indicator = true;
+                    view.loading_since = Some(Instant::now());
+                    cx.notify();
+                }
+            });
+        });
 
         // Start inotify watcher for real directories and Trash/files.
         let watch_path = match &location {
@@ -671,13 +694,13 @@ impl Files {
             let loc = location.clone();
             let result = cx
                 .background_spawn(async move {
-                    let free = loc.folder().and_then(volume_free_label);
+                    let volume = loc.folder().and_then(volume_info);
                     let entries = match &loc {
                         Location::Folder(path) => ops::read_directory(path),
                         Location::Recent => Ok(ops::read_recent(&home)),
                         Location::Trash => Ok(ops::read_trash(&home)),
                     };
-                    (entries, free)
+                    (entries, volume)
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
@@ -685,7 +708,9 @@ impl Files {
                     return;
                 }
                 view.loading = false;
-                view.free_label = result.1;
+                view.loading_indicator = false;
+                view._load_timer = Task::ready(());
+                view.volume = result.1;
                 match result.0 {
                     Ok(entries) => {
                         view.entries = entries;
@@ -809,31 +834,21 @@ impl Files {
                     bytes = bytes.saturating_add(e.size);
                 }
             }
-            self.status_summary = if bytes > 0 {
-                fill(
-                    "{count} selected · {size}",
-                    &[
-                        ("count", &count.to_string()),
-                        ("size", &format_size(bytes)),
-                    ],
-                )
-                .into()
+            self.status_primary =
+                fill("{count} selected", &[("count", &count.to_string())]).into();
+            self.status_secondary = if bytes > 0 {
+                format_size(bytes).into()
             } else {
-                fill("{count} selected", &[("count", &count.to_string())]).into()
+                SharedString::default()
             };
         } else {
             let total_bytes: u64 = shown.iter().map(|&ix| entries[ix].size).sum();
-            self.status_summary = if total_bytes > 0 {
-                fill(
-                    "{count} items · {size}",
-                    &[
-                        ("count", &shown.len().to_string()),
-                        ("size", &format_size(total_bytes)),
-                    ],
-                )
-                .into()
+            self.status_primary =
+                fill("{count} items", &[("count", &shown.len().to_string())]).into();
+            self.status_secondary = if total_bytes > 0 {
+                format_size(total_bytes).into()
             } else {
-                fill("{count} items", &[("count", &shown.len().to_string())]).into()
+                SharedString::default()
             };
         }
     }
@@ -1139,6 +1154,7 @@ impl Files {
         let cancel = Arc::new(AtomicBool::new(false));
         self.search_cancel = cancel.clone();
         self.search_busy = true;
+        self.loading_since = Some(Instant::now());
         self._search = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SEARCH_SETTLE).await;
             if cancel.load(Ordering::Relaxed) {
@@ -1294,7 +1310,7 @@ impl Files {
         cx.notify();
     }
 
-    fn first_selected_entry(&self) -> Option<Entry> {
+    pub(super) fn first_selected_entry(&self) -> Option<Entry> {
         let entries = self.active_entries();
         if let Some(idx) = self.focused_index
             && let Some(&entry_ix) = self.active_shown().get(idx)
@@ -1896,7 +1912,7 @@ impl Files {
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(self.desktop_top_bar(cx))
+                .child(self.desktop_top_bar(now, cx))
                 .child(
                     div()
                         .flex_1()
@@ -1970,7 +1986,18 @@ impl gpui::Render for Files {
             width
         };
         let new_cols = Self::grid_columns_for(content_width);
-        if new_wide != self.wide || new_cols != self.grid_columns {
+        let width_tier = |w: f32| -> u8 {
+            if w >= 560.0 {
+                2
+            } else if w >= 420.0 {
+                1
+            } else {
+                0
+            }
+        };
+        let tier_changed = width_tier(content_width) != width_tier(self.content_width);
+        self.content_width = content_width;
+        if new_wide != self.wide || new_cols != self.grid_columns || tier_changed {
             self.wide = new_wide;
             self.grid_columns = new_cols;
             if let Some(transfer) = &self.transfer {
@@ -2006,9 +2033,15 @@ impl gpui::Render for Files {
             self.notice = None;
         }
 
+        let spinning = (self.loading_indicator || self.search_busy) && !self.look.reduced_motion();
+        if spinning && self.wide {
+            // Desktop top bar lives inside `Screens`; redraw while spinning.
+            self.screens.update(cx, |_, cx| cx.notify());
+        }
         let animating = self.moving.is_some()
             || self.sheet_motion.is_some()
-            || self.keyboard.running(now);
+            || self.keyboard.running(now)
+            || spinning;
         denial_look_gpui::motion::drive(window, animating);
 
         let typing = self.is_typing(window, cx);
@@ -2059,11 +2092,19 @@ impl gpui::Render for Files {
             .on_mouse_move(cx.listener(Self::on_window_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_window_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_window_mouse_up))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| this.go_history_back(cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, _, cx| this.go_history_forward(cx)),
+            )
             .child(
                 AnyView::from(self.screens.clone()).cached(StyleRefinement::default().size_full()),
             )
             .children(self.marquee_overlay())
-            .when(!self.wide, |root| root.child(self.mobile_top_group(cx)))
+            .when(!self.wide, |root| root.child(self.mobile_top_group(now, cx)))
             .children(self.action_banner(cx))
             .children(self.mobile_tab_bar(width, now, cx))
             .children(self.toast())
