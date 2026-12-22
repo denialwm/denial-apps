@@ -11,10 +11,10 @@ use denial_look::Look;
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
     ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, ScrollHandle, SharedString, Style, TextInputConfiguration, TextRun,
-    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
-    relative, size,
+    Hitbox, HitboxBehavior, KeyBinding, LayoutId, LongPressEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollHandle, SharedString, Style,
+    TextInputConfiguration, TextRun, TouchPhase, UTF16Selection, UnderlineStyle, Window,
+    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -194,6 +194,8 @@ pub struct TextInput {
     last_layout: Option<Shaped>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// The word a finger rests on: its selection grows from it.
+    held: Option<Range<usize>>,
     scroll: ScrollHandle,
     /// The text or the cursor changed: the next paint scrolls the cursor into
     /// view.
@@ -228,6 +230,7 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            held: None,
             scroll: ScrollHandle::new(),
             reveal: false,
             secret: false,
@@ -500,6 +503,47 @@ impl TextInput {
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.is_selecting {
             self.select_to(self.index_for_mouse_position(event.position), cx);
+        }
+    }
+
+    /// A finger that rests on a word selects it, and goes on to select what it
+    /// moves over. Denial then offers what can be done with it.
+    fn on_long_press(
+        &mut self,
+        event: &LongPressEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.phase {
+            TouchPhase::Started => {
+                window.focus(&self.focus_handle, cx);
+                let at = self.index_for_mouse_position(event.start_position);
+                let word = if self.secret {
+                    0..self.content.len()
+                } else {
+                    word_at(&self.content, at)
+                };
+                self.move_to(word.start, cx);
+                self.select_to(word.end, cx);
+                self.held = Some(word);
+            }
+            TouchPhase::Moved => {
+                if let Some(word) = self.held.clone() {
+                    let at = self.index_for_mouse_position(event.position);
+                    let (from, to) = if at < word.start {
+                        (word.end, at)
+                    } else {
+                        (word.start, at.max(word.end))
+                    };
+                    self.move_to(from, cx);
+                    self.select_to(to, cx);
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if self.held.take().is_some() {
+                    self.publish_primary_selection(cx);
+                }
+            }
         }
     }
 
@@ -946,6 +990,7 @@ struct PrepaintState {
     layout: Option<Shaped>,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
+    hitbox: Hitbox,
 }
 
 impl Element for TextElement {
@@ -1042,6 +1087,7 @@ impl Element for TextElement {
             layout: Some(layout),
             cursor,
             selection,
+            hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
         }
     }
 
@@ -1061,6 +1107,21 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
+        let input = self.input.clone();
+        let hitbox = prepaint.hitbox.clone();
+        window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+            if !phase.bubble() {
+                return;
+            }
+            if event.phase == TouchPhase::Started {
+                if window.default_prevented() || !hitbox.is_hovered(window) {
+                    return;
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            input.update(cx, |input, cx| input.on_long_press(event, window, cx));
+        });
         for selection in prepaint.selection.drain(..) {
             window.paint_quad(selection)
         }
@@ -1172,9 +1233,35 @@ fn next_word_end(text: &str, offset: usize) -> usize {
         .unwrap_or(text.len())
 }
 
+/// The word at `offset` or nearest to it, or all of a text without words.
+fn word_at(text: &str, offset: usize) -> Range<usize> {
+    text.split_word_bound_indices()
+        .filter(|(_, segment)| is_word(segment))
+        .map(|(index, segment)| index..index + segment.len())
+        .min_by_key(|word| {
+            let away = word.start.saturating_sub(offset) + offset.saturating_sub(word.end);
+            (away, !word.contains(&offset))
+        })
+        .unwrap_or(0..text.len())
+}
+
 #[cfg(test)]
 mod word_tests {
-    use super::{next_word_end, previous_word_start};
+    use super::{next_word_end, previous_word_start, word_at};
+
+    #[test]
+    fn finds_the_word_under_a_finger() {
+        let text = "connect to my-wifi";
+        assert_eq!(word_at(text, 0), 0..7);
+        assert_eq!(word_at(text, 9), 8..10);
+        assert_eq!(word_at(text, text.len()), 14..18);
+        assert_eq!(word_at("", 0), 0..0);
+        let url = "https://www";
+        assert_eq!(word_at(url, 5), 0..5);
+        assert_eq!(word_at(url, 6), 0..5);
+        assert_eq!(word_at(url, 8), 8..11);
+        assert_eq!(word_at("//", 1), 0..2);
+    }
 
     #[test]
     fn moves_by_word() {
