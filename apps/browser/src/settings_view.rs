@@ -21,6 +21,7 @@ const PAD: f32 = 16.0;
 #[derive(Clone, Copy)]
 pub(crate) enum Row {
     Caption(&'static str),
+    Default,
     /// A search engine, by its place among them, and where it sits.
     Engine(usize, Segment),
     Strict,
@@ -34,7 +35,7 @@ impl Browser {
     pub(crate) fn setting_rows(settings: &Settings) -> Vec<Row> {
         let count = settings.engines.len();
         let engines = (0..count).map(|ix| Row::Engine(ix, Segment::at(ix, count)));
-        [Row::Caption("Search engine")]
+        [Row::Default, Row::Caption("Search engine")]
             .into_iter()
             .chain(engines)
             .chain([
@@ -74,6 +75,24 @@ impl Browser {
         match row {
             Row::Caption(caption) => {
                 Item::apart(div().flex().child(chip(&self.look).child(say(caption))))
+            }
+            Row::Default => {
+                let is = self.is_default;
+                let row = self
+                    .setting_row(
+                        "default",
+                        say("Default browser"),
+                        Some(say("Links in other apps open here")),
+                        Segment::ALONE,
+                        self.toggle(is),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // Another one takes its place, and nothing else.
+                        if !is {
+                            this.ask_default(true, cx);
+                        }
+                    }));
+                Item::row(Segment::ALONE, None, row)
             }
             Row::Engine(ix, segment) => {
                 let name = settings.engines[ix].clone();

@@ -92,9 +92,14 @@ pub enum Icon {
     File,
     Folder,
     Home,
+    Cut,
+    Paste,
+    List,
+    Private,
+    Extension,
 }
 
-const ALL: [Icon; 85] = [
+const ALL: [Icon; 90] = [
     Icon::Accessibility,
     Icon::Airplane,
     Icon::Alert,
@@ -180,6 +185,11 @@ const ALL: [Icon; 85] = [
     Icon::File,
     Icon::Folder,
     Icon::Home,
+    Icon::Cut,
+    Icon::Paste,
+    Icon::List,
+    Icon::Private,
+    Icon::Extension,
 ];
 
 impl Icon {
@@ -270,6 +280,11 @@ impl Icon {
             Icon::File => "file",
             Icon::Folder => "folder",
             Icon::Home => "home",
+            Icon::Cut => "cut",
+            Icon::Paste => "paste",
+            Icon::List => "list",
+            Icon::Private => "private",
+            Icon::Extension => "extension",
         }
     }
 
@@ -460,7 +475,20 @@ impl Icon {
             Icon::Folder => {
                 r#"<path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/>"#
             }
+            Icon::Private => {
+                r#"<path d="M3 11h18M6 11l1.6-6h8.8L18 11"/><circle cx="7" cy="16.5" r="2.8"/><circle cx="17" cy="16.5" r="2.8"/><path d="M9.8 16c1.4-.8 3-.8 4.4 0"/>"#
+            }
+            Icon::Extension => {
+                r#"<path d="M9.5 6.5a2.3 2.3 0 0 1 4.6 0H18v4.2a2.3 2.3 0 0 1 0 4.6V20h-4.4a2.3 2.3 0 0 0-4.6 0H5v-4.7a2.3 2.3 0 0 0 0-4.6V6.5z"/>"#
+            }
             Icon::Home => r#"<path d="M4 10.5L12 4l8 6.5V20h-5v-6H9v6H4z"/>"#,
+            Icon::Cut => {
+                r#"<circle cx="6.5" cy="7" r="2.5"/><circle cx="6.5" cy="17" r="2.5"/><path d="M8.6 8.5L20 18M8.6 15.5L20 6"/>"#
+            }
+            Icon::Paste => {
+                r#"<rect x="8" y="3" width="8" height="4" rx="1"/><path d="M16 5h2a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h2"/>"#
+            }
+            Icon::List => r#"<path d="M8 6h12M8 12h12M8 18h12M4 6h.5M4 12h.5M4 18h.5"/>"#,
         }
     }
 

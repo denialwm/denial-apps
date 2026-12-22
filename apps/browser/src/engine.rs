@@ -13,7 +13,7 @@ use denial_look_gpui::Icon;
 use gpui::SharedString;
 use serde_json::{Value, json};
 
-use crate::tabs::data_directory;
+use crate::tabs::{Tab, data_directory};
 
 /// What Firefox says of its tabs.
 pub enum Event {
@@ -60,6 +60,37 @@ pub enum Event {
     Unask(i64),
     /// The page takes the whole screen, or gives it back.
     Fullscreen(bool),
+    /// What a list has in it now.
+    List(List, Vec<Entry>),
+    /// A list is to be looked at.
+    ShowList(List),
+    Open {
+        url: String,
+        how: How,
+    },
+    /// For the clipboard.
+    Copy(String),
+    /// A file or an address another app opens.
+    Launch(String),
+    /// Whether a tab's page is a bookmark.
+    Starred {
+        tab: i64,
+        on: bool,
+    },
+    /// What is looked for in a tab's page is there `of` times, and the one
+    /// shown is the `at`th.
+    Found {
+        tab: i64,
+        at: i64,
+        of: i64,
+    },
+    /// Something happened: its text and its button, which `Engine::noticed`
+    /// tells Firefox of.
+    Notice {
+        id: i64,
+        text: SharedString,
+        button: Option<SharedString>,
+    },
     /// Firefox is gone.
     Stopped,
 }
@@ -74,11 +105,59 @@ pub struct Settings {
     pub version: SharedString,
 }
 
-/// A question for the person, at a tab. See content/asks.js.
+/// What Firefox keeps and we show as a list. See content/lists.js.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    Bookmarks,
+    History,
+    Downloads,
+}
+
+impl List {
+    const ALL: [Self; 3] = [Self::Bookmarks, Self::History, Self::Downloads];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Bookmarks => "bookmarks",
+            Self::History => "history",
+            Self::Downloads => "downloads",
+        }
+    }
+
+    fn from(name: &Value) -> Option<Self> {
+        Self::ALL.into_iter().find(|list| name == list.name())
+    }
+}
+
+/// A row of a list.
+#[derive(Clone, Default)]
+pub struct Entry {
+    pub id: i64,
+    pub title: SharedString,
+    pub detail: SharedString,
+    pub icon: Option<Icon>,
+    /// What stands at its end.
+    pub end: Option<Icon>,
+    /// How far it is, 0 to 1.
+    pub progress: Option<f32>,
+    /// Over the ones after it, and no row itself.
+    pub heading: bool,
+}
+
+/// Where an address opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    Here,
+    NewTab,
+    Private,
+}
+
+/// A question for the person. See content/asks.js.
 #[derive(Clone, Default)]
 pub struct Ask {
     pub id: i64,
-    pub tab: i64,
+    /// The tab it is asked at, or none: wherever they are.
+    pub tab: Option<i64>,
     pub title: SharedString,
     pub text: SharedString,
     /// One of these. Without buttons a tap on one is the answer.
@@ -203,8 +282,30 @@ impl Engine {
 
     /// Opens an address in a tab, or looks the words up. Makes the tab if it
     /// is new.
-    pub fn load(&self, tab: i64, text: &str) {
-        self.send(json!({ "cmd": "load", "tab": tab, "text": text }));
+    pub fn load(&self, tab: &Tab, text: &str) {
+        self.send(json!({
+            "cmd": "load",
+            "tab": tab.id,
+            "text": text,
+            "private": tab.private,
+            "desktop": tab.desktop,
+        }));
+    }
+
+    /// Has a tab ask for the pages of a computer, or of a phone.
+    pub fn desktop(&self, tab: i64, on: bool) {
+        self.send(json!({ "cmd": "desktop", "tab": tab, "value": on }));
+    }
+
+    /// Offers what can be done with the address of a tab's page.
+    pub fn share(&self, tab: i64) {
+        self.send(json!({ "cmd": "share", "tab": tab }));
+    }
+
+    /// Finds `text` in a tab's page: `Event::Found`. Again with the same text
+    /// goes on to the next, or the one before. No text ends it.
+    pub fn find(&self, tab: i64, text: &str, before: bool) {
+        self.send(json!({ "cmd": "find", "tab": tab, "text": text, "before": before }));
     }
 
     /// The tab on screen, or none; the others rest.
@@ -248,6 +349,38 @@ impl Engine {
     /// Changes a setting; the settings come back as they are then.
     pub fn set(&self, name: &str, value: impl Into<Value>) {
         self.send(json!({ "cmd": "set", "name": name, "value": value.into() }));
+    }
+
+    /// Shows a list with `text` in its rows, and follows it: `Event::List`.
+    /// None is followed after `None`.
+    pub fn list(&self, list: Option<List>, text: &str) {
+        self.send(json!({ "cmd": "list", "list": list.map(List::name), "text": text }));
+    }
+
+    /// A tap on a row of the list, or on what is at its end.
+    pub fn row(&self, id: i64, end: bool) {
+        let action = if end { "end" } else { "open" };
+        self.send(json!({ "cmd": "row", "id": id, "action": action }));
+    }
+
+    /// Makes a tab's page a bookmark, or none any more.
+    pub fn star(&self, tab: i64) {
+        self.send(json!({ "cmd": "star", "tab": tab }));
+    }
+
+    /// A notice's button.
+    pub fn noticed(&self, id: i64) {
+        self.send(json!({ "cmd": "noticed", "id": id }));
+    }
+
+    /// Nobody looks at the browser: the system shows the notice.
+    pub fn alert(&self, id: i64) {
+        self.send(json!({ "cmd": "alert", "id": id }));
+    }
+
+    /// A tab is closed for now, or is not after all.
+    pub fn hold(&self, tab: i64, on: bool) {
+        self.send(json!({ "cmd": "hold", "tab": tab, "value": on }));
     }
 
     /// Has the page give the screen back.
@@ -416,23 +549,94 @@ fn parse(line: &str) -> Option<Event> {
         "ask" => Event::Ask(parse_ask(&value)?),
         "fullscreen" => Event::Fullscreen(on("on")?),
         "unask" => Event::Unask(value["id"].as_i64()?),
+        "list" => Event::List(
+            List::from(&value["list"])?,
+            value["rows"].as_array()?.iter().map(parse_entry).collect(),
+        ),
+        "show" => Event::ShowList(List::from(&value["list"])?),
+        "open" => Event::Open {
+            url: text("url")?,
+            how: match value["how"].as_str()? {
+                "new" => How::NewTab,
+                "private" => How::Private,
+                _ => How::Here,
+            },
+        },
+        "copy" => Event::Copy(text("text")?),
+        "launch" => Event::Launch(text("what")?),
+        "starred" => Event::Starred {
+            tab: tab()?,
+            on: on("on")?,
+        },
+        "found" => Event::Found {
+            tab: tab()?,
+            at: value["at"].as_i64()?,
+            of: value["of"].as_i64()?,
+        },
+        "notice" => Event::Notice {
+            id: value["id"].as_i64()?,
+            text: text("text")?.into(),
+            button: text("button").map(SharedString::from),
+        },
         _ => return None,
     })
 }
 
+fn shared(value: &Value) -> SharedString {
+    value.as_str().unwrap_or_default().to_owned().into()
+}
+
+/// The icons by the names Firefox's side has for them.
+fn parse_icon(name: &Value) -> Option<Icon> {
+    Some(match name.as_str()? {
+        "close" => Icon::Close,
+        "copy" => Icon::Copy,
+        "delete" => Icon::Delete,
+        "extension" => Icon::Extension,
+        "file" => Icon::File,
+        "image" => Icon::Photos,
+        "key" => Icon::Key,
+        "message" => Icon::Message,
+        "more" => Icon::More,
+        "person" => Icon::Person,
+        "plus" => Icon::Plus,
+        "private" => Icon::Private,
+        "recent" => Icon::Recent,
+        "rename" => Icon::New,
+        "retry" => Icon::Retry,
+        "save" => Icon::Update,
+        "send" => Icon::Send,
+        "share" => Icon::Share,
+        "star" => Icon::Star,
+        _ => return None,
+    })
+}
+
+fn parse_entry(row: &Value) -> Entry {
+    Entry {
+        id: row["id"].as_i64().unwrap_or(-1),
+        title: shared(&row["title"]),
+        detail: shared(&row["detail"]),
+        icon: parse_icon(&row["icon"]),
+        end: parse_icon(&row["end"]),
+        progress: row["progress"].as_f64().map(|at| at as f32),
+        heading: row["heading"] == true,
+    }
+}
+
 fn parse_ask(value: &Value) -> Option<Ask> {
-    let text = |value: &Value| SharedString::from(value.as_str().unwrap_or_default().to_owned());
+    let text = shared;
     let list = |name: &str| value[name].as_array().into_iter().flatten();
     Some(Ask {
         id: value["id"].as_i64()?,
-        tab: value["tab"].as_i64()?,
+        tab: value["tab"].as_i64(),
         title: text(&value["title"]),
         text: text(&value["text"]),
         options: list("options")
             .map(|option| Choice {
                 label: text(&option["label"]),
                 value: option["value"].as_i64().unwrap_or(-1),
-                icon: None,
+                icon: parse_icon(&option["icon"]),
                 heading: option["heading"] == true,
                 disabled: option["disabled"] == true,
             })
@@ -486,9 +690,17 @@ mod tests {
                 "fields":[{"label":"Password","value":"","secret":true}],
                 "check":{"label":"Again","on":true}}"#
             ),
-            Some(Event::Ask(Ask { id: 4, tab: 1, options, chosen: None, fields, check: Some((_, true)), buttons, .. }))
+            Some(Event::Ask(Ask { id: 4, tab: Some(1), options, chosen: None, fields, check: Some((_, true)), buttons, .. }))
                 if options.len() == 1 && fields[0].secret && buttons[0].is_none()
                     && buttons[1].as_deref() == Some("No")
+        ));
+        assert!(matches!(
+            parse(
+                r#"{"event":"list","list":"history","rows":[{"id":0,"title":"Today","heading":true},
+                {"id":1,"title":"A","detail":"a.b","icon":"recent","end":"close"}]}"#
+            ),
+            Some(Event::List(List::History, rows))
+                if rows[0].heading && rows[1].end == Some(Icon::Close)
         ));
         assert!(parse(r#"{"event":"loading","on":false}"#).is_none());
         assert!(parse("nonsense").is_none());

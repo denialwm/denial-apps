@@ -198,9 +198,13 @@ impl Browser {
             .items_center()
             .justify_center()
             .rounded(radius);
-        if tab.at_home {
+        if tab.at_home || tab.private {
             return tile.child(icon(
-                Icon::Home,
+                if tab.private {
+                    Icon::Private
+                } else {
+                    Icon::Home
+                },
                 px(18.),
                 solid(self.look.palette.secondary),
             ));

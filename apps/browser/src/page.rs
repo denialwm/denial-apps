@@ -93,7 +93,8 @@ pub struct Rect {
 enum Command {
     Place(Rect),
     Show(bool),
-    Cover(bool),
+    /// Keys and text are for our window, not for Firefox.
+    KeepKeys(bool),
     Quit,
 }
 
@@ -114,6 +115,9 @@ pub struct Page {
     shown: bool,
     stacking: Arc<OnceLock<Stacking>>,
     covered: bool,
+    /// A field of ours over the page has the keys.
+    typing: bool,
+    keys_kept: bool,
 }
 
 impl Page {
@@ -157,6 +161,8 @@ impl Page {
             shown: false,
             stacking,
             covered: false,
+            typing: false,
+            keys_kept: false,
         })
     }
 
@@ -195,7 +201,21 @@ impl Page {
         if let Err(error) = stacking.host.send_request(request, None, None) {
             eprintln!("browser: moving the page: {error}");
         }
-        self.send(Command::Cover(covered));
+        self.keep_keys();
+    }
+
+    /// Whether a field of ours beside the page is typed in.
+    pub fn type_here(&mut self, typing: bool) {
+        self.typing = typing;
+        self.keep_keys();
+    }
+
+    fn keep_keys(&mut self) {
+        let kept = self.covered || self.typing;
+        if self.keys_kept != kept {
+            self.keys_kept = kept;
+            self.send(Command::KeepKeys(kept));
+        }
     }
 
     fn send(&mut self, command: Command) {
@@ -357,7 +377,7 @@ struct Display {
     toplevels: Vec<Toplevel>,
     rect: Rect,
     shown: bool,
-    covered: bool,
+    keys_kept: bool,
     focus: Vec<Focus>,
     touches: HashSet<(server::ObjectId, i32)>,
     pointer: bool,
@@ -624,15 +644,15 @@ impl Display {
         self.move_focus(typed_in, handle);
     }
 
-    fn cover(&mut self, covered: bool, handle: &Handle) {
+    fn keep_keys(&mut self, kept: bool, handle: &Handle) {
         let typed_in = self.typed_in();
-        self.covered = covered;
+        self.keys_kept = kept;
         self.move_focus(typed_in, handle);
     }
 
     /// Whether keys and text input are Firefox's while our window has them.
     fn typed_in(&self) -> bool {
-        self.shown && !self.covered
+        self.shown && !self.keys_kept
     }
 
     fn move_focus(&mut self, had: bool, handle: &Handle) {
@@ -1034,7 +1054,7 @@ fn run(
         toplevels: Vec::new(),
         rect,
         shown: false,
-        covered: false,
+        keys_kept: false,
         focus: Vec::new(),
         touches: HashSet::new(),
         pointer: false,
@@ -1122,7 +1142,7 @@ fn run(
                         display.lay_out(&handle);
                     }
                     Command::Show(shown) => display.show(shown, &handle),
-                    Command::Cover(covered) => display.cover(covered, &handle),
+                    Command::KeepKeys(kept) => display.keep_keys(kept, &handle),
                     Command::Quit => {
                         display.show(false, &handle);
                         let _ = host.flush();

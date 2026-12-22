@@ -68,10 +68,10 @@ index 0000000000..2632b8c900
 +]
 diff --git a/browser/denial/content/DenialChild.sys.mjs b/browser/denial/content/DenialChild.sys.mjs
 new file mode 100644
-index 0000000000..1669050dd8
+index 0000000000..466f041add
 --- /dev/null
 +++ b/browser/denial/content/DenialChild.sys.mjs
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,71 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -80,7 +80,8 @@ index 0000000000..1669050dd8
 +export class DenialChild extends JSWindowActorChild {
 +  #height = 0;
 +
-+  handleEvent({ type, target }) {
++  handleEvent(event) {
++    const { type, target } = event;
 +    const { contentWindow: page, document } = this;
 +    switch (type) {
 +      // Firefox gives a page the keyboard with the click, which is too late
@@ -96,6 +97,20 @@ index 0000000000..1669050dd8
 +        }
 +        break;
 +      }
++      // The finger that is held on one of these wants what can be done with
++      // it, not the word under it, which Firefox selects unless the event is
++      // prevented. ContextMenuChild leaves a prevented one alone.
++      case "contextmenu":
++        if (
++          !event.defaultPrevented &&
++          event.composedTarget.closest?.(
++            "a[href], area[href], img, video, audio"
++          )
++        ) {
++          this.manager.getActor("ContextMenu").handleEvent(event);
++          event.preventDefault();
++        }
++        break;
 +      case "resize":
 +        if (target == page) {
 +          if (page.innerHeight < this.#height && this.browsingContext.top == this.browsingContext) {
@@ -159,7 +174,7 @@ index 0000000000..d0ebce2236
 +}
 diff --git a/browser/denial/content/asks.js b/browser/denial/content/asks.js
 new file mode 100644
-index 0000000000..59fa520a04
+index 0000000000..ff89f99447
 --- /dev/null
 +++ b/browser/denial/content/asks.js
 @@ -0,0 +1,418 @@
@@ -176,7 +191,7 @@ index 0000000000..59fa520a04
 + *
 + * Out: {event: "ask", id, tab, title, text, options, chosen, fields, check,
 + *       buttons}, again with the same id when it changes, {event: "unask", id}
-+ *      options: [{label, value, heading, disabled}]; without buttons, a tap on
++ *      options: [{label, value, icon, heading, disabled}]; without buttons, a tap on
 + *      one is the answer. fields: [{label, value, secret}]. check: {label, on}.
 + *      buttons: labels, the one that agrees first; null is OK or Cancel.
 + * In:  {cmd: "answer", id, button, option, fields, check}; button and option
@@ -191,13 +206,13 @@ index 0000000000..59fa520a04
 +let asked = 0;
 +
 +/**
-+ * Asks something of the person at `browser`'s tab. `answer` resolves to what
-+ * they said, or to null when nobody is left to ask.
++ * Asks something of the person at `browser`'s tab, or wherever they are if it
++ * is null. `answer` resolves to what they said, or to null when nobody is left to ask.
 + */
 +function ask(browser, question) {
 +  const id = ++asked;
 +  const say = changed =>
-+    control.send({ event: "ask", id, tab: tabOf(browser), ...changed });
++    control.send({ event: "ask", id, tab: tabOf(browser) ?? null, ...changed });
 +  const { promise, resolve } = Promise.withResolvers();
 +  asks.set(id, { browser, resolve });
 +  say(question);
@@ -688,10 +703,10 @@ index 0000000000..1e97d7e5f0
 +);
 diff --git a/browser/denial/content/gbrowser.js b/browser/denial/content/gbrowser.js
 new file mode 100644
-index 0000000000..6547b2bb08
+index 0000000000..da1fde5e86
 --- /dev/null
 +++ b/browser/denial/content/gbrowser.js
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,58 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -738,6 +753,7 @@ index 0000000000..6547b2bb08
 +    return new DialogBox(browser);
 +  }
 +
++  setIcon() {}
 +  setTabLabelForAuthPrompts() {}
 +  updateBrowserSharing() {}
 +})();
@@ -749,9 +765,786 @@ index 0000000000..6547b2bb08
 +  gBrowser.tabContainer.append(tab);
 +  return tab;
 +}
+diff --git a/browser/denial/content/lists.js b/browser/denial/content/lists.js
+new file mode 100644
+index 0000000000..4be7d5cac5
+--- /dev/null
++++ b/browser/denial/content/lists.js
+@@ -0,0 +1,494 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/**
++ * What Firefox keeps, as lists Denial's browser shows: the downloads, the
++ * bookmarks, the history. It sends the whole list again whenever it changes.
++ *
++ * In:  {cmd: "list", list, text} (shows a list, with `text` in its rows, and
++ *      follows it; null: none is shown), {cmd: "row", id, action} ("open":
++ *      a tap on it, "end": a tap on what is at its end),
++ *      {cmd: "star", tab} (makes its page a bookmark, or none any more),
++ *      {cmd: "noticed", id} (a notice's button), {cmd: "alert", id} (nobody
++ *      looks at the browser: the notice is for the system to show)
++ * Out: {event: "list", list, text, rows: [{id, title, detail, icon, end,
++ *      progress, heading}]}, {event: "show", list}, {event: "open", url, how}
++ *      ("here", "new", "private"), {event: "copy", text},
++ *      {event: "launch", what} (a file or an address for another app),
++ *      {event: "starred", tab, on}, {event: "notice", id, text, button}
++ */
++
++/* import-globals-from asks.js */
++/* import-globals-from tools.js */
++/* import-globals-from window.js */
++
++"use strict";
++
++ChromeUtils.defineESModuleGetters(this, {
++  DownloadHistory: "resource://gre/modules/DownloadHistory.sys.mjs",
++  Downloads: "resource://gre/modules/Downloads.sys.mjs",
++  DownloadUtils: "resource://gre/modules/DownloadUtils.sys.mjs",
++  PlacesUtils: "resource://gre/modules/PlacesUtils.sys.mjs",
++});
++
++/** How many rows of the history or the downloads are shown. */
++const MOST = 300;
++/** How often a list that changes is sent. */
++const LIST_EVERY = 300;
++
++/** An address as a row says it. */
++function shortAddress(url) {
++  return url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
++}
++
++function hostOf(url) {
++  return URL.parse(url)?.host || shortAddress(url);
++}
++
++/**
++ * Lets the person choose what to do: `choices` are [label, icon, what it
++ * does].
++ */
++async function offer(browser, question, choices) {
++  const answer = await ask(browser, {
++    ...question,
++    options: choices.map(([label, icon], value) => ({ label, icon, value })),
++  }).answer;
++  await choices[answer?.option]?.[2]();
++}
++
++const copy = text => control.send({ event: "copy", text });
++const launch = what => control.send({ event: "launch", what });
++const openPage = (url, how) => control.send({ event: "open", url, how });
++
++function share(browser, url, title = "") {
++  const both = encodeURIComponent(title ? `${title}\n${url}` : url);
++  return offer(browser, { title: title || hostOf(url), text: shortAddress(url) }, [
++    ["Copy link", "copy", () => copy(url)],
++    opensOutside("sms") && [
++      "Send as a message",
++      "message",
++      () => launch(`sms:?body=${both}`),
++    ],
++    opensOutside("mailto") && [
++      "Send by email",
++      "send",
++      () =>
++        launch(
++          `mailto:?subject=${encodeURIComponent(title)}&body=${encodeURIComponent(url)}`
++        ),
++    ],
++  ].filter(choice => choice));
++}
++
++/** What the rows of an address offer. */
++const addressChoices = (url, title) => [
++  ["Open in new tab", "plus", () => openPage(url, "new")],
++  ["Open in private tab", "private", () => openPage(url, "private")],
++  ["Copy link", "copy", () => copy(url)],
++  ["Share", "share", () => share(null, url, title)],
++];
++
++// The downloads.
++
++const downloads = {
++  list: null,
++  numbers: new Map(),
++  /** Those that end while the browser is open are told of. */
++  watched: new WeakSet(),
++
++  async start() {
++    if (this.list) {
++      return;
++    }
++    this.list = await DownloadHistory.getList({
++      type: Downloads.ALL,
++      maxHistoryResults: MOST,
++    });
++    let ready = false;
++    await this.list.addView({
++      onDownloadAdded: download => {
++        // A failed one of the last time is stopped already.
++        if (ready && !download.stopped) {
++          this.watched.add(download);
++          notice(`Downloading ${this.nameOf(download)}`, "Show", () =>
++            control.send({ event: "show", list: "downloads" })
++          );
++        }
++        listChanged("downloads");
++      },
++      onDownloadChanged: download => {
++        if (this.watched.has(download) && download.stopped) {
++          this.watched.delete(download);
++          this.ended(download);
++        }
++        listChanged("downloads");
++      },
++      onDownloadRemoved: () => listChanged("downloads"),
++    });
++    ready = true;
++  },
++
++  ended(download) {
++    DownloadHistory.updateMetaData(download).catch(console.error);
++    const name = this.nameOf(download);
++    if (download.succeeded) {
++      notice(`${name} is downloaded`, "Open", () => this.open(download));
++    } else if (!download.canceled) {
++      this.watched.add(download);
++      notice(`${name} did not download`, "Try again", () => download.start());
++    }
++  },
++
++  open(download) {
++    launch(download.target.path);
++  },
++
++  nameOf(download) {
++    return download.target.path
++      ? PathUtils.filename(download.target.path)
++      : shortAddress(download.source.url);
++  },
++
++  rowOf(download) {
++    const { source, target, currentBytes, totalBytes, hasProgress } = download;
++    const size = bytes => DownloadUtils.convertByteUnits(bytes).join(" ");
++    const from = hostOf(source.originalUrl ?? source.url);
++    const row = { title: this.nameOf(download), icon: "file", end: "more" };
++    if (!download.stopped) {
++      row.detail = DownloadUtils.getTransferTotal(
++        currentBytes,
++        hasProgress ? totalBytes : -1
++      );
++      row.progress = hasProgress ? download.progress / 100 : 0;
++      row.end = "close";
++    } else if (download.succeeded) {
++      row.detail = target.exists
++        ? [size(target.size), from].join(" · ")
++        : "Deleted";
++    } else {
++      row.detail = download.canceled ? "Canceled" : "Failed";
++    }
++    return row;
++  },
++
++  async rows(text) {
++    await this.start();
++    const all = await this.list.getAll();
++    // Whether the file of an earlier one is still there.
++    await Promise.all(
++      all.map(one => one.stopped && one.succeeded && one.refresh().catch(() => {}))
++    );
++    return all
++      .toReversed()
++      .map(download => ({ ...this.rowOf(download), download }))
++      .filter(row => row.title.toLowerCase().includes(text));
++  },
++
++  async tap({ download }, action) {
++    if (!download.stopped) {
++      if (action == "end") {
++        await download.cancel();
++        await download.removePartialData();
++      }
++      return;
++    }
++    if (action == "open" && download.succeeded && download.target.exists) {
++      this.open(download);
++      return;
++    }
++    const remove = async () => {
++      await this.list.remove(download);
++      await download.finalize?.(true);
++    };
++    const there = download.succeeded && download.target.exists;
++    await offer(null, { title: this.nameOf(download) }, [
++      ...(there
++        ? [["Open", "file", () => this.open(download)]]
++        : [
++            [
++              "Download again",
++              "retry",
++              () => {
++                this.watched.add(download);
++                return (
++                  download.start?.() ??
++                  Downloads.createDownload({
++                    source: { url: download.source.url },
++                    target: download.target.path,
++                  }).then(async again => {
++                    await remove();
++                    await (await Downloads.getList(Downloads.PUBLIC)).add(again);
++                    await again.start();
++                  })
++                );
++              },
++            ],
++          ]),
++      ["Copy link", "copy", () => copy(download.source.url)],
++      ["Remove from the list", "close", remove],
++      ...(there
++        ? [
++            [
++              "Delete the file",
++              "delete",
++              async () => {
++                await IOUtils.remove(download.target.path);
++                await remove();
++              },
++            ],
++          ]
++        : []),
++    ]);
++  },
++};
++
++// The bookmarks: those in the folder Firefox for Android has its own in. What
++// Firefox puts in the others at its first start is not the person's.
++
++const bookmarks = {
++  async rows(text) {
++    const db = await PlacesUtils.promiseDBConnection();
++    const found = await db.executeCached(
++      `SELECT b.guid, IFNULL(b.title, ""), h.url
++       FROM moz_bookmarks b JOIN moz_places h ON b.fk = h.id
++       WHERE b.parent = (SELECT id FROM moz_bookmarks WHERE guid = :folder)
++         AND (instr(lower(b.title), :text) OR instr(lower(h.url), :text))
++       ORDER BY b.dateAdded DESC`,
++      { folder: PlacesUtils.bookmarks.mobileGuid, text }
++    );
++    return found.map(row => {
++      const [guid, title, url] = [0, 1, 2].map(at => row.getResultByIndex(at));
++      return {
++        title: title || shortAddress(url),
++        detail: shortAddress(url),
++        icon: "star",
++        end: "more",
++        guid,
++        url,
++      };
++    });
++  },
++
++  async tap({ guid, url, title }, action) {
++    if (action == "open") {
++      openPage(url, "here");
++      return;
++    }
++    await offer(null, { title, text: shortAddress(url) }, [
++      ...addressChoices(url, title),
++      ["Rename", "rename", () => this.rename(guid, title)],
++      ["Delete", "delete", () => this.remove(guid)],
++    ]);
++  },
++
++  async rename(guid, title) {
++    const answer = await ask(null, {
++      title: "Rename",
++      fields: [{ label: "Name", value: title }],
++      buttons: [null, null],
++    }).answer;
++    if (answer?.button === 0 && answer.fields[0]) {
++      await PlacesUtils.bookmarks.update({ guid, title: answer.fields[0] });
++      listChanged("bookmarks");
++    }
++  },
++
++  async remove(guid) {
++    await PlacesUtils.bookmarks.remove(guid);
++    listChanged("bookmarks");
++    for (const tab of tabs.keys()) {
++      await this.say(tab);
++    }
++  },
++
++  async of(browser) {
++    const found = [];
++    await PlacesUtils.bookmarks.fetch({ url: browser.currentURI.spec }, one => {
++      if (one.parentGuid == PlacesUtils.bookmarks.mobileGuid) {
++        found.push(one);
++      }
++    });
++    return found;
++  },
++
++  /** Whether a tab's page is a bookmark. */
++  async say(tab) {
++    const browser = tabs.get(tab);
++    if (/^https?$/.test(browser?.currentURI.scheme)) {
++      const on = !!(await this.of(browser)).length;
++      control.send({ event: "starred", tab, on });
++    }
++  },
++
++  async toggle(tab) {
++    const browser = tabs.get(tab);
++    if (!browser) {
++      return;
++    }
++    const there = await this.of(browser);
++    for (const { guid } of there) {
++      await PlacesUtils.bookmarks.remove(guid);
++    }
++    if (!there.length) {
++      await PlacesUtils.bookmarks.insert({
++        parentGuid: PlacesUtils.bookmarks.mobileGuid,
++        url: browser.currentURI.spec,
++        title: browser.contentTitle,
++      });
++    }
++    await this.say(tab);
++    notice(there.length ? "Bookmark deleted" : "Bookmark added");
++  },
++};
++
++// The history.
++
++const visited = {
++  async rows(text) {
++    const db = await PlacesUtils.promiseDBConnection();
++    const found = await db.executeCached(
++      `SELECT url, IFNULL(title, ""), last_visit_date / 1000 FROM moz_places
++       WHERE last_visit_date NOT NULL AND hidden = 0
++         AND (instr(lower(title), :text) OR instr(lower(url), :text))
++       ORDER BY last_visit_date DESC LIMIT :most`,
++      { text, most: MOST }
++    );
++    const day = new Intl.DateTimeFormat(undefined, {
++      weekday: "long",
++      day: "numeric",
++      month: "long",
++    });
++    const time = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
++    const today = day.format(Date.now());
++    const rows = [];
++    let last = null;
++    for (const row of found) {
++      const [url, title, at] = [0, 1, 2].map(ix => row.getResultByIndex(ix));
++      const on = day.format(at);
++      if (on != last) {
++        last = on;
++        rows.push({ title: on == today ? "Today" : on, heading: true });
++      }
++      rows.push({
++        title: title || shortAddress(url),
++        detail: `${time.format(at)} · ${shortAddress(url)}`,
++        icon: "recent",
++        end: "close",
++        url,
++      });
++    }
++    return rows;
++  },
++
++  async tap({ url }, action) {
++    if (action == "open") {
++      openPage(url, "here");
++    } else {
++      await PlacesUtils.history.remove(url);
++      listChanged("history");
++    }
++  },
++};
++
++const LISTS = { downloads, bookmarks, history: visited };
++
++/** The list on screen: its name, what is looked for in it and its rows. */
++let listed = null;
++
++async function showList(list, text = "") {
++  listed = list && { list, text, rows: new Map() };
++  await sendList();
++}
++
++async function sendList() {
++  const showing = listed;
++  if (!showing) {
++    return;
++  }
++  const { list, text } = showing;
++  const rows = await LISTS[list].rows(text.trim().toLowerCase());
++  if (showing != listed) {
++    return;
++  }
++  showing.rows = new Map(rows.map((row, id) => [id, row]));
++  control.send({
++    event: "list",
++    list,
++    text,
++    rows: rows.map((row, id) => ({
++      id,
++      title: row.title.slice(0, 200),
++      detail: row.detail?.slice(0, 200),
++      icon: row.icon,
++      end: row.end,
++      progress: row.progress,
++      heading: row.heading,
++    })),
++  });
++}
++
++let listTimer = 0;
++
++/** What a list shows has changed. */
++function listChanged(list) {
++  if (listed?.list == list && !listTimer) {
++    listTimer = window.setTimeout(() => {
++      listTimer = 0;
++      sendList().catch(console.error);
++    }, LIST_EVERY);
++  }
++}
++
++async function rowTapped(id, action) {
++  const row = listed?.rows.get(id);
++  if (row) {
++    await LISTS[listed.list].tap(row, action);
++  }
++}
++
++// What happened, said for a few seconds.
++
++const notices = new Map();
++let noticed = 0;
++
++/** Says something, with a button that does `act` if there is one. */
++function notice(text, button, act) {
++  const id = ++noticed;
++  notices.clear();
++  notices.set(id, { text, act });
++  control.send({ event: "notice", id, text, button });
++}
++
++function noticePressed(id) {
++  const act = notices.get(id)?.act;
++  notices.delete(id);
++  return act?.();
++}
++
++function alertNotice(id) {
++  const said = notices.get(id);
++  if (!said) {
++    return;
++  }
++  const alert = Cc["@mozilla.org/alert-notification;1"].createInstance(
++    Ci.nsIAlertNotification
++  );
++  alert.init(
++    `denial-${id}`,
++    "",
++    Services.strings
++      .createBundle("chrome://branding/locale/brand.properties")
++      .GetStringFromName("brandShortName"),
++    said.text,
++    !!said.act
++  );
++  Cc["@mozilla.org/alerts-service;1"]
++    .getService(Ci.nsIAlertsService)
++    .showAlert(alert, (subject, topic) => {
++      if (topic == "alertclickcallback") {
++        said.act?.();
++      }
++    });
++}
+diff --git a/browser/denial/content/private.js b/browser/denial/content/private.js
+new file mode 100644
+index 0000000000..db85228abb
+--- /dev/null
++++ b/browser/denial/content/private.js
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++"use strict";
++
++// Firefox's own code looks in a <browser>'s window for these.
++for (const name of [
++  "FullScreen",
++  "PointerlockFsWarning",
++  "PopupNotifications",
++  "gBrowser",
++  "gReduceMotion",
++]) {
++  window[name] = window.parent[name];
++}
+diff --git a/browser/denial/content/private.xhtml b/browser/denial/content/private.xhtml
+new file mode 100644
+index 0000000000..e77b1432cb
+--- /dev/null
++++ b/browser/denial/content/private.xhtml
+@@ -0,0 +1,15 @@
++<?xml version="1.0"?>
++<!-- This Source Code Form is subject to the terms of the Mozilla Public
++   - License, v. 2.0. If a copy of the MPL was not distributed with this
++   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
++
++<?xml-stylesheet href="chrome://denial/content/window.css"?>
++
++<!-- The private tabs: a <browser> is private when what it is in is. -->
++<window
++  id="private-window"
++  xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
++>
++  <script src="chrome://denial/content/private.js" />
++  <stack class="tabs" flex="1" />
++</window>
+diff --git a/browser/denial/content/tools.js b/browser/denial/content/tools.js
+new file mode 100644
+index 0000000000..0e469759db
+--- /dev/null
++++ b/browser/denial/content/tools.js
+@@ -0,0 +1,228 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/**
++ * What can be done with a page: find something in it, have it as a computer
++ * gets it, share it, and what a finger held on a link or a picture offers.
++ *
++ * In:  {cmd: "find", tab, text, before} (again with the same text goes on to
++ *      the next one, or the one before; no text ends it),
++ *      {cmd: "desktop", tab, value}, {cmd: "share", tab}
++ * Out: {event: "found", tab, at, of}
++ */
++
++/* import-globals-from lists.js */
++/* import-globals-from window.js */
++
++"use strict";
++
++function find(tab, browser, text, before) {
++  const { finder } = browser;
++  if (!text) {
++    finder.highlight(false);
++    finder.removeSelection();
++    finder.onFindbarClose();
++    finder.removeResultListener(browser.denialFind);
++    browser.denialFind = null;
++    return;
++  }
++  if (!browser.denialFind) {
++    browser.denialFind = {
++      onFindResult({ searchString }) {
++        finder.requestMatchesCount(searchString, { linksOnly: false });
++      },
++      onHighlightFinished() {},
++      onMatchesCountResult({ current, total }) {
++        control.send({ event: "found", tab, at: current, of: total });
++      },
++    };
++    finder.addResultListener(browser.denialFind);
++    finder.onFindbarOpen();
++  }
++  if (browser.denialFind.text == text) {
++    finder.findAgain(text, before, false, false);
++    return;
++  }
++  browser.denialFind.text = text;
++  finder.caseSensitive = false;
++  finder.fastFind(text, false, false);
++  finder.highlight(true, text, false);
++}
++
++/** Has a tab's pages come as for a computer, or as for a phone. */
++function setDesktop(browser, on) {
++  const { appinfo } = Services;
++  const version = appinfo.version.split(".")[0];
++  browser.browsingContext.customUserAgent = on
++    ? `Mozilla/5.0 (X11; Linux x86_64; rv:${version}.0) Gecko/20100101 Firefox/${version}.0`
++    : "";
++  browser.browsingContext.forceDesktopViewport = on;
++}
++
++const { ContextMenuParent } = ChromeUtils.importESModule(
++  "resource:///actors/ContextMenuParent.sys.mjs"
++);
++
++ContextMenuParent.prototype.receiveMessage = function ({ data }) {
++  const browser = this.browsingContext.top.embedderElement;
++  if (gBrowser.selectedBrowser == browser) {
++    held(browser, this.manager, data).catch(console.error);
++  }
++};
++
++/** What a file whose address is all of it is saved as. */
++function nameInside(url) {
++  const type = url.match(/^data:([^;,]+)/)?.[1];
++  const known = Cc["@mozilla.org/mime;1"].getService(Ci.nsIMIMEService);
++  return type
++    ? `${type.split("/")[0]}.${known.getPrimaryExtension(type, "")}`
++    : null;
++}
++
++/** A finger was held on something in a page. */
++async function held(browser, page, { context, ...data }) {
++  const { onLink, linkURL, linkTextStr, onImage, mediaURL } = context;
++  const video = context.onVideo || context.onAudio;
++  const save = (url, referrer) => () =>
++    saveURL(
++      url,
++      null,
++      nameInside(url),
++      null,
++      false,
++      true,
++      E10SUtils.deserializeReferrerInfo(referrer),
++      page.cookieJarSettings,
++      null,
++      PrivateBrowsingUtils.isBrowserPrivate(browser),
++      page.documentPrincipal
++    );
++  const choices = [];
++  const isPage = /^https?:/.test(linkURL);
++  if (onLink) {
++    const said = linkTextStr.trim();
++    choices.push(
++      ...(isPage
++        ? addressChoices(linkURL, said == linkURL ? "" : said)
++        : [
++            [
++              "Copy",
++              "copy",
++              () => copy(linkURL.replace(/^(mailto|tel|sms):/, "")),
++            ],
++          ])
++    );
++    if (isPage) {
++      choices.push([
++        "Download link",
++        "save",
++        save(linkURL, data.linkReferrerInfo),
++      ]);
++    }
++  }
++  // Pictures and films a script put together are the page's alone.
++  if ((onImage || video) && /^(https?|data):/.test(mediaURL)) {
++    const what = onImage ? "image" : "media";
++    choices.push(
++      [`Open ${what} in new tab`, "image", () => openPage(mediaURL, "new")],
++      [`Save ${what}`, "save", save(mediaURL, data.referrerInfo)]
++    );
++    if (!mediaURL.startsWith("data:")) {
++      choices.push([`Copy ${what} link`, "copy", () => copy(mediaURL)]);
++    }
++  }
++  if (choices.length) {
++    const address = onLink ? linkURL : mediaURL;
++    await offer(
++      browser,
++      {
++        title:
++          (onLink && linkTextStr.trim()) ||
++          nameInside(address) ||
++          hostOf(address),
++        text: address.startsWith("data:") ? "" : shortAddress(address).slice(0, 300),
++      },
++      choices
++    );
++  }
++}
++
++// Links for other apps, such as a telephone number.
++
++const { nsContentDispatchChooser } = ChromeUtils.importESModule(
++  "resource://gre/modules/ContentDispatchChooser.sys.mjs"
++);
++
++/** Firefox says nothing of links it knows no app for: have it know these. */
++function knowAndroidLinks() {
++  const service = Cc["@mozilla.org/uriloader/handler-service;1"].getService(
++    Ci.nsIHandlerService
++  );
++  for (const scheme of ["intent", "market"]) {
++    if (!opensOutside(scheme)) {
++      const info = Cc["@mozilla.org/uriloader/external-protocol-service;1"]
++        .getService(Ci.nsIExternalProtocolService)
++        .getProtocolHandlerInfo(scheme);
++      const app = Cc["@mozilla.org/uriloader/web-handler-app;1"].createInstance(
++        Ci.nsIWebHandlerApp
++      );
++      app.name = "Android";
++      app.uriTemplate = "https://play.google.com/store/search?q=%s";
++      info.possibleApplicationHandlers.appendElement(app);
++      service.store(info);
++    }
++  }
++}
++
++/** Android's own links have the page to go to where there is no such app. */
++function insteadOf(uri) {
++  const { spec } = uri;
++  if (uri.schemeIs("market")) {
++    return spec.replace(/^market:\/\//, "https://play.google.com/store/apps/");
++  }
++  if (!uri.schemeIs("intent")) {
++    return null;
++  }
++  const [, address, extras] = spec.match(/^intent:(.*?)#Intent;(.*)$/) ?? [];
++  const extra = name =>
++    extras?.split(";").find(one => one.startsWith(`${name}=`))?.slice(name.length + 1);
++  const page = decodeURIComponent(extra("S.browser_fallback_url") ?? "");
++  const scheme = extra("scheme");
++  return page || (scheme && `${scheme}:${address}`);
++}
++
++nsContentDispatchChooser.prototype.handleURI = async function (
++  handler,
++  uri,
++  principal,
++  browsingContext
++) {
++  const browser = browsingContext?.top.embedderElement ?? gBrowser.selectedBrowser;
++  const instead = insteadOf(uri);
++  if (instead) {
++    uri = Services.io.newURI(instead);
++    if (/^https?$/.test(uri.scheme)) {
++      browser.loadURI(uri, { triggeringPrincipal: principal });
++      return;
++    }
++  }
++  if (!opensOutside(uri.scheme)) {
++    notice(`No app opens ${uri.scheme} links`);
++    return;
++  }
++  const { answer } = ask(browser, {
++    title: siteOf(principal),
++    text: "Open this link in another app?",
++    buttons: ["Open", null],
++  });
++  if ((await answer)?.button === 0) {
++    launch(uri.spec);
++  }
++};
++
++function opensOutside(scheme) {
++  return Cc["@mozilla.org/uriloader/external-protocol-service;1"]
++    .getService(Ci.nsIExternalProtocolService)
++    .externalProtocolHandlerExists(scheme);
++}
 diff --git a/browser/denial/content/window.css b/browser/denial/content/window.css
 new file mode 100644
-index 0000000000..ab09500798
+index 0000000000..9e4252657b
 --- /dev/null
 +++ b/browser/denial/content/window.css
 @@ -0,0 +1,10 @@
@@ -762,15 +1555,15 @@ index 0000000000..ab09500798
 +/* As the tabs of Firefox's own window: one that is not shown keeps its size,
 +   but is not drawn and takes no input. Only a style sheet may say so: a style
 +   attribute with it is ignored. */
-+#tabs > browser:not(.shown) {
++.tabs > browser:not(.shown) {
 +  -moz-subtree-hidden-only-visually: 1;
 +}
 diff --git a/browser/denial/content/window.js b/browser/denial/content/window.js
 new file mode 100644
-index 0000000000..e94265dbf0
+index 0000000000..3e5663d7f0
 --- /dev/null
 +++ b/browser/denial/content/window.js
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,583 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -781,13 +1574,16 @@ index 0000000000..e94265dbf0
 + * browser gives those it opens positive ones, and those a page opens get
 + * negative ones here.
 + *
-+ * In:  {cmd: "load", tab, text} (makes the tab if there is none),
++ * In:  {cmd: "load", tab, text, private, desktop} (makes the tab if there is
++ *      none),
 + *      {cmd: "select", tab} (null: none is on screen), {cmd: "close", tab},
++ *      {cmd: "hold", tab, value} (it is closed for now, or is not after all),
 + *      {cmd: "back" | "forward" | "reload" | "stop", tab},
 + *      {cmd: "preview", tab, path, scale},
 + *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"},
 + *      {cmd: "answer", ...} (see asks.js),
-+ *      {cmd: "leaveFullscreen"} (see fullscreen.js)
++ *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js
++ *      and tools.js
 + * Out: {event: "location", tab, url, back, forward}, {event: "title", tab, title},
 + *      {event: "loading", tab, on}, {event: "shown", tab},
 + *      {event: "preview", tab, path, width, height},
@@ -796,12 +1592,15 @@ index 0000000000..e94265dbf0
 + *      {event: "settings", engines, engine, strict, httpsOnly, version},
 + *      {event: "searched", text} (what was loaded is no address: it was
 + *      looked up), {event: "cleared"}, {event: "ask"}, {event: "unask"} (see
-+ *      asks.js), {event: "fullscreen"} (see fullscreen.js)
++ *      asks.js), {event: "fullscreen"} (see fullscreen.js), and those of
++ *      lists.js and tools.js
 + */
 +
 +/* import-globals-from asks.js */
 +/* import-globals-from fullscreen.js */
 +/* import-globals-from gbrowser.js */
++/* import-globals-from lists.js */
++/* import-globals-from tools.js */
 +
 +"use strict";
 +
@@ -809,6 +1608,10 @@ index 0000000000..e94265dbf0
 +  "moz-src:///toolkit/components/search/SearchService.sys.mjs"
 +);
 +const lazy = {};
++ChromeUtils.defineESModuleGetters(this, {
++  E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
++  PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
++});
 +ChromeUtils.defineESModuleGetters(lazy, {
 +  ContentBlockingPrefs:
 +    "moz-src:///browser/components/protections/ContentBlockingPrefs.sys.mjs",
@@ -881,14 +1684,21 @@ index 0000000000..e94265dbf0
 +
 +async function command(message) {
 +  const { cmd, tab, text, name, value, path, scale } = message;
-+  const browser = tabs.get(tab);
++  let browser = tabs.get(tab);
 +  switch (cmd) {
 +    case "load":
 +      if (!URL.canParse(text)) {
 +        // Words are looked up with the default search engine.
 +        await SearchService.init();
 +      }
-+      (tabs.get(tab) ?? addTab(tab)).fixupAndLoadURIString(text, {
++      browser = tabs.get(tab);
++      if (!browser) {
++        browser = await addTab(tab, { isPrivate: message.private });
++        if (message.desktop) {
++          setDesktop(browser, true);
++        }
++      }
++      browser.fixupAndLoadURIString(text, {
 +        loadFlags:
 +          nav.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP |
 +          nav.LOAD_FLAGS_FIXUP_SCHEME_TYPOS,
@@ -897,7 +1707,7 @@ index 0000000000..e94265dbf0
 +      if (tab === shown) {
 +        show(tab);
 +      }
-+      if (searchedFor(text)) {
++      if (!message.private && searchedFor(text)) {
 +        control.send({ event: "searched", text });
 +      }
 +      break;
@@ -906,6 +1716,9 @@ index 0000000000..e94265dbf0
 +      break;
 +    case "close":
 +      removeTab(tab);
++      break;
++    case "hold":
++      hold(browser, value);
 +      break;
 +    case "back":
 +      browser?.goBack();
@@ -937,6 +1750,37 @@ index 0000000000..e94265dbf0
 +    case "answer":
 +      answered(message);
 +      break;
++    case "find":
++      if (browser) {
++        find(tab, browser, text, message.before);
++      }
++      break;
++    case "desktop":
++      if (browser) {
++        setDesktop(browser, value);
++        browser.reload();
++      }
++      break;
++    case "share":
++      if (browser) {
++        await share(browser, browser.currentURI.spec, browser.contentTitle);
++      }
++      break;
++    case "list":
++      await showList(message.list, text);
++      break;
++    case "row":
++      await rowTapped(message.id, message.action);
++      break;
++    case "star":
++      await bookmarks.toggle(tab);
++      break;
++    case "noticed":
++      await noticePressed(message.id);
++      break;
++    case "alert":
++      alertNotice(message.id);
++      break;
 +    case "clear":
 +      Services.clearData.deleteData(
 +        Ci.nsIClearDataService.CLEAR_COOKIES_AND_SITE_DATA |
@@ -967,8 +1811,41 @@ index 0000000000..e94265dbf0
 +  return browser?.denialTab?.number;
 +}
 +
-+function addTab(tab, openWindowInfo = null) {
-+  const browser = document.createXULElement("browser");
++/** Where the private tabs are while there are any: a window in ours. */
++let privatePlace = null;
++
++/**
++ * Makes the place for a private tab. Firefox forgets what private tabs did
++ * when the last of them goes, and this with it.
++ */
++async function makePrivatePlace() {
++  privatePlace ??= new Promise(resolve => {
++    const frame = document.createXULElement("browser");
++    frame.setAttribute("disablehistory", "true");
++    frame.className = "place";
++    document.querySelector(".tabs").append(frame);
++    // Only before it has a page.
++    frame.browsingContext.usePrivateBrowsing = true;
++    frame.addEventListener("load", () => resolve(frame), {
++      capture: true,
++      once: true,
++    });
++    frame.setAttribute("src", "chrome://denial/content/private.xhtml");
++  });
++  return privatePlace;
++}
++
++/** Makes a tab, waiting for the place of a private one if need be. */
++function addTab(tab, { isPrivate }) {
++  return isPrivate
++    ? makePrivatePlace().then(({ contentDocument }) =>
++        makeTab(tab, contentDocument)
++      )
++    : makeTab(tab, document);
++}
++
++function makeTab(tab, place, openWindowInfo = null) {
++  const browser = place.createXULElement("browser");
 +  for (const [name, value] of Object.entries({
 +    type: "content",
 +    nodefaultsrc: "true",
@@ -985,7 +1862,7 @@ index 0000000000..e94265dbf0
 +  }
 +  browser.denialTab = tabElement(tab, browser);
 +  tabs.set(tab, browser);
-+  document.getElementById("tabs").appendChild(browser);
++  place.querySelector(".tabs").append(browser);
 +  // The browser holds it weakly.
 +  browser.denialProgress = progress(tab, browser);
 +  browser.addProgressListener(
@@ -1039,7 +1916,25 @@ index 0000000000..e94265dbf0
 +  dropAsks(browser);
 +  browser.removeProgressListener(browser.denialProgress);
 +  browser.denialTab.remove();
++  const place = browser.ownerDocument;
 +  browser.remove();
++  if (place != document && !place.querySelector("browser")) {
++    privatePlace?.then(frame => frame.remove());
++    privatePlace = null;
++  }
++}
++
++/** A tab is closed, but may come back for a moment. */
++function hold(browser, on) {
++  if (!browser) {
++    return;
++  }
++  if (on) {
++    dropAsks(browser);
++    browser.browsingContext.mediaController?.mute();
++  } else {
++    browser.browsingContext.mediaController?.unmute();
++  }
 +}
 +
 +/** Shows a tab, and says so once there is something of it to see. */
@@ -1055,6 +1950,12 @@ index 0000000000..e94265dbf0
 +    browser.docShellIsActive = selected;
 +  }
 +  const browser = tabs.get(tab);
++  privatePlace?.then(frame => {
++    frame.classList.toggle(
++      "shown",
++      browser?.ownerDocument == frame.contentDocument
++    );
++  });
 +  if (!browser) {
 +    return;
 +  }
@@ -1135,6 +2036,7 @@ index 0000000000..e94265dbf0
 +          back: browser.canGoBack,
 +          forward: browser.canGoForward,
 +        });
++        bookmarks.say(tab).catch(console.error);
 +      }
 +    },
 +
@@ -1171,7 +2073,9 @@ index 0000000000..e94265dbf0
 +      throw Components.Exception("No printing", Cr.NS_ERROR_ABORT);
 +    }
 +    const tab = --opened;
-+    const browser = addTab(tab, openWindowInfo);
++    // A private tab's are private.
++    const place = tabs.get(from)?.ownerDocument ?? document;
++    const browser = makeTab(tab, place, openWindowInfo);
 +    control.send({ event: "opened", tab, from });
 +    return browser;
 +  },
@@ -1223,6 +2127,7 @@ index 0000000000..e94265dbf0
 +    events: {
 +      pointerdown: { capture: true, passive: true, mozSystemGroup: true },
 +      resize: { capture: true, mozSystemGroup: true },
++      contextmenu: { mozSystemGroup: true },
 +    },
 +  },
 +  allFrames: true,
@@ -1235,15 +2140,19 @@ index 0000000000..e94265dbf0
 +  () => {
 +    window.browserDOMWindow = pageOpener;
 +    control = new Control(window.arguments[0]);
++    ChromeUtils.idleDispatch(() => {
++      downloads.start().catch(console.error);
++      knowAndroidLinks();
++    });
 +  },
 +  { once: true }
 +);
 diff --git a/browser/denial/content/window.xhtml b/browser/denial/content/window.xhtml
 new file mode 100644
-index 0000000000..afef852b4a
+index 0000000000..6c71fea889
 --- /dev/null
 +++ b/browser/denial/content/window.xhtml
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,35 @@
 +<?xml version="1.0"?>
 +<!-- This Source Code Form is subject to the terms of the Mozilla Public
 +   - License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -1265,8 +2174,11 @@ index 0000000000..afef852b4a
 +  <script src="chrome://denial/content/asks.js" />
 +  <script src="chrome://denial/content/fullscreen.js" />
 +  <script src="chrome://denial/content/gbrowser.js" />
++  <script src="chrome://denial/content/lists.js" />
++  <script src="chrome://global/content/contentAreaUtils.js" />
++  <script src="chrome://denial/content/tools.js" />
 +  <script src="chrome://denial/content/window.js" />
-+  <stack id="tabs" flex="1" />
++  <stack class="tabs" flex="1" />
 +  <box id="tabbrowser-tabs" hidden="true" />
 +  <!-- Buttons Firefox's own code turns on and off. -->
 +  <box hidden="true">
@@ -1333,10 +2245,10 @@ index 0000000000..26317c0d1d
 +pref("media.videocontrols.picture-in-picture.enabled", false);
 diff --git a/browser/denial/jar.mn b/browser/denial/jar.mn
 new file mode 100644
-index 0000000000..ab9e38c3c2
+index 0000000000..09a81afdb6
 --- /dev/null
 +++ b/browser/denial/jar.mn
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,18 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -1348,6 +2260,10 @@ index 0000000000..ab9e38c3c2
 +    content/denial/DenialParent.sys.mjs (content/DenialParent.sys.mjs)
 +    content/denial/fullscreen.js  (content/fullscreen.js)
 +    content/denial/gbrowser.js    (content/gbrowser.js)
++    content/denial/lists.js       (content/lists.js)
++    content/denial/private.js     (content/private.js)
++    content/denial/private.xhtml  (content/private.xhtml)
++    content/denial/tools.js       (content/tools.js)
 +    content/denial/window.css     (content/window.css)
 +    content/denial/window.xhtml   (content/window.xhtml)
 +    content/denial/window.js      (content/window.js)

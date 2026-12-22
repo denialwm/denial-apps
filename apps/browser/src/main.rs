@@ -1,9 +1,13 @@
 mod browser;
+mod default;
 mod engine;
+mod find;
 mod hero;
 mod home;
 mod instance;
+mod lists;
 mod menu;
+mod notice;
 mod page;
 mod preview;
 mod searches;
@@ -24,12 +28,13 @@ use gpui_platform::application;
 use zbus::fdo::RequestNameFlags;
 
 use crate::browser::{Back, Browser};
-use crate::instance::{InstanceProxy, Opener};
+use crate::instance::{InstanceProxy, Opener, Request};
 
 /// How long a browser that is quitting may hold up the next one.
 const QUITS_WITHIN: Duration = Duration::from_secs(6);
 
 fn main() {
+    let address = std::env::args().nth(1).map(address).unwrap_or_default();
     denial_look::words::register_chinese(words::CHINESE);
     let (opener, opens) = async_channel::unbounded();
     let start = Instant::now();
@@ -37,7 +42,7 @@ fn main() {
     let _bus = loop {
         match future::block_on(claim(opener.clone())) {
             Ok(bus) => break Some(bus),
-            Err(zbus::Error::NameTaken) => match forward() {
+            Err(zbus::Error::NameTaken) => match forward(&address) {
                 Ok(()) => return,
                 // It is quitting, and its Firefox still has the profile.
                 Err(_) if start.elapsed() < QUITS_WITHIN => {
@@ -80,8 +85,8 @@ fn main() {
                     app_id: Some(instance::NAME.into()),
                     ..Default::default()
                 },
-                |window, cx| {
-                    let browser = cx.new(|cx| Browser::new(window, cx));
+                move |window, cx| {
+                    let browser = cx.new(|cx| Browser::new(&address, window, cx));
                     let closing = browser.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {
                         let _ = closing.update(cx, |browser, cx| browser.close(cx));
@@ -98,8 +103,11 @@ fn main() {
                         window.focus(&view.focus_handle(cx), cx);
                     })
                     .unwrap();
-                while let Ok(token) = opens.recv().await {
-                    let shown = window.update(cx, |_, window, _| {
+                while let Ok(Request { token, address }) = opens.recv().await {
+                    let shown = window.update(cx, |browser, window, cx| {
+                        if !address.is_empty() {
+                            browser.open_from_outside(&address, window, cx);
+                        }
                         if token.is_empty() {
                             window.activate_window();
                         } else {
@@ -125,7 +133,7 @@ fn main() {
 
 /// Serves `Opener` and takes Browser' bus name, or fails with NameTaken
 /// while another Browser runs.
-async fn claim(opener: async_channel::Sender<String>) -> zbus::Result<zbus::Connection> {
+async fn claim(opener: async_channel::Sender<Request>) -> zbus::Result<zbus::Connection> {
     let bus = zbus::connection::Builder::session()?
         .serve_at(instance::PATH, Opener(opener))?
         .build()
@@ -136,11 +144,20 @@ async fn claim(opener: async_channel::Sender<String>) -> zbus::Result<zbus::Conn
     Ok(bus)
 }
 
-/// Hands this start's activation token to the running Browser.
-fn forward() -> zbus::Result<()> {
+/// What the browser was started with, as Firefox opens it: a file by its
+/// address.
+fn address(argument: String) -> String {
+    match std::path::absolute(&argument) {
+        Ok(path) if path.is_file() => format!("file://{}", path.display()),
+        _ => argument,
+    }
+}
+
+/// Hands this start's activation token and address to the running Browser.
+fn forward(address: &str) -> zbus::Result<()> {
     let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
     future::block_on(async {
         let bus = zbus::Connection::session().await?;
-        InstanceProxy::new(&bus).await?.open(&token).await
+        InstanceProxy::new(&bus).await?.open(&token, address).await
     })
 }

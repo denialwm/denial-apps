@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use crate::browser::Browser;
+use crate::engine::List;
 
 /// How long it takes to appear, and how far it drops meanwhile.
 pub const APPEAR: u64 = 140;
@@ -28,7 +29,16 @@ pub enum Choice {
     Forward,
     Reload,
     Stop,
+    Star,
+    Unstar,
+    Share,
     NewTab,
+    PrivateTab,
+    Reopen,
+    List(List),
+    Find,
+    DesktopSite,
+    PhoneSite,
     Settings,
 }
 
@@ -39,7 +49,18 @@ impl Choice {
             Choice::Forward => ("Forward", Icon::Chevron),
             Choice::Reload => ("Reload", Icon::Retry),
             Choice::Stop => ("Stop", Icon::Close),
+            Choice::Star => ("Add bookmark", Icon::Star),
+            Choice::Unstar => ("Delete bookmark", Icon::Starred),
+            Choice::Share => ("Share", Icon::Share),
             Choice::NewTab => ("New tab", Icon::Plus),
+            Choice::PrivateTab => ("New private tab", Icon::Private),
+            Choice::Reopen => ("Reopen closed tab", Icon::Retry),
+            Choice::List(List::Bookmarks) => ("Bookmarks", Icon::Star),
+            Choice::List(List::History) => ("History", Icon::Recent),
+            Choice::List(List::Downloads) => ("Downloads", Icon::Update),
+            Choice::Find => ("Find in page", Icon::Search),
+            Choice::DesktopSite => ("Desktop site", Icon::Computer),
+            Choice::PhoneSite => ("Phone site", Icon::Phone),
             Choice::Settings => ("Settings", Icon::Settings),
         }
     }
@@ -50,8 +71,10 @@ pub struct Menu {
     pub font: Font,
     pub browser: WeakEntity<Browser>,
     pub parent: AnyWindowHandle,
-    /// Each choice and whether it does anything now.
-    pub choices: Vec<(Choice, bool)>,
+    /// Side by side at the top: each choice and whether it does anything now.
+    pub buttons: Vec<(Choice, bool)>,
+    /// Under them.
+    pub choices: Vec<Choice>,
     /// The status bar's height, which the button is under.
     pub status_top: f32,
     pub appeared: Tween,
@@ -94,30 +117,51 @@ impl Menu {
         });
     }
 
-    fn row(&self, choice: Choice, on: bool, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    fn button(&self, choice: Choice, on: bool, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let (label, glyph) = choice.face();
-        let foreground = self.look.palette.foreground;
-        let text = if on {
-            solid(foreground)
+        let foreground = color(self.look.palette.foreground, if on { 1.0 } else { 0.35 });
+        let button = div()
+            .id(SharedString::from(label))
+            .size(px(TOUCH))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(control_radius(&self.look))
+            .child(icon(glyph, px(20.), foreground));
+        if on {
+            self.chooses(button, choice, cx)
         } else {
-            color(foreground, 0.35)
-        };
+            button
+        }
+    }
+
+    fn row(&self, choice: Choice, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let (label, glyph) = choice.face();
+        let foreground = solid(self.look.palette.foreground);
         let row = div()
             .id(SharedString::from(label))
             .h(px(TOUCH))
             .flex()
             .items_center()
             .gap(px(14.))
-            .pl(px(12.))
+            .pl(px(14.))
             .pr(px(20.))
             .rounded(control_radius(&self.look))
-            .text_color(text)
-            .child(icon(glyph, px(20.), text))
+            .text_color(foreground)
+            .child(icon(glyph, px(20.), foreground))
             .child(div().flex_1().child(say(label)));
-        if !on {
-            return row;
-        }
-        row.cursor_pointer()
+        self.chooses(row, choice, cx)
+    }
+
+    fn chooses(
+        &self,
+        element: Stateful<gpui::Div>,
+        choice: Choice,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let foreground = self.look.palette.foreground;
+        element
+            .cursor_pointer()
             .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
             .on_click(cx.listener(move |_, _, window, cx| {
                 cx.defer_in(window, move |this: &mut Self, _, cx| {
@@ -136,7 +180,13 @@ impl Render for Menu {
             .choices
             .clone()
             .into_iter()
-            .map(|(choice, on)| self.row(choice, on, cx))
+            .map(|choice| self.row(choice, cx))
+            .collect();
+        let buttons: Vec<_> = self
+            .buttons
+            .clone()
+            .into_iter()
+            .map(|(choice, on)| self.button(choice, on, cx))
             .collect();
         let edge = (GROUP_HEIGHT - TOUCH) / 2.0;
         div()
@@ -172,6 +222,7 @@ impl Render for Menu {
                     ))
                     .shadow(shadow(&self.look))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(div().flex().justify_between().gap(px(4.)).children(buttons))
                     .children(rows),
             )
     }

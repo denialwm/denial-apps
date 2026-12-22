@@ -8,14 +8,15 @@ arch=(aarch64)
 license=(GPL-3.0-or-later MPL-2.0)
 options=(!strip !debug)
 depends=(glibc gcc-libs libxkbcommon wayland vulkan-icd-loader fontconfig gtk3 dbus alsa-lib)
-optdepends=('ffmpeg: video and audio')
+optdepends=('ffmpeg: video and audio'
+            'xdg-utils: being the default browser')
 
 package() {
   local app=$startdir/.. lib=$pkgdir/usr/lib/denial-browser
   install -Dm755 "$_browser" "$lib/browser"
   cp -a "$_firefox" "$lib/firefox"
   install -Dm644 "$app/org.denialwm.Browser.desktop" "$pkgdir/usr/share/applications/org.denialwm.Browser.desktop"
-  sed -i 's|^Exec=.*|Exec=/usr/lib/denial-browser/browser|' "$pkgdir/usr/share/applications/org.denialwm.Browser.desktop"
+  sed -i 's|^Exec=.*|Exec=/usr/lib/denial-browser/browser %u|' "$pkgdir/usr/share/applications/org.denialwm.Browser.desktop"
   install -Dm644 "$app/org.denialwm.Browser.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/org.denialwm.Browser.png"
   install -Dm644 "$app/../../LICENSE.md" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.md"
 }

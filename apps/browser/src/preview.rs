@@ -39,15 +39,18 @@ pub fn take(path: &Path, width: u32, height: u32) -> io::Result<Arc<RenderImage>
     picture(width, height, pixels).ok_or_else(|| io::Error::other("a preview cut short"))
 }
 
-/// The card's picture of a whole one, kept under `key` for the next time.
-pub fn card(whole: &RenderImage, key: u64) -> Option<Arc<RenderImage>> {
+/// The card's picture of a whole one, kept under `key` for the next time if
+/// there is one.
+pub fn card(whole: &RenderImage, key: Option<u64>) -> Option<Arc<RenderImage>> {
     let size = whole.size(0);
     let (width, height) = (size.width.0 as u32, size.height.0 as u32);
     let bgra =
         image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(width, height, whole.as_bytes(0)?)?;
     let across = CARD.min(width);
     let small = image::imageops::thumbnail(&bgra, across, (height * across / width).max(1));
-    if let Err(error) = keep(&small, key) {
+    if let Some(key) = key
+        && let Err(error) = keep(&small, key)
+    {
         eprintln!("browser: keeping a preview: {error}");
     }
     let (width, height) = small.dimensions();

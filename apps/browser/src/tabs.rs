@@ -26,6 +26,12 @@ pub struct Tab {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub loading: bool,
+    /// Nothing of it is kept.
+    pub private: bool,
+    /// It asks for the pages of a computer.
+    pub desktop: bool,
+    /// Its page is a bookmark.
+    pub starred: bool,
     /// Firefox has it. One of the last time, or one whose process died,
     /// has only its address.
     pub live: bool,
@@ -59,6 +65,9 @@ impl Tab {
             can_go_back: false,
             can_go_forward: false,
             loading: false,
+            private: false,
+            desktop: false,
+            starred: false,
             live: false,
             opener: None,
             preview: None,
@@ -77,7 +86,9 @@ impl Tab {
 
     /// Its page's title, or where it is until the page has one.
     pub fn name(&self) -> SharedString {
-        if self.at_home {
+        if self.at_home && self.private {
+            say("Private tab")
+        } else if self.at_home {
             say("New tab")
         } else if self.title.is_empty() {
             self.host.clone()
@@ -129,7 +140,7 @@ fn parse(text: &str) -> Vec<Tab> {
 pub fn saved(tabs: &[Tab]) -> String {
     let tabs: Vec<_> = tabs
         .iter()
-        .filter(|tab| !tab.at_home && !tab.url.is_empty())
+        .filter(|tab| !tab.at_home && !tab.url.is_empty() && !tab.private)
         .map(|tab| json!({ "url": tab.url, "title": tab.title.as_ref(), "key": tab.key }))
         .collect();
     Value::from(tabs).to_string()
