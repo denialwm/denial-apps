@@ -54,6 +54,9 @@ pref("extensions.formautofill.addresses.enabled", false);
 pref("extensions.formautofill.creditCards.enabled", false);
 pref("browser.chrome.site_icons", false);
 pref("browser.sessionstore.resume_from_crash", false);
+// After a few starts that were cut short Firefox asks about its safe mode, in a
+// window that nobody sees.
+pref("toolkit.startup.max_resumed_crashes", -1);
 pref("browser.ml.enable", false);
 pref("browser.newtabpage.enabled", false);
 pref("accessibility.force_disabled", 1);

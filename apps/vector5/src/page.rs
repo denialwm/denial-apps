@@ -107,6 +107,7 @@ enum Command {
 /// The holder's place among our window's surfaces, once it has one.
 struct Stacking {
     host: Host,
+    holder: client::ObjectId,
     subsurface: client::ObjectId,
     window: client::ObjectId,
 }
@@ -121,6 +122,7 @@ pub struct Page {
     shown: bool,
     stacking: Arc<OnceLock<Stacking>>,
     covered: bool,
+    shifted: i32,
     keys_kept: bool,
     pressed: Arc<Mutex<Pointed>>,
 }
@@ -178,6 +180,7 @@ impl Page {
             shown: false,
             stacking,
             covered: false,
+            shifted: 0,
             keys_kept: false,
             pressed,
         })
@@ -204,6 +207,7 @@ impl Page {
         let Rect {
             x: left, y: top, ..
         } = self.placed;
+        let top = top + self.shifted;
         Some((left as f32 + x as f32, top as f32 + y as f32))
     }
 
@@ -227,6 +231,31 @@ impl Page {
         let request = message(stacking.subsurface.clone(), opcode, [window]);
         if let Err(error) = stacking.host.send_request(request, None, None) {
             eprintln!("vector5: moving the page: {error}");
+        }
+    }
+
+    /// Moves the page by `y` from where `place` puts it. As with `cover`, the
+    /// change is the window's next frame's, so what is drawn there moves with
+    /// it.
+    pub fn shift(&mut self, y: i32) {
+        if self.shifted == y {
+            return;
+        }
+        let Some(stacking) = self.stacking.get() else {
+            return;
+        };
+        self.shifted = y;
+        let place = [Argument::Int(0), Argument::Int(y)];
+        // Denial's Smithay has a subsurface's place change with its own commit,
+        // not with its parent's.
+        let requests = [
+            message(stacking.subsurface.clone(), 1, place), // set_position
+            message(stacking.holder.clone(), 6, []),        // commit
+        ];
+        for request in requests {
+            if let Err(error) = stacking.host.send_request(request, None, None) {
+                eprintln!("vector5: moving the page: {error}");
+            }
         }
     }
 
@@ -1126,6 +1155,7 @@ fn run(
     let subsurface = make_holder(&mut display, &window, &names)?;
     let _ = place.stacking.set(Stacking {
         host: host.clone(),
+        holder: display.holder.clone(),
         subsurface,
         window,
     });

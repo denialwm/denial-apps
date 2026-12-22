@@ -22,6 +22,7 @@ pub struct Find {
 
 impl Browser {
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_bar(false, cx);
         let field = cx.new(|cx| TextInput::new(say("Find in page"), &self.look, 1, cx));
         let subscriptions = [
             cx.observe(&field, |this, field, cx| {

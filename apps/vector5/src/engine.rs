@@ -101,6 +101,14 @@ pub enum Event {
         text: SharedString,
         button: Option<SharedString>,
     },
+    /// A finger scrolled a tab's page on, which has the bar go `away`, or
+    /// back.
+    Scrolled {
+        tab: i64,
+        away: bool,
+    },
+    /// A tab's page is drawn at the greater height it was given.
+    Grown(i64),
     /// Firefox is gone.
     Stopped,
 }
@@ -473,9 +481,10 @@ fn launch(sockets: &Sockets, phone: bool) -> io::Result<Child> {
     let program = program()?;
     let mut command = Command::new(&program);
     // Firefox keeps what it made of its scripts until its version changes.
-    // Ours are among them, and change without it.
+    // Ours are among them, and change without it. When the file was put there
+    // tells: its own date is the commit's, also for a build of changes to it.
     let scripts = std::fs::metadata(program.with_file_name("browser/omni.ja"))?
-        .mtime()
+        .ctime()
         .to_string();
     let known = profile.join("denial-scripts");
     if std::fs::read_to_string(&known).ok().as_ref() != Some(&scripts) {
@@ -588,6 +597,11 @@ fn parse(line: &str) -> Option<Event> {
             on: on("on")?,
         },
         "shown" => Event::Shown(tab()?),
+        "scrolled" => Event::Scrolled {
+            tab: tab()?,
+            away: on("away")?,
+        },
+        "grown" => Event::Grown(tab()?),
         "opened" => Event::Opened {
             tab: tab()?,
             from: value["from"].as_i64(),

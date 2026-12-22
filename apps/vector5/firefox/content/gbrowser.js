@@ -115,6 +115,11 @@ window.gBrowser = new (class extends EventTarget {
     }
   }
 
+  /** Hands on what DenialChild saw in a tab's page. */
+  pageSays(browser, name, data) {
+    control.send({ event: name, tab: tabOf(browser), ...data });
+  }
+
   getIcon() {
     return null;
   }

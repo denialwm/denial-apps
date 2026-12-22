@@ -12,17 +12,22 @@ to `~/.local/share/vector5`.
   Firefox starts behind it.
 - **Page**: the address in the same bar, and Firefox's page from there down
   to the window's edge. A tap on the address goes back to the search field
-  with the address in it, selected, so typing replaces it.
+  with the address in it, selected, so typing replaces it. On a phone the bar
+  goes up out of sight as the page is scrolled on, which gets its room, and
+  comes back as it is scrolled back or another page loads.
 - **Tabs**: a card each with a picture of its page, from the button with
   their number. The page shrinks into its card and grows out of it. A new
   tab is empty and shows the home; what a page opens in a new tab or window
   gets a tab. All but the empty ones are kept in
   `~/.local/share/vector5/tabs.json` while the browser is closed,
   their pictures in `previews/` beside it, and one of the last time loads
-  when it is first shown.
-- **Menu**: back, forward, reload or stop, a star, share, new tab, private
-  tab, the lists below, find in page, desktop site and settings, from the
-  three dots.
+  when it is first shown. When one is closed or comes back the others move to
+  their new places.
+- **Menu**: a sheet of frosted glass from the three dots, that a finger drags
+  down again: the page's name, a star, share, back, forward, reload or stop,
+  find in page, new tab, private tab, the lists below, settings, desktop site
+  and the tab that was closed last. In a wide window it is a menu under the
+  button.
 - **Lists**: bookmarks, history, downloads, passwords and extensions, each
   with a search. The first extension offered is uBlock Origin.
 - **Questions**: a dropdown's options, a page's dialogs, sign-ins,
@@ -78,11 +83,24 @@ for on to Denial over GPUI's own connection, object for object, so buffers,
 touches, keys and text input go straight through and nothing is copied. Only
 Firefox's window is answered there: it becomes a subsurface of ours, under
 the bar. That surface lies over ours, so the page is hidden while the home,
-the tabs or the settings show, and the menu is a popup window (`src/menu.rs`).
+the tabs or the settings show. A sheet (`src/sheet.rs`) or the menu
+(`src/tray.rs`) has the page lie under our window instead, and since no blur of
+ours reaches another surface, its frost is a small blurred picture of the page,
+painted right over what it is of. A wide window's menu is a popup window
+(`src/menu.rs`).
 The zoom to and from a card (`src/hero.rs`) moves a picture of the page that
 Firefox draws as the finger comes down on the tabs button (`src/preview.rs`);
 the page and its picture change places under each other, a frame apart, so
-nothing blinks. Where Firefox waits for an answer of Denial's,
+nothing blinks. The settings and the lists push such a picture out the same way
+as they come in from the side (`src/slide.rs`).
+
+A phone's page says once a drag which way it is scrolled
+(`firefox/content/DenialChild.sys.mjs`). For the bar to go, the page first gets
+the bar's height more, below the window's edge, and once Firefox drew that the
+page and the bar move up together in our own frames; the way back is the
+reverse. So a page is laid out once each way, and never while it moves.
+
+Where Firefox waits for an answer of Denial's,
 such as which GPU to draw with, the answer goes on before Firefox's sync is
 answered: without that it draws on the CPU.
 

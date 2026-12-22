@@ -86,14 +86,54 @@ impl Browser {
             move |this, row, window, cx| {
                 let first = row * columns;
                 let last = (first + columns).min(this.tabs.len());
+                // From one card to the next, and from a row to the next.
+                let across = f32::from(window.viewport_size().width) - 2.0 * CONTENT_EDGE;
+                let right = (across + ISLAND_GAP) / columns as f32;
+                let down = HEADER + height + EDGE + ISLAND_GAP;
+                let shuffle = this.shuffle.as_ref();
+                let gone = shuffle.and_then(|shuffle| {
+                    let (at, tab) = shuffle
+                        .gone
+                        .as_ref()
+                        .filter(|(at, _)| at / columns == row)?;
+                    let fades = (1.0 - (1.0 - shuffle.left()) * 2.0).max(0.0);
+                    let card = this.card(tab, height, window, cx);
+                    let place = div()
+                        .absolute()
+                        .left(px((at % columns) as f32 * right))
+                        .w(px(right - ISLAND_GAP));
+                    Some(place.opacity(fades).child(card))
+                });
                 if first >= last {
-                    return Item::None;
+                    // A row whose cards went up closes with them.
+                    let Some(shuffle) = shuffle else {
+                        return Item::None;
+                    };
+                    let high = (down * shuffle.left() - ISLAND_GAP).max(0.0);
+                    return Item::apart(div().relative().h(px(high)).children(gone));
                 }
                 let cards: Vec<_> = this.tabs[first..last]
                     .iter()
-                    .map(|tab| this.card(tab, height, window, cx))
+                    .map(|tab| {
+                        let card = this.card(tab, height, window, cx);
+                        let Some(shuffle) = shuffle else {
+                            return card;
+                        };
+                        let place = div().relative();
+                        match shuffle.offset(tab.id) {
+                            Some((x, y)) => place.left(px(x * right)).top(px(y * down)),
+                            None => place.opacity(1.0 - shuffle.left()),
+                        }
+                        .child(card)
+                        .into_any_element()
+                    })
                     .collect();
-                Item::apart(grid_row(columns, ISLAND_GAP, cards))
+                Item::apart(
+                    div()
+                        .relative()
+                        .children(gone)
+                        .child(grid_row(columns, ISLAND_GAP, cards)),
+                )
             },
         )
         .into_any_element()

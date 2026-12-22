@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use denial_look::floating;
 use gpui::RenderImage;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, Frame, RgbImage, RgbaImage};
@@ -54,6 +55,26 @@ pub fn card(whole: &Arc<RenderImage>) -> Option<Arc<RenderImage>> {
     let small = image::imageops::thumbnail(&bgra, across, (height * across / width).max(1));
     let (width, height) = small.dimensions();
     picture(width, height, small.into_raw())
+}
+
+/// What is seen of a page through frosted glass: a small picture of a whole
+/// one, `across` lp wide on screen, blurred as `floating::BACKDROP_BLUR` blurs
+/// what is in our own window. The page is in another surface, which no blur of
+/// ours reaches.
+pub fn frost(whole: &Arc<RenderImage>, across: f32) -> Option<Arc<RenderImage>> {
+    /// How many lp a pixel of it covers: no more than the blur leaves.
+    const COVERS: f32 = 5.0;
+    let size = whole.size(0);
+    let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+    let bgra =
+        image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(width, height, whole.as_bytes(0)?)?;
+    let small = ((across / COVERS) as u32).clamp(1, width.max(1));
+    let high = (height * small / width.max(1)).max(1);
+    let small = image::imageops::thumbnail(&bgra, small, high);
+    // The radius is two standard deviations.
+    let blurred = image::imageops::blur(&small, floating::BACKDROP_BLUR / 2.0 / COVERS);
+    let (width, height) = blurred.dimensions();
+    picture(width, height, blurred.into_raw())
 }
 
 /// Keeps `image` on disk under `key` for the next launch.

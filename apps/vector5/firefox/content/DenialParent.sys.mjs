@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 export class DenialParent extends JSWindowActorParent {
-  receiveMessage({ name }) {
+  receiveMessage({ name, data }) {
     const browser = this.browsingContext?.top.embedderElement;
     if (browser?.documentGlobal.gBrowser?.selectedBrowser != browser) {
       return;
@@ -11,6 +11,10 @@ export class DenialParent extends JSWindowActorParent {
     switch (name) {
       case "focus":
         browser.focus();
+        break;
+      case "scrolled":
+      case "grown":
+        browser.documentGlobal.gBrowser.pageSays(browser, name, data);
         break;
       // A field in a frame may be in another process than the page.
       case "shrunk":

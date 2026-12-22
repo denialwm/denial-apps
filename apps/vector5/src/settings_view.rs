@@ -228,7 +228,7 @@ impl Browser {
             .child(end.flex_none())
     }
 
-    fn toggle(&self, on: bool) -> Div {
+    pub(crate) fn toggle(&self, on: bool) -> Div {
         let (track, knob) = if on {
             (solid(self.look.accent), self.look.on_accent)
         } else {
@@ -245,7 +245,7 @@ impl Browser {
             .child(div().size(px(20.)).rounded_full().bg(solid(knob)))
     }
 
-    pub(crate) fn clear_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn clear_dialog(&self, up: f32, cx: &mut Context<Self>) -> AnyElement {
         let foreground = solid(self.look.palette.foreground);
         let button = |id: &'static str, label, fill: Hsla, text: Hsla| {
             div()
@@ -264,7 +264,10 @@ impl Browser {
         };
         let cancel = button("cancel", "Cancel", control_fill(&self.look), foreground).on_click(
             cx.listener(|this, _, _, cx| {
-                this.clearing = Clearing::No;
+                // On its way out it is no longer asked.
+                if this.clearing == Clearing::Asked {
+                    this.clearing = Clearing::No;
+                }
                 cx.notify();
             }),
         );
@@ -274,14 +277,21 @@ impl Browser {
             solid(self.look.accent),
             solid(self.look.on_accent),
         )
-        .on_click(cx.listener(|this, _, _, cx| this.clear_data(cx)));
-        modal_layer(motion::DIM_ALPHA)
+        .on_click(cx.listener(|this, _, _, cx| {
+            if this.clearing == Clearing::Asked {
+                this.clear_data(cx);
+            }
+        }));
+        modal_layer(motion::DIM_ALPHA * up)
             .flex()
             .items_center()
             .justify_center()
             .p(px(24.))
             .child(
                 modal_island(&self.look)
+                    .relative()
+                    .top(px((1.0 - up) * motion::IN_RISE))
+                    .opacity(up)
                     .w_full()
                     .max_w(px(420.))
                     .p(px(PAD))

@@ -1,5 +1,5 @@
-//! The three-dot menu: a popup window over the whole browser, with the menu
-//! under the button. Firefox's page lies over our window, and only a popup
+//! The three-dot menu of a wide window: a popup window over the whole browser,
+//! with the menu under the button. On a phone it is a sheet (`tray`). Firefox's page lies over our window, and only a popup
 //! lies over the page.
 
 use std::rc::Rc;
@@ -43,7 +43,7 @@ pub enum Choice {
 }
 
 impl Choice {
-    fn face(self) -> (&'static str, Icon) {
+    pub fn face(self) -> (&'static str, Icon) {
         match self {
             Choice::Back => ("Back", Icon::Back),
             Choice::Forward => ("Forward", Icon::Chevron),

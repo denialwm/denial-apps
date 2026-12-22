@@ -5,16 +5,25 @@
 //! it. Each tab has a home of its own: an empty one shows nothing else.
 //! The tabs and the settings are screens of ours too (`tabs_view`,
 //! `settings_view`): Firefox's page lies over the window, and it is hidden
-//! while they show. The menu is a popup window, which does come up over it
-//! (`menu`). While a sheet is up (`sheet`) the page lies under the window.
+//! while they show, and while they slide in and out (`slide`) a picture of it
+//! moves in its place. While a sheet is up (`sheet`), or the menu (`tray`), the
+//! page lies under the window. A wide window's menu is a popup window, which
+//! does come up over it (`menu`).
+//!
+//! On a phone the bar goes up out of sight as a page is scrolled on, and comes
+//! back as it is scrolled back (`Browser::advance_bar`).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
-use denial_look::{HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Tween, decelerate, lerp};
+use denial_look::motion as look_motion;
+use denial_look::{
+    HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Spring, Tween, decelerate, lerp, springs,
+};
 use denial_look_gpui::input::{Submitted, TextInput};
 use denial_look_gpui::{
     Icon, backing, color, control_fill, control_radius, glass_group, icon, island, say, solid,
@@ -32,7 +41,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, Raw
 use crate::default;
 use crate::engine::{Ask, Engine, Event, How, List, Settings, Sockets};
 use crate::find::Find;
-use crate::hero::{CardPlace, Hero};
+use crate::hero::{self, CardPlace, Hero};
 use crate::home::{self, COLUMN, Site, sites};
 use crate::lists::Listed;
 use crate::menu::{self, Choice, Menu};
@@ -41,7 +50,10 @@ use crate::page::{Page, Rect};
 use crate::preview;
 use crate::searches::{self, Searches};
 use crate::sheet::Sheet;
+use crate::shuffle::{self, Shuffle, Slot};
+use crate::slide::Slide;
 use crate::tabs::{self, Tab};
+use crate::tray::{Offer, Tray};
 
 actions!(browser, [Back, Escape]);
 
@@ -58,6 +70,15 @@ const PICTURE_WAIT: Duration = Duration::from_millis(160);
 const FRESH: Duration = Duration::from_millis(1000);
 /// How long the zoom's picture stays under the page that takes its place.
 const HANDOVER: Duration = Duration::from_millis(120);
+
+/// How far the bar goes for a page that is scrolled on, which takes its place.
+const BAR: f32 = INSET + GROUP_HEIGHT + INSET;
+/// The bar goes once the page has grown by that much, or after this long.
+const GROWS_WITHIN: Duration = Duration::from_millis(120);
+/// How opaque a sheet over the page is while there is nothing blurred to show
+/// through it, and how long that takes to come.
+pub(crate) const UNFROSTED: f32 = 0.97;
+const FROST: u64 = 140;
 
 /// How long Firefox may take to leave.
 const LEAVE_WITHIN: Duration = Duration::from_secs(5);
@@ -87,6 +108,12 @@ enum Wait {
     Location,
     /// Another tab: that it is drawn.
     Shown,
+}
+
+/// The page behind a sheet as frosted glass shows it (`preview::frost`).
+struct Frost {
+    picture: Arc<RenderImage>,
+    came: Tween,
 }
 
 pub struct Browser {
@@ -124,9 +151,27 @@ pub struct Browser {
     drop_hero: bool,
     pub(crate) columns: usize,
     pub(crate) picture_height: f32,
+    /// How wide the window is.
+    pub(crate) across: f32,
     /// The current tab's card comes into sight with the next frame.
     reveal: bool,
     menu: Option<AnyWindowHandle>,
+    /// The same on a phone.
+    pub(crate) tray: Option<Tray>,
+    frost: Option<Frost>,
+    /// The settings or a list, on their way in or out, or there.
+    slide: Option<Slide>,
+    /// The page is over the slide's picture: it goes shortly.
+    drop_slide: bool,
+    /// The home came to the screen.
+    arrived: Tween,
+    /// The cards make room, or take it.
+    pub(crate) shuffle: Option<Shuffle>,
+    /// How far the bar went for the page: 0 it is there, 1 it is gone.
+    away: Spring,
+    /// The page has the bar's room too, which is over the window's edge until
+    /// the bar went.
+    grown: bool,
     /// What is said at the bottom, and what takes it away.
     notice: Option<(AnyWindowHandle, Act)>,
     notice_goes: Task<()>,
@@ -143,6 +188,8 @@ pub struct Browser {
     pending_previews: Vec<(i64, u64)>,
     preview_loader: Task<()>,
     pub(crate) clearing: Clearing,
+    /// Its dialog: 0 is gone, 1 there.
+    dialog: Spring,
     /// Links from other apps open here.
     pub(crate) is_default: bool,
     /// What the tabs ask, each shown when its tab is.
@@ -286,6 +333,15 @@ impl Browser {
             }
         });
         let mut browser = Self {
+            tray: None,
+            frost: None,
+            slide: None,
+            drop_slide: false,
+            arrived: look.tween(0),
+            shuffle: None,
+            away: look.spring(springs::SETTLE, 0.0),
+            dialog: look.spring(springs::SETTLE, 0.0),
+            grown: false,
             look,
             keyboard,
             fullscreen: false,
@@ -312,6 +368,7 @@ impl Browser {
             drop_hero: false,
             columns,
             picture_height: 0.0,
+            across: 0.0,
             reveal: false,
             menu: None,
             notice: None,
@@ -442,6 +499,17 @@ impl Browser {
                 .and_then(|hero| hero.picture.as_ref())
                 .is_some_and(|picture| Arc::ptr_eq(picture, &image))
             || self
+                .slide
+                .as_ref()
+                .and_then(|slide| slide.picture.as_ref())
+                .is_some_and(|picture| Arc::ptr_eq(picture, &image))
+            || self
+                .shuffle
+                .as_ref()
+                .and_then(|shuffle| shuffle.gone.as_ref())
+                .and_then(|(_, tab)| tab.preview.as_ref())
+                .is_some_and(|preview| Arc::ptr_eq(preview, &image))
+            || self
                 .tabs
                 .iter()
                 .filter_map(|tab| tab.preview.as_ref())
@@ -524,6 +592,7 @@ impl Browser {
                 view.font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
                 view.search.update(cx, |input, cx| input.restyle(&look, cx));
                 view.look = Rc::new(look);
+                view.reset_bar();
                 cx.notify();
             });
             if taken.is_err() {
@@ -598,6 +667,10 @@ impl Browser {
                     return;
                 }
                 at.loading = on;
+                if on && tab == self.current {
+                    // Another page starts with its address in sight.
+                    self.move_bar(false, cx);
+                }
                 if tab != self.current
                     && !self.wide
                     && matches!(self.view, View::Page | View::Home)
@@ -605,6 +678,18 @@ impl Browser {
                 {
                     return;
                 }
+            }
+            Event::Scrolled { tab, away } => {
+                if tab == self.current {
+                    self.move_bar(away, cx);
+                }
+                return;
+            }
+            Event::Grown(tab) => {
+                if tab == self.current && self.grown {
+                    self.bar_goes(cx);
+                }
+                return;
             }
             Event::Shown(tab) => {
                 if self.wait == Wait::Shown {
@@ -680,11 +765,16 @@ impl Browser {
                 }
                 None => {
                     self.close_notice(cx);
+                    // Its sheet is frosted with it.
+                    if ask.tab == Some(self.current) {
+                        self.ask_picture();
+                    }
                     self.asks.push(*ask);
                 }
             },
             Event::Fullscreen(on) => {
                 self.fullscreen = on;
+                self.reset_bar();
                 if window.is_fullscreen() != on {
                     window.toggle_fullscreen();
                 }
@@ -753,17 +843,63 @@ impl Browser {
 
     /// Tabs came or went.
     fn tabs_changed(&mut self, cx: &mut Context<Self>) {
+        self.fit_tab_list();
+        self.save_soon(cx);
+    }
+
+    fn fit_tab_list(&mut self) {
         // What stays keeps its place in the scroll.
-        let (had, rows) = (
-            self.tab_list.item_count(),
-            grid_rows(self.tabs.len(), self.columns),
-        );
+        let had = self.tab_list.item_count();
+        let leaving = self.shuffle.as_ref().map_or(0, |shuffle| shuffle.rows);
+        let rows = grid_rows(self.tabs.len(), self.columns).max(leaving);
         if rows < had {
             self.tab_list.splice(rows..had, 0);
         } else if rows > had {
             self.tab_list.splice(had..had, rows - had);
         }
-        self.save_soon(cx);
+    }
+
+    /// Where the cards are on screen, if they are to go from there to new
+    /// places.
+    fn places(&self) -> Option<HashMap<i64, Slot>> {
+        let still = self.view == View::Tabs && self.hero.is_none();
+        still.then(|| {
+            let cards = self.tabs.iter().enumerate();
+            cards
+                .map(|(index, tab)| {
+                    let (x, y) = shuffle::slot(index, self.columns);
+                    let offset = self.shuffle.as_ref().and_then(|on| on.offset(tab.id));
+                    let (right, down) = offset.unwrap_or_default();
+                    (tab.id, (x + right, y + down))
+                })
+                .collect()
+        })
+    }
+
+    /// Has the cards go to their new places from `places`. The list keeps the
+    /// `rows` it had until they are there.
+    fn shuffle(
+        &mut self,
+        places: &HashMap<i64, Slot>,
+        rows: usize,
+        gone: Option<(usize, Tab)>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = Shuffle::new(places, &self.tabs, self.columns, rows, gone, &self.look);
+        let before = self.shuffle.replace(next);
+        self.release_shuffle(before, None, cx);
+        self.fit_tab_list();
+        cx.notify();
+    }
+
+    fn release_shuffle(
+        &mut self,
+        shuffle: Option<Shuffle>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let gone = shuffle.and_then(|shuffle| shuffle.gone);
+        self.release_image(gone.and_then(|(_, tab)| tab.preview), window, cx);
     }
 
     fn save_soon(&mut self, cx: &mut Context<Self>) {
@@ -844,6 +980,9 @@ impl Browser {
         let Some(home) = self.tab(id).map(|tab| tab.at_home) else {
             return;
         };
+        if self.current != id {
+            self.reset_bar();
+        }
         self.current = id;
         self.focus(window, cx);
         if home {
@@ -988,6 +1127,15 @@ impl Browser {
                 let old = view.whole.replace((id, picture)).map(|(_, whole)| whole);
                 view.release_image(old, None, cx);
                 view.came = Some(Instant::now());
+                if let Some(slide) = &mut view.slide
+                    && slide.tab == id
+                    && slide.picture.is_none()
+                {
+                    slide.picture = view.whole.as_ref().map(|(_, whole)| whole.clone());
+                }
+                if view.tray.is_some() || view.sheet.is_some() {
+                    view.make_frost(cx);
+                }
                 if view.opening_tabs {
                     view.zoom_out(cx);
                 }
@@ -1027,9 +1175,19 @@ impl Browser {
             return;
         };
         self.let_go();
+        let places = self.places();
+        let card = self.tabs[at].clone();
+        let rows = self.tab_list.item_count();
+        if let Some(places) = &places {
+            // Keeps the rows, and the card's picture, as the tab goes.
+            self.shuffle(places, rows, Some((at, card.clone())), cx);
+        }
         let Some(mut tab) = self.drop_tab(id, window, cx) else {
             return;
         };
+        if let Some(places) = places {
+            self.shuffle(&places, rows, Some((at, card)), cx);
+        }
         if tab.url.is_empty() {
             return;
         }
@@ -1082,6 +1240,7 @@ impl Browser {
             self.close_notice(cx);
         }
         let id = tab.id;
+        let places = self.places();
         // The empty one that took its place.
         self.tabs
             .retain(|tab| !tab.url.is_empty() || tab.private || tab.id != self.current);
@@ -1092,6 +1251,8 @@ impl Browser {
         }
         if self.view != View::Tabs {
             self.select(id, window, cx);
+        } else if let Some(places) = places {
+            self.shuffle(&places, 0, None, cx);
         }
         cx.notify();
     }
@@ -1280,21 +1441,283 @@ impl Browser {
     /// Firefox's page is over the window: it is the screen, it can be seen,
     /// and no zoom is on its way to it. One that leaves it starts under it.
     fn show_page(&mut self) {
-        let zoomed = self.hero.as_ref().is_none_or(Hero::at_page);
-        let leaving = self.hero.as_ref().is_some_and(|hero| hero.starting);
+        let zoomed = self.hero.as_ref().is_none_or(Hero::at_page)
+            && self.slide.as_ref().is_none_or(Slide::at_base);
+        let leaving = self.hero.as_ref().is_some_and(|hero| hero.starting)
+            || self.slide.as_ref().is_some_and(|slide| slide.starting);
         let there = self.view == View::Page || self.over_page();
         let shown = leaving || (there && self.wait == Wait::Nothing && zoomed);
         if let Some(page) = &mut self.page {
             page.show(shown);
         }
-        if shown && !leaving && self.hero.is_some() {
-            self.drop_hero = true;
+        if shown && !leaving {
+            self.drop_hero |= self.hero.is_some();
+            self.drop_slide |= self.slide.is_some();
         }
+    }
+
+    /// Has the settings or a list come in from the side, or go out, as the
+    /// view goes from `was` to what it is.
+    fn turn(&mut self, was: View, cx: &mut Context<Self>) {
+        let aside = |view| matches!(view, View::Settings | View::List);
+        let view = self.view;
+        let before = self.slide.take();
+        let old = before.as_ref().and_then(|slide| slide.picture.clone());
+        self.drop_slide = false;
+        let picture = |browser: &Self| {
+            let (tab, whole) = browser.whole.as_ref()?;
+            (*tab == browser.current).then(|| whole.clone())
+        };
+        let zooms = self.hero.is_some() || was == View::Tabs || view == View::Tabs;
+        self.slide = match (aside(was), aside(view)) {
+            _ if zooms => None,
+            (false, true) => {
+                let on_its_way = before.filter(|slide| slide.screen == view);
+                let page = self.page.as_ref().is_some_and(Page::shown);
+                let starts = on_its_way.is_none() && page;
+                let mut slide = on_its_way
+                    .unwrap_or_else(|| Slide::new(view, was, self.current, &self.look, false));
+                slide.base = was;
+                slide.picture = slide.picture.take().or_else(|| picture(self));
+                if starts {
+                    // The page goes once a frame with its picture is on
+                    // screen; see `advance_slide`.
+                    slide.starting = true;
+                } else {
+                    slide.head_for(true);
+                }
+                Some(slide)
+            }
+            (true, false) => {
+                let mut slide = before
+                    .filter(|slide| slide.tab == self.current)
+                    .unwrap_or_else(|| Slide::new(was, view, self.current, &self.look, true));
+                slide.base = view;
+                slide.starting = false;
+                slide.head_for(false);
+                Some(slide)
+            }
+            _ => None,
+        };
+        self.release_image(old, None, cx);
+        if was == View::Page && view == View::Home && !zooms {
+            self.arrived = self.look.tween(look_motion::IN);
+        }
+        cx.notify();
+    }
+
+    /// Moves the slide on, and lets the page and its picture change places at
+    /// its ends, as `advance_hero` does.
+    fn advance_slide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slide) = &mut self.slide else {
+            return;
+        };
+        if slide.starting {
+            cx.on_next_frame(window, |view, _, cx| {
+                if let Some(slide) = &mut view.slide
+                    && slide.starting
+                {
+                    slide.starting = false;
+                    slide.head_for(true);
+                    view.show_page();
+                    cx.notify();
+                }
+            });
+            return;
+        }
+        slide.advance(Instant::now());
+        motion::drive(window, slide.moving());
+        if !slide.at_base() {
+            return;
+        }
+        if slide.base != View::Page {
+            let old = self.slide.take().and_then(|slide| slide.picture);
+            self.release_image(old, Some(window), cx);
+            self.listed = None;
+            return;
+        }
+        self.show_page();
+        if std::mem::take(&mut self.drop_slide) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HANDOVER).await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.view == View::Page && view.slide.as_ref().is_some_and(Slide::at_base) {
+                        let old = view.slide.take().and_then(|slide| slide.picture);
+                        let whole = view.whole.take().map(|(_, whole)| whole);
+                        view.listed = None;
+                        view.release_image(old, None, cx);
+                        view.release_image(whole, None, cx);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Has the bar go away for the page, or come back.
+    pub(crate) fn move_bar(&mut self, away: bool, cx: &mut Context<Self>) {
+        if !away {
+            if self.away.target() != 0.0 {
+                self.away.set_target(0.0, Instant::now());
+            } else if self.away.at_rest() {
+                // It was only about to go.
+                self.grown = false;
+            }
+            return cx.notify();
+        }
+        let still = self.hero.is_none() && self.slide.is_none();
+        let free = self.find.is_none() && self.sheet.is_none() && self.tray.is_none();
+        let page = self.view == View::Page && self.wait == Wait::Nothing;
+        let whole = self.wide || self.fullscreen || self.keyboard.to > 0.0;
+        if !(still && free && page) || whole || self.away.target() == 1.0 {
+            return;
+        }
+        if self.grown {
+            // It is on its way back, and the page still has its room.
+            return self.bar_goes(cx);
+        }
+        self.grown = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(GROWS_WITHIN).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.grown && view.away.at_rest() {
+                    view.bar_goes(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn bar_goes(&mut self, cx: &mut Context<Self>) {
+        if self.view == View::Page && self.away.target() != 1.0 {
+            self.away.set_target(1.0, Instant::now());
+            cx.notify();
+        }
+    }
+
+    /// Puts the bar where it belongs, at once.
+    fn reset_bar(&mut self) {
+        self.away = self.look.spring(springs::SETTLE, 0.0);
+        self.grown = false;
+    }
+
+    /// Moves the bar on, and the page under it with it. The page is laid out
+    /// anew only once each way: it is as high as it will be before the bar
+    /// goes, and until the bar is back.
+    fn advance_bar(&mut self, window: &mut Window) {
+        if self.wide && self.grown {
+            self.reset_bar();
+        }
+        if self.away.at_rest() && self.away.value() == 0.0 {
+            if let Some(page) = &mut self.page {
+                page.shift(0);
+            }
+            return;
+        }
+        self.away.advance(Instant::now());
+        motion::drive(window, !self.away.at_rest());
+        if self.away.at_rest() && self.away.target() == 0.0 {
+            self.grown = false;
+        }
+        let shift = self.bar_shift();
+        if let Some(page) = &mut self.page {
+            page.shift(shift);
+        }
+    }
+
+    /// How far up the page is for the bar that went, in the screen's units:
+    /// whole ones, which is all a surface can be moved by.
+    fn bar_shift(&self) -> i32 {
+        let away = self.away.value().clamp(0.0, 1.0);
+        -((BAR * away * gpui::app_zoom()).round() as i32)
+    }
+
+    /// Blurs the newest picture of the current page, for the sheet over it.
+    fn make_frost(&mut self, cx: &mut Context<Self>) {
+        let fresh = self.came.is_some_and(|came| came.elapsed() < FRESH);
+        let Some((_, whole)) = self.whole.as_ref().filter(|(tab, _)| *tab == self.current) else {
+            return;
+        };
+        // An opaque window has no glass.
+        if !fresh || self.frost.is_some() || self.look.window_alpha >= 1.0 {
+            return;
+        }
+        let (whole, across) = (whole.clone(), self.across);
+        cx.spawn(async move |this, cx| {
+            let made = cx
+                .background_spawn(async move { preview::frost(&whole, across) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if let Some(picture) = made
+                    && view.frost.is_none()
+                    && (view.tray.is_some() || view.sheet.is_some())
+                {
+                    let came = view.look.tween(FROST);
+                    view.frost = Some(Frost { picture, came });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Makes `face`, a sheet at the window's bottom, of frosted glass over the
+    /// page at `place`, which is another surface that no blur of ours reaches:
+    /// a blurred picture of it is in the sheet, right over what it is of.
+    pub(crate) fn frosted(&self, mut face: Div, place: Bounds<gpui::Pixels>) -> Div {
+        face.style().backdrop_blur = None;
+        let shown = self
+            .frost
+            .as_ref()
+            .map_or(0.0, |frost| frost.came.progress(Instant::now()));
+        let palette = &self.look.palette;
+        let tint = color(palette.glass, lerp(UNFROSTED, palette.island_floor, shown));
+        let corners = gpui::Corners {
+            top_left: px(self.look.group_radius()),
+            top_right: px(self.look.group_radius()),
+            ..Default::default()
+        };
+        let frost = self.frost.as_ref().map(|frost| {
+            let picture = frost.picture.clone();
+            let size = picture.size(0);
+            let shape = size.height.0 as f32 / size.width.0.max(1) as f32;
+            let whole = Bounds::new(
+                place.origin,
+                gpui::size(place.size.width, place.size.width * shape),
+            );
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let painted = window.paint_image(bounds, whole, corners, picture, 0, false);
+                    if let Err(error) = painted {
+                        eprintln!("vector5: a sheet's glass: {error}");
+                    }
+                },
+            )
+            .size_full()
+        });
+        face.bg(gpui::transparent_black())
+            .children(frost.map(|frost| div().absolute().inset_0().opacity(shown).child(frost)))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_t(px(self.look.group_radius()))
+                    .bg(tint),
+            )
     }
 
     /// Goes to a screen. The page rests under the home and the settings.
     pub(crate) fn go(&mut self, view: View, cx: &mut Context<Self>) {
-        self.view = view;
+        let was = std::mem::replace(&mut self.view, view);
+        if was != view {
+            self.turn(was, cx);
+        }
+        if view != View::Page {
+            self.reset_bar();
+        }
         let left = |find: &mut Find| view != View::Page || find.tab != self.current;
         if let Some(find) = self.find.take_if(left)
             && let Some(engine) = &self.engine
@@ -1310,9 +1733,13 @@ impl Browser {
             if matches!(view, View::Home | View::Settings | View::List) && !self.over_page() {
                 engine.select(None);
             }
-            if view != View::List && self.listed.take().is_some() {
+            if view != View::List && was == View::List {
                 engine.list(None, "");
             }
+        }
+        // It shows until it is out of sight.
+        if view != View::List && self.slide.is_none() {
+            self.listed = None;
         }
         if view == View::Home {
             self.search.update(cx, |search, cx| search.clear(cx));
@@ -1402,6 +1829,9 @@ impl Browser {
         if self.menu.is_some() {
             return self.close_menu(cx);
         }
+        if self.tray.as_ref().is_some_and(|tray| !tray.leaving()) {
+            return self.close_tray(cx);
+        }
         if self.sheet.as_ref().is_some_and(|sheet| !sheet.leaving()) {
             return self.answer(None, None, window, cx);
         }
@@ -1432,7 +1862,10 @@ impl Browser {
     /// Escape: out of whatever is up, but it is no way back: a page has uses
     /// of its own for it.
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        let up = self.menu.is_some() || self.sheet.is_some() || self.find.is_some();
+        let up = self.menu.is_some()
+            || self.tray.is_some()
+            || self.sheet.is_some()
+            || self.find.is_some();
         let stays = match self.view {
             View::Page => true,
             View::Home => !self.editing,
@@ -1477,6 +1910,9 @@ impl Browser {
     }
 
     fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.wide {
+            return self.open_tray(window, cx);
+        }
         let Some(tab) = self.current_tab() else {
             return;
         };
@@ -1556,7 +1992,70 @@ impl Browser {
         .detach();
     }
 
+    fn open_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.current_tab() else {
+            return;
+        };
+        let page = self.view == View::Page;
+        let forward = if tab.at_home {
+            !tab.url.is_empty()
+        } else {
+            page && tab.can_go_forward
+        };
+        let star = if tab.starred {
+            Choice::Unstar
+        } else {
+            Choice::Star
+        };
+        let reload = if tab.loading {
+            Choice::Stop
+        } else {
+            Choice::Reload
+        };
+        let offer = Offer {
+            page: page.then(|| (tab.id, tab.name(), tab.host.clone())),
+            beside: vec![star, Choice::Share],
+            buttons: vec![
+                (Choice::Back, page || self.editing),
+                (Choice::Forward, forward),
+                (reload, page),
+                (Choice::Find, page),
+            ],
+            tiles: vec![
+                Choice::NewTab,
+                Choice::PrivateTab,
+                Choice::List(List::Bookmarks),
+                Choice::List(List::History),
+                Choice::List(List::Downloads),
+                Choice::List(List::Passwords),
+                Choice::List(List::Extensions),
+                Choice::Settings,
+            ],
+            desktop: (page && self.phone).then_some(tab.desktop),
+            closed: self.closed.last().map(|(_, tab)| tab.name()),
+        };
+        self.tray = Some(Tray::new(offer, &self.look));
+        self.close_notice(cx);
+        self.ask_picture();
+        self.make_frost(cx);
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Moves the menu on, and takes it away once it is out of sight.
+    fn advance_tray(&mut self, window: &mut Window) {
+        let Some(tray) = &mut self.tray else {
+            return;
+        };
+        tray.advance(Instant::now());
+        motion::drive(window, tray.moving() || tray.leaving());
+        if tray.gone() {
+            self.tray = None;
+        }
+    }
+
     pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.close_tray(cx);
         if let Some(menu) = self.menu.take() {
             cx.defer(move |cx| {
                 let _ = menu.update(cx, |_, window, _| window.remove_window());
@@ -1606,13 +2105,13 @@ impl Browser {
         }
     }
 
-    /// Where the page goes, under the bar and down to the window's edge, in
-    /// the screen's units.
     /// How far down a page starts under the address.
     pub(crate) fn page_top(&self) -> f32 {
         self.status_top + INSET + self.strip() + GROUP_HEIGHT + INSET
     }
 
+    /// Where the page goes, under the bar and down to the window's edge, in
+    /// the screen's units.
     fn page_rect(&self, window: &Window) -> Rect {
         let zoom = gpui::app_zoom();
         let size = window.viewport_size();
@@ -1622,7 +2121,8 @@ impl Browser {
             self.page_top()
         };
         let top = (top * zoom).round() as i32;
-        let bottom = f32::from(size.height) - self.keyboard.over_page();
+        let room = if self.grown { BAR } else { 0.0 };
+        let bottom = f32::from(size.height) + room - self.keyboard.over_page();
         Rect {
             x: 0,
             y: top,
@@ -1703,31 +2203,34 @@ impl Browser {
                     .font_weight(FontWeight::BOLD)
                     .child(count),
             )
-            // The page's picture is asked for as the finger comes down, so
-            // that it is there when the finger lifts.
-            .child(
-                canvas(|bounds, _, _| bounds, {
-                    let browser = cx.entity().downgrade();
-                    move |_, bounds: Bounds<gpui::Pixels>, window, _| {
-                        window.on_mouse_event(move |event: &TouchDragEvent, phase, _, cx| {
-                            if phase.bubble()
-                                && event.phase == TouchPhase::Started
-                                && bounds.contains(&event.start_position)
-                            {
-                                let _ = browser.update(cx, |view, _| view.ask_picture());
-                            }
-                        });
+            .child(self.pictures(cx))
+    }
+
+    /// Has the page's picture asked for as the finger comes down on what this
+    /// is in, so that it is there when the finger lifts.
+    fn pictures(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        canvas(|bounds, _, _| bounds, {
+            let browser = cx.entity().downgrade();
+            move |_, bounds: Bounds<gpui::Pixels>, window, _| {
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, _, cx| {
+                    if phase.bubble()
+                        && event.phase == TouchPhase::Started
+                        && bounds.contains(&event.start_position)
+                    {
+                        let _ = browser.update(cx, |view, _| view.ask_picture());
                     }
-                })
-                .absolute()
-                .inset_0(),
-            )
+                });
+            }
+        })
+        .absolute()
+        .inset_0()
     }
 
     fn menu_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = solid(self.look.palette.foreground);
         self.press("menu", cx, |this, window, cx| this.open_menu(window, cx))
             .child(icon(Icon::MoreVertical, px(ICON), foreground))
+            .child(self.pictures(cx))
     }
 
     /// Moves the zoom on, and lets the page and its picture change places at
@@ -1817,6 +2320,7 @@ impl Browser {
                 sheet.wide(&look, self.pointed(window));
             }
             self.sheet = Some(sheet);
+            self.make_frost(cx);
         }
         if let Some(sheet) = &self.sheet {
             // One frame more than it moves takes it away.
@@ -1824,12 +2328,21 @@ impl Browser {
         }
         let over_page = self.over_page();
         if let Some(page) = &mut self.page {
-            page.cover(self.sheet.is_some() || over_page);
+            page.cover(self.sheet.is_some() || self.tray.is_some() || over_page);
             // A field that loses the keyboard gives up its question.
             let asks = |sheet: &Sheet| !sheet.ask.in_field;
             page.type_here(
-                over_page || self.find.is_some() || self.sheet.as_ref().is_some_and(asks),
+                over_page
+                    || self.find.is_some()
+                    || self.tray.is_some()
+                    || self.sheet.as_ref().is_some_and(asks),
             );
+        }
+        if self.sheet.is_none()
+            && self.tray.is_none()
+            && let Some(frost) = self.frost.take()
+        {
+            self.release_image(Some(frost.picture), Some(window), cx);
         }
     }
 
@@ -1883,7 +2396,11 @@ impl Browser {
                 1.0 - 2.0 * hero.at(),
             ),
             Some(hero) => (self.view, 1.0 - 2.0 * hero.at()),
-            None => (self.view, 1.0),
+            None => match &self.slide {
+                Some(slide) if slide.at() > 0.5 => (slide.screen, 2.0 * slide.at() - 1.0),
+                Some(slide) => (slide.base, 1.0 - 2.0 * slide.at()),
+                None => (self.view, 1.0),
+            },
         };
         let row = match (view, self.current_tab()) {
             (View::Page, Some(_)) if self.find.is_some() => match &self.find {
@@ -1957,12 +2474,17 @@ impl Browser {
         if !blur_bar {
             group.style().backdrop_blur = None;
         }
+        // It goes up with the page, and is gone before it is over the status
+        // bar.
+        let up = self.bar_shift() as f32 / gpui::app_zoom();
+        let there = 1.0 - 1.6 * self.away.value().clamp(0.0, 1.0);
         div()
             .absolute()
-            .top(px(self.status_top + INSET))
+            .top(px(self.status_top + INSET + up))
             .left(px(INSET))
             .right(px(INSET))
             .h(px(self.strip() + GROUP_HEIGHT))
+            .opacity(there.max(0.0))
             .child(
                 group
                     .size_full()
@@ -2091,9 +2613,11 @@ impl Browser {
                 .into_any_element()
         });
         let zoomed = self.hero.as_ref().is_some_and(|hero| hero.home);
+        let come = decelerate(self.arrived.progress(Instant::now()));
         div()
             .size_full()
-            .pt(px(self.screen_top()))
+            .opacity(come)
+            .pt(px(self.screen_top() + (1.0 - come) * look_motion::IN_RISE))
             .px(px(CONTENT_EDGE))
             .flex()
             .flex_col()
@@ -2133,7 +2657,19 @@ impl Browser {
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.wide = Self::is_wide(window);
+        self.across = window.viewport_size().width.into();
+        self.advance_tray(window);
         self.advance_sheet(window, cx);
+        self.advance_bar(window);
+        self.advance_slide(window, cx);
+        let asks = self.view == View::Settings && self.clearing == Clearing::Asked;
+        let now = Instant::now();
+        let up = if asks { 1.0 } else { 0.0 };
+        if self.dialog.target() != up {
+            self.dialog.set_target(up, now);
+        }
+        self.dialog.advance(now);
+        motion::drive(window, !self.dialog.at_rest());
         // The page follows with the frame after the last it moves in.
         if self.keyboard.moving() {
             motion::drive(window, true);
@@ -2141,12 +2677,13 @@ impl Render for Browser {
         let rect = self.page_rect(window);
         // The keyboard that comes up for a sheet leaves the page as it is.
         if self.sheet.is_none()
+            && self.tray.is_none()
             && let Some(page) = &mut self.page
         {
             page.place(rect);
         }
         // Where the page is under the window, it shows through it.
-        let through = (self.sheet.is_some() || self.over_page())
+        let through = (self.sheet.is_some() || self.tray.is_some() || self.over_page())
             && self.page.as_ref().is_some_and(Page::shown);
         let columns = Self::columns(window);
         if self.columns != columns {
@@ -2169,7 +2706,7 @@ impl Render for Browser {
         let zoom = gpui::app_zoom();
         let place = |side: i32| px(side as f32 / zoom);
         let place = Bounds::new(
-            gpui::point(place(rect.x), place(rect.y)),
+            gpui::point(place(rect.x), place(rect.y + self.bar_shift())),
             gpui::size(place(rect.width), place(rect.height)),
         );
         // How much of the tabs shows: all, none, or as the zoom has it.
@@ -2180,8 +2717,14 @@ impl Render for Browser {
         };
         let opaque_backing = self.look.window_alpha >= 1.0;
         let home_fade = (1.0 - 3.0 * tabs).max(0.0);
-        let cached_content = matches!(self.view, View::Settings | View::List)
-            || (self.view == View::Home && self.hero.is_none());
+        let (screen, slid) = match &self.slide {
+            Some(slide) => (slide.screen, slide.at()),
+            None => (self.view, 1.0),
+        };
+        let cached_content = slid > 0.0
+            && (matches!(screen, View::Settings | View::List)
+                || (screen == View::Home && self.hero.is_none()));
+        let across = px(self.across);
         div()
             .key_context("Browser")
             .track_focus(&self.focus_handle)
@@ -2229,10 +2772,26 @@ impl Render for Browser {
                     self.sites.clone(),
                 )
             }))
+            // What the settings or a list push out.
+            .children(self.slide.as_ref().filter(|_| slid < 1.0).map(|slide| {
+                let base = div().absolute().inset_0().left(-across * slid).w(across);
+                match (slide.base, &slide.picture) {
+                    (View::Home, _) => base.child(self.home(cx)),
+                    (View::Page, Some(picture)) => base.child(hero::page(picture.clone(), place)),
+                    _ => base,
+                }
+            }))
             .when(cached_content, |root| {
                 root.child(
-                    AnyView::from(self.content_screen.clone())
-                        .cached(StyleRefinement::default().size_full()),
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .left(across * (1.0 - slid))
+                        .w(across)
+                        .child(
+                            AnyView::from(self.content_screen.clone())
+                                .cached(StyleRefinement::default().size_full()),
+                        ),
                 )
             })
             .when(
@@ -2244,13 +2803,21 @@ impl Render for Browser {
                         .is_some_and(|hero| hero.under_home || (hero.home && self.searching)),
                 |root| root.child(self.home(cx).opacity(home_fade)),
             )
-            .children((!self.fullscreen).then(|| self.bar(tabs, window, cx)))
             .children(
-                (self.view == View::Settings && self.clearing == Clearing::Asked)
-                    .then(|| self.clear_dialog(cx)),
+                (!self.fullscreen && self.bar_shift() > -BAR as i32)
+                    .then(|| self.bar(tabs, window, cx)),
             )
+            .children(
+                (asks || self.dialog.value() > 0.01)
+                    .then(|| self.clear_dialog(self.dialog.value().clamp(0.0, 1.0), cx)),
+            )
+            .children(self.tray.as_ref().map(|tray| {
+                let over = through && self.look.window_alpha < 1.0;
+                self.tray_element(tray, over.then_some(place), window, cx)
+            }))
             .children(self.sheet.as_ref().map(|sheet| {
-                self.sheet_element(sheet, self.keyboard.height(), through, window, cx)
+                let place = through.then_some(place);
+                self.sheet_element(sheet, self.keyboard.height(), place, window, cx)
             }))
     }
 }
@@ -2262,10 +2829,16 @@ struct TabsScreen {
 }
 
 impl Render for TabsScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.browser
             .update(cx, |browser, cx| {
                 browser.card_place.set(None);
+                if browser.shuffle.as_ref().is_some_and(|on| !on.running()) {
+                    let done = browser.shuffle.take();
+                    browser.release_shuffle(done, Some(&mut *window), cx);
+                    browser.fit_tab_list();
+                }
+                motion::drive(window, browser.shuffle.is_some());
                 browser.tabs_screen(cx)
             })
             .unwrap_or_else(|_| div().into_any_element())
@@ -2279,10 +2852,17 @@ struct ContentScreen {
 }
 
 impl Render for ContentScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let screen = |browser: &Browser| match &browser.slide {
+            Some(slide) => slide.screen,
+            None => browser.view,
+        };
         self.browser
-            .update(cx, |browser, cx| match browser.view {
-                View::Home if browser.hero.is_none() => browser.home(cx).into_any_element(),
+            .update(cx, |browser, cx| match screen(browser) {
+                View::Home if browser.hero.is_none() => {
+                    motion::drive(window, browser.arrived.running(Instant::now()));
+                    browser.home(cx).into_any_element()
+                }
                 View::Settings => browser.settings_screen(cx),
                 View::List => browser.list_screen(cx),
                 View::Home | View::Page | View::Tabs => div().into_any_element(),

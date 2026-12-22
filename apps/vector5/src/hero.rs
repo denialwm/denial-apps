@@ -182,6 +182,18 @@ fn covering(bounds: Bounds<Pixels>, shape: f32, filled: f32) -> Bounds<Pixels> {
     Bounds::new(point(left, bounds.origin.y), size(width, height * scale))
 }
 
+/// A page's picture where the page is, in the window's own place for it.
+pub fn page(picture: Arc<RenderImage>, place: Bounds<Pixels>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let place = Bounds::new(bounds.origin + place.origin, place.size);
+            paint(window, &picture, place, Corners::default(), 0.0);
+        },
+    )
+    .size_full()
+}
+
 /// A page's picture in its card.
 pub fn still(picture: Arc<RenderImage>, radius: Pixels) -> impl IntoElement {
     canvas(

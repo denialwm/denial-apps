@@ -11,6 +11,7 @@ use denial_look_gpui::say;
 use gpui::{RenderImage, SharedString};
 use serde_json::{Value, json};
 
+#[derive(Clone)]
 pub struct Tab {
     /// Positive for those opened here, negative for those a page opened.
     pub id: i64,

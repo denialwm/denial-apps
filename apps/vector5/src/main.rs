@@ -14,8 +14,11 @@ mod preview;
 mod searches;
 mod settings_view;
 mod sheet;
+mod shuffle;
+mod slide;
 mod tabs;
 mod tabs_view;
+mod tray;
 mod wide;
 mod words;
 

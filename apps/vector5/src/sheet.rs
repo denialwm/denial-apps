@@ -12,11 +12,11 @@ use denial_look_gpui::{
     modal_sheet, say, solid,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, ListState, Pixels,
-    Point, Stateful, Subscription, Window, anchored, div, list, prelude::*, px,
+    AnyElement, Bounds, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, ListState,
+    Pixels, Point, Stateful, Subscription, Window, anchored, div, list, prelude::*, px,
 };
 
-use crate::browser::Browser;
+use crate::browser::{Browser, UNFROSTED};
 use crate::engine::{Answer, Ask};
 use crate::menu;
 use crate::picker::Picker;
@@ -268,7 +268,7 @@ impl Browser {
         &self,
         sheet: &Sheet,
         keyboard: f32,
-        through: bool,
+        through: Option<Bounds<Pixels>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -387,15 +387,21 @@ impl Browser {
         } else {
             modal_island(&self.look)
         };
-        if through {
-            // Firefox's page sits in another Wayland surface, so our window
-            // holds nothing behind this sheet to blur.
-            face.style().backdrop_blur = None;
-        }
+        // Firefox's page sits in another Wayland surface, so our window holds
+        // nothing behind this sheet to blur.
+        face = match through {
+            Some(page) if place == Place::Bottom && self.look.window_alpha < 1.0 => {
+                self.frosted(face, page)
+            }
+            _ => {
+                if through.is_some() {
+                    face.style().backdrop_blur = None;
+                }
+                // Nearly opaque keeps the text readable.
+                face.bg(color(self.look.palette.glass, UNFROSTED))
+            }
+        };
         let face = face
-            // The page under it is another surface, which no blur of ours
-            // reaches: nearly opaque keeps the text readable.
-            .bg(color(self.look.palette.glass, 0.97))
             .id("sheet")
             .opacity(up)
             .flex()

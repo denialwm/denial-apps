@@ -675,7 +675,8 @@ ChromeUtils.registerWindowActor("Denial", {
   child: {
     esModuleURI: "chrome://denial/content/DenialChild.sys.mjs",
     events: {
-      pointerdown: { capture: true, passive: true, mozSystemGroup: true },
+      // Firefox has none of these for its system group.
+      pointerdown: { capture: true, passive: true },
       resize: { capture: true, mozSystemGroup: true },
       contextmenu: { mozSystemGroup: true },
     },
