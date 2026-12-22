@@ -39,6 +39,7 @@ const PRIVATE = {
 
 const extensions = {
   async rows(text) {
+    startExtensions();
     const all = (await AddonManager.getAddonsByTypes(["extension"]))
       .filter(addon => !addon.isSystem && !addon.hidden)
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -240,16 +241,25 @@ for (const topic of Object.keys(EXTENSION_ASKS)) {
 }
 
 const extensionChanged = () => listChanged("extensions");
-AddonManager.addAddonListener({
-  onEnabled: extensionChanged,
-  onDisabled: extensionChanged,
-  onInstalled: extensionChanged,
-  onUninstalled: extensionChanged,
-});
+let extensionsStarted = false;
 
-// Those that are there already wait for a window to start in.
-ExtensionParent.browserPaintedPromise = Promise.resolve();
-Services.obs.notifyObservers(null, "extensions-late-startup");
+/** Deferred until after the control socket connects so initial page loads start sooner. */
+function startExtensions() {
+  if (extensionsStarted) {
+    return;
+  }
+  extensionsStarted = true;
+  AddonManager.addAddonListener({
+    onEnabled: extensionChanged,
+    onDisabled: extensionChanged,
+    onInstalled: extensionChanged,
+    onUninstalled: extensionChanged,
+  });
+
+  // Those that are there already wait for a window to start in.
+  ExtensionParent.browserPaintedPromise = Promise.resolve();
+  Services.obs.notifyObservers(null, "extensions-late-startup");
+}
 
 // What extensions' own calls use of the window.
 

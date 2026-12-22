@@ -60,16 +60,35 @@ function setDesktop(browser, on) {
   browser.browsingContext.forceDesktopViewport = on;
 }
 
-const { ContextMenuParent } = ChromeUtils.importESModule(
-  "resource:///actors/ContextMenuParent.sys.mjs"
-);
+let toolHooksInstalled = false;
+let contentAreaUtilsLoaded = false;
 
-ContextMenuParent.prototype.receiveMessage = function ({ data }) {
-  const browser = this.browsingContext.top.embedderElement;
-  if (gBrowser.selectedBrowser == browser) {
-    held(browser, this.manager, data).catch(console.error);
+/** Installs the context menu hook after the control socket connects. */
+function installToolHooks() {
+  if (toolHooksInstalled) {
+    return;
   }
-};
+  toolHooksInstalled = true;
+  const { ContextMenuParent } = ChromeUtils.importESModule(
+    "resource:///actors/ContextMenuParent.sys.mjs"
+  );
+  ContextMenuParent.prototype.receiveMessage = function ({ data }) {
+    const browser = this.browsingContext.top.embedderElement;
+    if (gBrowser.selectedBrowser == browser) {
+      held(browser, this.manager, data).catch(console.error);
+    }
+  };
+}
+
+function loadSaveURL() {
+  if (!contentAreaUtilsLoaded) {
+    contentAreaUtilsLoaded = true;
+    Services.scriptloader.loadSubScript(
+      "chrome://global/content/contentAreaUtils.js",
+      window
+    );
+  }
+}
 
 /** What a file whose address is all of it is saved as. */
 function nameInside(url) {
@@ -120,8 +139,9 @@ function plainChoices(browser, { onTextInput, onEditable }, said) {
 async function held(browser, page, { context, ...data }) {
   const { onLink, linkURL, linkTextStr, onImage, mediaURL } = context;
   const video = context.onVideo || context.onAudio;
-  const save = (url, referrer) => () =>
-    saveURL(
+  const save = (url, referrer) => () => {
+    loadSaveURL();
+    return saveURL(
       url,
       null,
       nameInside(url),
@@ -134,6 +154,7 @@ async function held(browser, page, { context, ...data }) {
       PrivateBrowsingUtils.isBrowserPrivate(browser),
       page.documentPrincipal
     );
+  };
   const choices = [];
   const isPage = /^https?:/.test(linkURL);
   if (onLink) {

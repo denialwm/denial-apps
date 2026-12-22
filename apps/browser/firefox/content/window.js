@@ -61,15 +61,17 @@ if (settings.has("phone")) {
   prefs.setBoolPref("dom.w3c_touch_events.legacy_apis.enabled", true);
   prefs.setIntPref("ui.primaryPointerCapabilities", 1);
   prefs.setIntPref("ui.allPointerCapabilities", 1);
+  // Keep phone memory and process spawn overhead tight without breaking Fission.
+  prefs.setIntPref("dom.ipc.processPrelaunch.fission.number", 1);
+  prefs.setIntPref("dom.ipc.processCount.webIsolated", 2);
+  prefs.setBoolPref("browser.tabs.unloadOnLowMemory", true);
 }
 
-const { SearchService } = ChromeUtils.importESModule(
-  "moz-src:///toolkit/components/search/SearchService.sys.mjs"
-);
 const lazy = {};
 ChromeUtils.defineESModuleGetters(this, {
   E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  SearchService: "moz-src:///toolkit/components/search/SearchService.sys.mjs",
 });
 ChromeUtils.defineESModuleGetters(lazy, {
   ContentBlockingPrefs:
@@ -92,6 +94,11 @@ class Control {
       .getService(Ci.nsISocketTransportService)
       .createUnixDomainTransport(file);
     this.output = transport.openOutputStream(0, 0, 0);
+    this.writer = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(
+      Ci.nsIBinaryOutputStream
+    );
+    this.writer.setOutputStream(this.output);
+    this.encoder = new TextEncoder();
     this.input = transport
       .openInputStream(0, 0, 0)
       .QueryInterface(Ci.nsIAsyncInputStream);
@@ -129,13 +136,9 @@ class Control {
   }
 
   send(message) {
-    const bytes = new TextEncoder().encode(JSON.stringify(message) + "\n");
-    let text = "";
-    for (const byte of bytes) {
-      text += String.fromCharCode(byte);
-    }
+    const bytes = this.encoder.encode(JSON.stringify(message) + "\n");
     try {
-      this.output.write(text, text.length);
+      this.writer.writeByteArray(bytes);
     } catch (error) {
       console.error(error);
     }
@@ -371,6 +374,9 @@ function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
   return browser;
 }
 
+let previewCanvas = null;
+let previewContext = null;
+
 /** Writes what a tab shows to a file, as rows of RGBA. */
 async function sendPreview(tab, browser, path, scale) {
   const page = browser.browsingContext.currentWindowGlobal;
@@ -389,13 +395,19 @@ async function sendPreview(tab, browser, path, scale) {
     "white"
   );
   const { width, height } = image;
-  const context = new OffscreenCanvas(width, height).getContext("2d", {
-    alpha: false,
-    willReadFrequently: true,
-  });
-  context.drawImage(image, 0, 0);
+  if (!previewCanvas) {
+    previewCanvas = new OffscreenCanvas(width, height);
+    previewContext = previewCanvas.getContext("2d", {
+      alpha: false,
+      willReadFrequently: true,
+    });
+  } else if (previewCanvas.width != width || previewCanvas.height != height) {
+    previewCanvas.width = width;
+    previewCanvas.height = height;
+  }
+  previewContext.drawImage(image, 0, 0);
   image.close();
-  const pixels = context.getImageData(0, 0, width, height).data;
+  const pixels = previewContext.getImageData(0, 0, width, height).data;
   await IOUtils.write(path, new Uint8Array(pixels.buffer));
   control.send({ event: "preview", tab, path, width, height });
 }
@@ -679,6 +691,10 @@ window.addEventListener(
     window.browserDOMWindow = pageOpener;
     control = new Control(settings.get("control"));
     ChromeUtils.idleDispatch(() => {
+      installAskHooks();
+      installLoginHooks();
+      installToolHooks();
+      startExtensions();
       downloads.start().catch(console.error);
       knowAndroidLinks();
     });

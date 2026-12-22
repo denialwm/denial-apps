@@ -173,17 +173,19 @@ const downloads = {
     return row;
   },
 
-  async rows(text) {
+  async rows(text, refresh = false) {
     await this.start();
     const all = await this.list.getAll();
-    // Whether the file of an earlier one is still there.
-    await Promise.all(
-      all.map(one => one.stopped && one.succeeded && one.refresh().catch(() => {}))
-    );
+    if (refresh) {
+      // Whether the file of an earlier one is still there.
+      await Promise.all(
+        all.map(one => one.stopped && one.succeeded && one.refresh().catch(() => {}))
+      );
+    }
     return all
       .toReversed()
       .map(download => ({ ...this.rowOf(download), download }))
-      .filter(row => row.title.toLowerCase().includes(text));
+      .filter(row => !text || row.title.toLowerCase().includes(text));
   },
 
   async tap({ download }, action) {
@@ -250,14 +252,22 @@ const downloads = {
 const bookmarks = {
   async rows(text) {
     const db = await PlacesUtils.promiseDBConnection();
-    const found = await db.executeCached(
-      `SELECT b.guid, IFNULL(b.title, ""), h.url
-       FROM moz_bookmarks b JOIN moz_places h ON b.fk = h.id
-       WHERE b.parent = (SELECT id FROM moz_bookmarks WHERE guid = :folder)
-         AND (instr(lower(b.title), :text) OR instr(lower(h.url), :text))
-       ORDER BY b.dateAdded DESC`,
-      { folder: PlacesUtils.bookmarks.mobileGuid, text }
-    );
+    const found = text
+      ? await db.executeCached(
+          `SELECT b.guid, IFNULL(b.title, ""), h.url
+           FROM moz_bookmarks b JOIN moz_places h ON b.fk = h.id
+           WHERE b.parent = (SELECT id FROM moz_bookmarks WHERE guid = :folder)
+             AND (instr(lower(b.title), :text) OR instr(lower(h.url), :text))
+           ORDER BY b.dateAdded DESC`,
+          { folder: PlacesUtils.bookmarks.mobileGuid, text }
+        )
+      : await db.executeCached(
+          `SELECT b.guid, IFNULL(b.title, ""), h.url
+           FROM moz_bookmarks b JOIN moz_places h ON b.fk = h.id
+           WHERE b.parent = (SELECT id FROM moz_bookmarks WHERE guid = :folder)
+           ORDER BY b.dateAdded DESC`,
+          { folder: PlacesUtils.bookmarks.mobileGuid }
+        );
     return found.map(row => {
       const [guid, title, url] = [0, 1, 2].map(at => row.getResultByIndex(at));
       return {
@@ -345,22 +355,36 @@ const bookmarks = {
 
 // The history.
 
+let historyDayFormat = null;
+let historyTimeFormat = null;
+
 const visited = {
   async rows(text) {
     const db = await PlacesUtils.promiseDBConnection();
-    const found = await db.executeCached(
-      `SELECT url, IFNULL(title, ""), last_visit_date / 1000 FROM moz_places
-       WHERE last_visit_date NOT NULL AND hidden = 0
-         AND (instr(lower(title), :text) OR instr(lower(url), :text))
-       ORDER BY last_visit_date DESC LIMIT :most`,
-      { text, most: MOST }
-    );
-    const day = new Intl.DateTimeFormat(undefined, {
+    const found = text
+      ? await db.executeCached(
+          `SELECT url, IFNULL(title, ""), last_visit_date / 1000 FROM moz_places
+           WHERE last_visit_date NOT NULL AND hidden = 0
+             AND (instr(lower(title), :text) OR instr(lower(url), :text))
+           ORDER BY last_visit_date DESC LIMIT :most`,
+          { text, most: MOST }
+        )
+      : await db.executeCached(
+          `SELECT url, IFNULL(title, ""), last_visit_date / 1000 FROM moz_places
+           WHERE last_visit_date NOT NULL AND hidden = 0
+           ORDER BY last_visit_date DESC LIMIT :most`,
+          { most: MOST }
+        );
+    historyDayFormat ??= new Intl.DateTimeFormat(undefined, {
       weekday: "long",
       day: "numeric",
       month: "long",
     });
-    const time = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+    historyTimeFormat ??= new Intl.DateTimeFormat(undefined, {
+      timeStyle: "short",
+    });
+    const day = historyDayFormat;
+    const time = historyTimeFormat;
     const today = day.format(Date.now());
     const rows = [];
     let last = null;
@@ -398,17 +422,18 @@ const LISTS = { downloads, bookmarks, history: visited };
 let listed = null;
 
 async function showList(list, text = "") {
+  const opened = list && listed?.list != list;
   listed = list && { list, text, rows: new Map() };
-  await sendList();
+  await sendList(!!opened);
 }
 
-async function sendList() {
+async function sendList(refresh = false) {
   const showing = listed;
   if (!showing) {
     return;
   }
   const { list, text } = showing;
-  const rows = await LISTS[list].rows(text.trim().toLowerCase());
+  const rows = await LISTS[list].rows(text.trim().toLowerCase(), refresh);
   if (showing != listed) {
     return;
   }

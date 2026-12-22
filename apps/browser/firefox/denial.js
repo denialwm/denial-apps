@@ -47,3 +47,13 @@ pref("browser.formfill.enable", false);
 // Firefox's own page of passwords, and other browsers' ones.
 pref("signon.showAutoCompleteImport", "");
 pref("signon.firefoxRelay.feature", "disabled");
+
+// Desktop features that Denial's browser replaces or never shows.
+pref("extensions.formautofill.available", "off");
+pref("extensions.formautofill.addresses.enabled", false);
+pref("extensions.formautofill.creditCards.enabled", false);
+pref("browser.chrome.site_icons", false);
+pref("browser.sessionstore.resume_from_crash", false);
+pref("browser.ml.enable", false);
+pref("browser.newtabpage.enabled", false);
+pref("accessibility.force_disabled", 1);
