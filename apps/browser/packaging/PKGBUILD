@@ -2,8 +2,8 @@
 # Phonewave's denial-app-browser recipe.
 pkgname=denial-app-browser
 pkgver=0.6.0
-pkgrel=4
-pkgdesc='Web browser for Denial, on Firefox'
+pkgrel=5
+pkgdesc="Web browser for Denial, on Firefox's engine (beta, name not final)"
 arch=(x86_64)
 license=(GPL-3.0-or-later MPL-2.0)
 options=(!strip !debug !lto)

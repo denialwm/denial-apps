@@ -82,7 +82,7 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_background: WindowBackgroundAppearance::Transparent,
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Browser".into()),
+                        title: Some("Browser Beta".into()),
                         ..Default::default()
                     }),
                     app_id: Some(instance::NAME.into()),

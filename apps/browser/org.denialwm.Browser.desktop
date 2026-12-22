@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Browser
+Name=Browser Beta
 Comment=Browse the web
 Exec=/home/logix/.local/bin/browser %u
 Icon=org.denialwm.Browser

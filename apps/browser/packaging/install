@@ -14,3 +14,12 @@ install -Dm644 "$app/org.denialwm.Browser.png" \
   "$root/usr/share/icons/hicolor/512x512/apps/org.denialwm.Browser.png"
 install -Dm644 "$app/../../LICENSE.md" \
   "$root/usr/share/licenses/denial-app-browser/LICENSE.md"
+# Mozilla's license asks for where its source is.
+. "$app/firefox/RELEASE"
+cat > "$root/usr/share/licenses/denial-app-browser/FIREFOX" <<END
+/usr/lib/denial-browser/firefox is Mozilla's Firefox $version, under the
+Mozilla Public License 2.0, with the changes firefox/assemble makes. It is not
+made or endorsed by Mozilla. Its source:
+https://archive.mozilla.org/pub/firefox/releases/$version/source/firefox-$version.source.tar.xz
+https://github.com/denialwm/denial-apps/tree/main/apps/browser/firefox
+END

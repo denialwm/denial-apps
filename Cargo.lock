@@ -806,38 +806,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "clock"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "async-io",
- "denial-clock",
- "denial-look",
- "denial-look-gpui",
- "futures-lite",
- "gpui",
- "gpui_platform",
- "libc",
- "serde",
- "serde_json",
- "zbus 5.19.0",
-]
-
-[[package]]
-name = "clock-service"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "async-io",
- "denial-clock",
- "futures-lite",
- "libc",
- "serde",
- "serde_json",
- "zbus 5.19.0",
-]
-
-[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1067,16 +1035,6 @@ name = "data-url"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
-
-[[package]]
-name = "denial-clock"
-version = "0.1.0"
-dependencies = [
- "libc",
- "serde",
- "serde_json",
- "zbus 5.19.0",
-]
 
 [[package]]
 name = "denial-contacts"
@@ -1434,24 +1392,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "files"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "async-io",
- "denial-look",
- "denial-look-gpui",
- "futures-lite",
- "gpui",
- "gpui_platform",
- "image",
- "libc",
- "serde",
- "serde_json",
- "zbus 5.19.0",
-]
-
-[[package]]
 name = "filtra"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1721,24 +1661,6 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "gallery"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "async-io",
- "denial-look",
- "denial-look-gpui",
- "futures-lite",
- "gpui",
- "gpui_platform",
- "image",
- "libc",
- "serde",
- "serde_json",
- "zbus 5.19.0",
 ]
 
 [[package]]

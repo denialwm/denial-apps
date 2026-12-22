@@ -28,7 +28,7 @@ pub(crate) enum Row {
     HttpsOnly,
     Searches,
     Clear,
-    Version,
+    Version(usize),
 }
 
 impl Browser {
@@ -45,7 +45,8 @@ impl Browser {
                 Row::Searches,
                 Row::Clear,
                 Row::Caption("About"),
-                Row::Version,
+                Row::Version(0),
+                Row::Version(1),
             ])
             .collect()
     }
@@ -174,20 +175,26 @@ impl Browser {
                     }));
                 island(3, row)
             }
-            Row::Version => Item::row(
-                Segment::ALONE,
-                None,
-                div()
-                    .flex()
-                    .px(px(PAD))
-                    .py(px(14.))
-                    .child(div().flex_1().child("Firefox"))
-                    .child(
-                        div()
-                            .text_color(solid(self.look.palette.secondary))
-                            .child(settings.version.clone()),
-                    ),
-            ),
+            Row::Version(ix) => {
+                let (name, version) = match ix {
+                    0 => ("Browser Beta", env!("CARGO_PKG_VERSION").into()),
+                    _ => ("Firefox", settings.version.clone()),
+                };
+                Item::row(
+                    Segment::at(ix, 2),
+                    None,
+                    div()
+                        .flex()
+                        .px(px(PAD))
+                        .py(px(14.))
+                        .child(div().flex_1().child(name))
+                        .child(
+                            div()
+                                .text_color(solid(self.look.palette.secondary))
+                                .child(version),
+                        ),
+                )
+            }
         }
     }
 

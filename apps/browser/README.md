@@ -2,6 +2,11 @@
 
 A web browser for phones and computers: our own window over Firefox's engine.
 
+**This is a beta.** Expect bugs, and keep nothing in it that you have nowhere
+else. It has no name yet: "Browser" and everything named after it (the
+package `denial-app-browser`, `org.denialwm.Browser`,
+`~/.local/share/denial-browser`) will change later.
+
 - **Home**: a search bar and the suggestions. It is ours, drawn with GPUI to
   Islands (denial/docs/MOBILE_APP_MATERIALS.md), and shows at once while
   Firefox starts behind it.
