@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use futures_lite::future;
 use gpui::{
-    App, Bounds, Focusable, KeyBinding, QuitMode, TitlebarOptions, WindowBackgroundAppearance,
-    WindowBounds, WindowOptions, prelude::*, px, size,
+    App, Bounds, KeyBinding, QuitMode, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, prelude::*, px, size,
 };
 use gpui_platform::application;
 use zbus::fdo::RequestNameFlags;
@@ -76,7 +76,7 @@ fn main() {
             ]);
             wide::bind_keys(cx);
 
-            let bounds = Bounds::centered(None, size(px(540.), px(1100.)), cx);
+            let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
             let open_window = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -103,7 +103,7 @@ fn main() {
                 let window = open_window.await.unwrap();
                 window
                     .update(cx, |view, window, cx| {
-                        window.focus(&view.focus_handle(cx), cx);
+                        view.focus(window, cx);
                     })
                     .unwrap();
                 while let Ok(Request { token, address }) = opens.recv().await {

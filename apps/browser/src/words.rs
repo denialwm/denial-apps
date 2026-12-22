@@ -1,6 +1,10 @@
 //! The browser's texts in Chinese (`denial_look::words`).
 
 pub static CHINESE: &[(&str, &str)] = &[
+    ("Cut", "剪切"),
+    ("Paste", "粘贴"),
+    ("Select all", "全选"),
+    ("Search the web", "在网上搜索"),
     ("Search or enter address", "搜索或输入网址"),
     ("Suggestions", "推荐"),
     ("Tabs", "标签页"),

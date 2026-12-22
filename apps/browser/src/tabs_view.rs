@@ -18,10 +18,12 @@ use crate::hero;
 use crate::home;
 use crate::tabs::Tab;
 
-/// The narrowest card.
+/// The narrowest card, and one in a wide window, whose pages are wide too.
 const CARD: f32 = 180.0;
+const WIDE_CARD: f32 = 260.0;
 /// A picture's height, of its width.
 const SHAPE: f32 = 1.3;
+const WIDE_SHAPE: f32 = 0.62;
 /// The picture's distance from the card's edge.
 const EDGE: f32 = 6.0;
 const HEADER: f32 = 40.0;
@@ -31,14 +33,20 @@ impl Browser {
     /// How many cards are side by side.
     pub(crate) fn columns(window: &Window) -> usize {
         let across = f32::from(window.viewport_size().width) - 2.0 * CONTENT_EDGE;
-        (((across + ISLAND_GAP) / (CARD + ISLAND_GAP)) as usize).max(2)
+        let card = if Self::is_wide(window) {
+            WIDE_CARD
+        } else {
+            CARD
+        };
+        (((across + ISLAND_GAP) / (card + ISLAND_GAP)) as usize).max(2)
     }
 
     pub(crate) fn tabs_screen(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let columns = Self::columns(window);
         let across = f32::from(window.viewport_size().width) - 2.0 * CONTENT_EDGE;
         let width = (across - ISLAND_GAP * (columns - 1) as f32) / columns as f32;
-        let height = ((width - 2.0 * EDGE) * SHAPE).round();
+        let shape = if self.wide { WIDE_SHAPE } else { SHAPE };
+        let height = ((width - 2.0 * EDGE) * shape).round();
         island_list(
             &self.tab_list,
             &self.look,

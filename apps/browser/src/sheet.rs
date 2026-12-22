@@ -5,15 +5,15 @@
 use std::time::Instant;
 
 use denial_look::mobile::{TOUCH, bottom_inset};
-use denial_look::{INSET, Look, PRESSED_FILL, Tween, decelerate, motion};
+use denial_look::{HOVER_FILL, INSET, Look, PRESSED_FILL, Tween, decelerate, motion};
 use denial_look_gpui::input::{Submitted, TextInput};
 use denial_look_gpui::{
     Icon, color, control_fill, control_radius, icon, list_state, modal_island, modal_layer,
     modal_sheet, say, solid,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable, FontWeight, ListState, Pixels, Point, Stateful,
-    Subscription, Window, anchored, div, list, prelude::*, px,
+    AnyElement, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, ListState, Pixels,
+    Point, Stateful, Subscription, Window, anchored, div, list, prelude::*, px,
 };
 
 use crate::browser::Browser;
@@ -50,6 +50,8 @@ pub struct Sheet {
     pub picker: Option<Picker>,
     checked: bool,
     chosen: Option<i64>,
+    /// The option the arrow keys are on.
+    at: Option<usize>,
     options: ListState,
     place: Place,
     _submits: Vec<Subscription>,
@@ -65,6 +67,7 @@ impl Sheet {
                     let mut input = TextInput::new(say(field.label.clone()), look, 1, cx);
                     input.set_secret(field.secret, cx);
                     input.set_text(field.value.clone(), cx);
+                    input.select_text(cx);
                     input
                 })
             })
@@ -106,6 +109,7 @@ impl Sheet {
             picker: ask.pick.clone().map(Picker::new),
             checked: ask.check.as_ref().is_some_and(|(_, on)| *on),
             chosen: ask.chosen,
+            at: None,
             options,
             place: Place::Bottom,
             _submits: submits,
@@ -134,10 +138,30 @@ impl Sheet {
         }
     }
 
+    /// To the option after the one the arrow keys are on, or before it.
+    fn step(&mut self, down: bool) {
+        let options = &self.ask.options;
+        let can = |at: &usize| !options[*at].heading && !options[*at].disabled;
+        let chosen = |at: &usize| Some(options[*at].value) == self.chosen;
+        let from = self
+            .at
+            .or_else(|| (0..options.len()).filter(can).find(chosen));
+        let to = match from {
+            Some(from) if down => (from + 1..options.len()).find(can),
+            Some(from) => (0..from).rev().find(can),
+            None => (0..options.len()).find(can),
+        };
+        if let Some(to) = to {
+            self.at = Some(to);
+            self.options.scroll_to_reveal_item(to);
+        }
+    }
+
     /// The question changed while it is up.
     pub fn change(&mut self, ask: Ask) {
         if ask.options.len() != self.ask.options.len() {
             self.options.reset(ask.options.len());
+            self.at = None;
         }
         self.chosen = ask.chosen;
         self.ask = ask;
@@ -170,6 +194,34 @@ impl Sheet {
 }
 
 impl Browser {
+    /// The keys of a question: the arrows go through its options, and Enter
+    /// takes one, or says yes.
+    pub(crate) fn sheet_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sheet) = self.sheet.as_mut().filter(|sheet| !sheet.leaving) else {
+            return;
+        };
+        match event.keystroke.key.as_str() {
+            key @ ("up" | "down") => {
+                sheet.step(key == "down");
+                cx.notify();
+            }
+            "enter" => {
+                let at = sheet.at.and_then(|at| sheet.ask.options.get(at));
+                let value = at.map(|option| option.value);
+                let button = (!sheet.ask.buttons.is_empty()).then_some(0);
+                if button.is_some() || value.is_some() {
+                    self.answer(button, value, window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Enter in one of the sheet's fields: on to the next, or yes.
     fn field_done(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = &self.sheet else {
@@ -469,6 +521,9 @@ impl Browser {
                     return row.opacity(0.4);
                 }
                 self.hovers(row.cursor_pointer())
+                    .when(sheet.at == Some(at), |row| {
+                        row.bg(color(foreground, HOVER_FILL))
+                    })
                     .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();

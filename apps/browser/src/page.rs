@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use wayland_backend::client::{self, Backend as Host};
-use wayland_backend::protocol::{Argument, Interface, Message};
+use wayland_backend::protocol::{AllowNull, Argument, ArgumentType, Interface, Message};
 use wayland_backend::server::{self, Backend as Server, ClientId, GlobalId, Handle};
 use wayland_backend::smallvec::SmallVec;
 use wayland_client::Proxy as _;
@@ -731,7 +731,18 @@ impl Display {
             matches!(arg, Argument::Object(id)
                 if !id.is_null() && !self.to_firefox.contains_key(id))
         });
+        // One of a surface that is no more has none in it, which Firefox cannot
+        // be told. It got rid of the surface itself.
+        let dead = event.args.iter().zip(desc.signature).any(|(arg, kind)| {
+            matches!(arg, Argument::Object(id) if id.is_null())
+                && *kind == ArgumentType::Object(AllowNull::No)
+        });
         match (interface.name, desc.name) {
+            ("wl_pointer", "leave") if dead => {
+                self.pointer = false;
+                return;
+            }
+            (name, _) if dead && !matches!(name, "wl_keyboard" | "zwp_text_input_v3") => return,
             ("wl_keyboard" | "zwp_text_input_v3", "enter") => {
                 self.focus.retain(|focus| focus.id != target);
                 let Some(args) = map_args(&event.args, |_, _| Some(server::ObjectId::null()))

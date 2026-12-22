@@ -87,13 +87,13 @@ function edits(name) {
 }
 
 /** What a right click offers where there is no link and no picture. */
-function plainChoices(browser, { onTextInput, onEditable, isTextSelected }, said) {
+function plainChoices(browser, { onTextInput, onEditable }, said) {
   const choices = [];
   const editable = onTextInput || onEditable;
-  if (isTextSelected && editable) {
+  if (said && editable) {
     choices.push(["Cut", "copy", edits("cmd_cut")]);
   }
-  if (isTextSelected) {
+  if (said) {
     choices.push(["Copy", "copy", edits("cmd_copy")]);
   }
   if (editable) {
@@ -101,7 +101,7 @@ function plainChoices(browser, { onTextInput, onEditable, isTextSelected }, said
       ["Paste", "file", edits("cmd_paste")],
       ["Select all", "rename", edits("cmd_selectAll")]
     );
-  } else if (isTextSelected && said) {
+  } else if (said) {
     choices.push(["Search the web", "search", () => openPage(said, "new")]);
   }
   if (!choices.length) {

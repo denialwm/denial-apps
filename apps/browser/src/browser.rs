@@ -700,16 +700,31 @@ impl Browser {
         self.go(View::Page, cx);
     }
 
+    /// An empty tab in a wide window waits for an address. On a phone that
+    /// would bring the keyboard up over the sites.
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = self.current_tab().is_some_and(|tab| tab.at_home);
+        let focus = if self.wide && empty {
+            self.search.focus_handle(cx)
+        } else {
+            self.focus_handle.clone()
+        };
+        window.focus(&focus, cx);
+    }
+
     /// Shows a tab: its page, or its home.
     pub(crate) fn select(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+        let Some(home) = self.tab(id).map(|tab| tab.at_home) else {
             return;
         };
         self.current = id;
-        window.focus(&self.focus_handle, cx);
-        if tab.at_home {
+        self.focus(window, cx);
+        if home {
             return self.go(View::Home, cx);
         }
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
         let Some(engine) = &self.engine else {
             return self.go(View::Home, cx);
         };
@@ -906,6 +921,13 @@ impl Browser {
             && let Some(engine) = &self.engine
         {
             engine.hold(tab.id, false);
+        }
+        // The offer to do this.
+        if let Some((_, act)) = &mut self.notice
+            && *act == Act::Undo
+        {
+            *act = Act::Nothing;
+            self.close_notice(cx);
         }
         let id = tab.id;
         // The empty one that took its place.
@@ -1164,6 +1186,10 @@ impl Browser {
 
     /// The page's address, to change it.
     pub(crate) fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current_tab().is_none_or(|tab| tab.at_home) {
+            self.select(self.current, window, cx);
+            return window.focus(&self.search.focus_handle(cx), cx);
+        }
         self.ask_picture();
         self.given = self
             .current_tab()
@@ -1948,6 +1974,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::key))
+            .on_key_down(cx.listener(Self::sheet_key))
             .relative()
             .size_full()
             .map(|root| {

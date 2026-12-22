@@ -496,6 +496,8 @@ fn launch(sockets: &Sockets, phone: bool) -> io::Result<Child> {
         // Firefox's own go-between, for compositors that stall: ours is one
         // already.
         .env("MOZ_DISABLE_WAYLAND_PROXY", "1")
+        // Mozilla is not told of what goes wrong in a Firefox we changed.
+        .env("MOZ_CRASHREPORTER_DISABLE", "1")
         .env_remove("DISPLAY")
         .env_remove("XDG_ACTIVATION_TOKEN")
         .env_remove("DESKTOP_STARTUP_ID")
