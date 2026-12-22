@@ -2,6 +2,8 @@
 //! downloads. Firefox says what is in one, and what a tap on a row does; the
 //! bar over it looks something up in it.
 
+use std::time::Duration;
+
 use denial_look::PRESSED_FILL;
 use denial_look::mobile::{GESTURE_INSET, ISLAND_GAP, TOUCH};
 use denial_look_gpui::input::TextInput;
@@ -9,7 +11,7 @@ use denial_look_gpui::{
     Item, Segment, chip, color, control_fill, icon, island, island_list, list_state, say, solid,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, ListState, SharedString, Subscription, Window, div,
+    AnyElement, Context, Div, Entity, ListState, SharedString, Subscription, Task, Window, div,
     prelude::*, px,
 };
 
@@ -20,6 +22,8 @@ const PAD: f32 = 16.0;
 const ICON: f32 = 22.0;
 /// Between a row's icon and its text.
 const GAP: f32 = 14.0;
+/// Wait briefly before querying Firefox while typing a list filter.
+const FILTER_WAIT: Duration = Duration::from_millis(100);
 
 /// The list on screen.
 pub struct Listed {
@@ -30,6 +34,7 @@ pub struct Listed {
     /// What is looked up in it.
     text: String,
     state: ListState,
+    filter: Task<()>,
     _search: Subscription,
 }
 
@@ -61,13 +66,33 @@ impl Browser {
         self.ask_picture();
         let search = cx.new(|cx| TextInput::new(say(list.hint()), &self.look, 1, cx));
         let observed = cx.observe(&search, |this, search, cx| {
-            let text = search.read(cx).text();
-            if let (Some(engine), Some(listed)) = (&this.engine, &mut this.listed)
-                && listed.text != text
-            {
-                listed.text = text.to_owned();
-                listed.state.reset(listed.state.item_count());
-                engine.list(Some(listed.list), text);
+            let text = search.read(cx).text().to_owned();
+            let Some(listed) = &mut this.listed else {
+                return;
+            };
+            if listed.text == text {
+                return;
+            }
+            listed.text = text.clone();
+            listed.state.reset(listed.state.item_count());
+            let target = listed.list;
+            if text.is_empty() {
+                listed.filter = Task::ready(());
+                if let Some(engine) = &this.engine {
+                    engine.list(Some(target), "");
+                }
+            } else {
+                listed.filter = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(FILTER_WAIT).await;
+                    let _ = this.update(cx, |view, _| {
+                        if let (Some(engine), Some(listed)) = (&view.engine, &view.listed)
+                            && listed.list == target
+                            && listed.text == text
+                        {
+                            engine.list(Some(target), &text);
+                        }
+                    });
+                });
             }
         });
         self.listed = Some(Listed {
@@ -76,6 +101,7 @@ impl Browser {
             rows: None,
             text: String::new(),
             state: list_state(0),
+            filter: Task::ready(()),
             _search: observed,
         });
         window.focus(&self.focus_handle, cx);

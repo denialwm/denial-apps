@@ -268,6 +268,7 @@ impl Browser {
         &self,
         sheet: &Sheet,
         keyboard: f32,
+        through: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -291,9 +292,12 @@ impl Browser {
             .when(!ask.text.is_empty(), |body| {
                 body.child(
                     div()
+                        .cull_offscreen()
+                        .replay_scroll(|_, _, _| false)
                         .id("text")
                         .max_h(px(height * HEIGHT * 0.5))
                         .overflow_y_scroll()
+                        .restrict_scroll_to_axis()
                         .child(say(ask.text.clone())),
                 )
             })
@@ -378,11 +382,16 @@ impl Browser {
                 .children(buttons)
         });
         let place = sheet.place;
-        let face = if place == Place::Bottom {
+        let mut face = if place == Place::Bottom {
             modal_sheet(&self.look)
         } else {
             modal_island(&self.look)
         };
+        if through {
+            // Firefox's page sits in another Wayland surface, so our window
+            // holds nothing behind this sheet to blur.
+            face.style().backdrop_blur = None;
+        }
         let face = face
             // The page under it is another surface, which no blur of ours
             // reaches: nearly opaque keeps the text readable.

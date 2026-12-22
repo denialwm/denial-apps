@@ -31,13 +31,14 @@ pub struct Site {
 impl Site {
     /// Whether a tab at `host` is at this site.
     pub fn is_at(&self, host: &str) -> bool {
-        let own = |host: &str| {
+        fn own(host: &str) -> &str {
             let host = host.strip_prefix("m.").unwrap_or(host);
-            host.strip_prefix("www.").unwrap_or(host).to_owned()
-        };
+            host.strip_prefix("www.").unwrap_or(host)
+        }
         let site = self
             .url
-            .trim_start_matches("https://")
+            .strip_prefix("https://")
+            .unwrap_or(self.url)
             .trim_end_matches('/');
         own(host) == own(site)
     }

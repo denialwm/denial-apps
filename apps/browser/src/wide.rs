@@ -172,7 +172,8 @@ impl Browser {
             return;
         }
         self.ask_picture();
-        self.hero = None;
+        let old = self.hero.take().and_then(|hero| hero.picture);
+        self.release_image(old, Some(window), cx);
         self.select(id, window, cx);
     }
 

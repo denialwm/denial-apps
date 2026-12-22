@@ -84,12 +84,9 @@ impl Browser {
             .found
             .filter(|_| !find.text.is_empty())
             .map(|(at, of)| format!("{at}/{of}").into());
-        let step = |id, before, turn: f32, cx: &mut Context<Self>| {
+        let step = |id, before, glyph, cx: &mut Context<Self>| {
             self.press(id, cx, move |this, _, _| this.find_on(before))
-                .child(
-                    icon(Icon::Chevron, px(20.), solid(self.look.palette.foreground))
-                        .with_transformation(gpui::Transformation::rotate(gpui::turns(turn))),
-                )
+                .child(icon(glyph, px(20.), solid(self.look.palette.foreground)))
         };
         row.child(
             self.button("find-close", Icon::Close, cx, |this, window, cx| {
@@ -114,7 +111,7 @@ impl Browser {
                     count.map(|count| div().text_size(px(13.)).text_color(secondary).child(count)),
                 ),
         )
-        .child(step("find-before", true, 0.75, cx))
-        .child(step("find-next", false, 0.25, cx))
+        .child(step("find-before", true, Icon::ChevronUp, cx))
+        .child(step("find-next", false, Icon::ChevronDown, cx))
     }
 }

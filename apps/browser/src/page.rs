@@ -39,8 +39,11 @@ use wayland_protocols::wp::{
     fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
     linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    linux_drm_syncobj::v1::client::wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
+    pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
     presentation_time::client::wp_presentation::WpPresentation,
     primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
+    single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
     text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     viewporter::client::wp_viewporter::WpViewporter,
 };
@@ -61,10 +64,13 @@ fn passed_on(name: &str) -> Option<&'static Interface> {
         // Denial offers to copy what is selected.
         ZwpPrimarySelectionDeviceManagerV1::interface(),
         ZwpLinuxDmabufV1::interface(),
+        WpLinuxDrmSyncobjManagerV1::interface(),
+        WpSinglePixelBufferManagerV1::interface(),
         WpViewporter::interface(),
         WpFractionalScaleManagerV1::interface(),
         WpPresentation::interface(),
         WpCursorShapeManagerV1::interface(),
+        ZwpPointerGesturesV1::interface(),
         ZwpTextInputManagerV3::interface(),
         ZwpIdleInhibitManagerV1::interface(),
         ZxdgOutputManagerV1::interface(),
@@ -291,6 +297,13 @@ enum Role {
     HiddenFrame,
 }
 
+/// Shared object data for passed-through Wayland objects, avoiding an `Arc`
+/// allocation on every frame callback, buffer and sync point.
+fn passed_role() -> Arc<dyn server::ObjectData<Display>> {
+    static PASSED: OnceLock<Arc<dyn server::ObjectData<Display>>> = OnceLock::new();
+    Arc::clone(PASSED.get_or_init(|| Arc::new(Role::Passed) as _))
+}
+
 impl server::ObjectData<Display> for Role {
     fn request(
         self: Arc<Self>,
@@ -312,7 +325,10 @@ impl server::ObjectData<Display> for Role {
             }
             _ => None,
         };
-        role.map(|role| Arc::new(role) as _)
+        role.map(|role| match role {
+            Role::Passed => passed_role(),
+            other => Arc::new(other) as _,
+        })
     }
 
     fn destroyed(
@@ -350,7 +366,7 @@ impl server::GlobalHandler<Display> for Global {
         if speaks {
             display.answered(handle);
         }
-        Arc::new(Role::Passed)
+        passed_role()
     }
 }
 
@@ -1147,9 +1163,9 @@ fn run(
             }
         });
 
-        let server_fd = server.poll_fd().try_clone_to_owned()?;
         let (from_host, from_firefox, knock, told) = {
             let host_fd = guard.connection_fd();
+            let server_fd = server.poll_fd();
             let mut fds = [
                 PollFd::new(&host_fd, PollFlags::IN),
                 PollFd::new(&server_fd, PollFlags::IN),

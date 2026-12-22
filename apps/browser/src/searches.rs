@@ -35,57 +35,75 @@ impl Searches {
     /// Turning it off deletes what was kept.
     pub fn turn(&mut self, on: bool) {
         self.0 = on.then(Vec::new);
-        self.save();
     }
 
-    pub fn add(&mut self, search: String) {
+    pub fn add(&mut self, search: String) -> bool {
         if let Some(searches) = &mut self.0 {
             put(searches, search.into());
-            self.save();
+            true
+        } else {
+            false
         }
     }
 
-    pub fn remove(&mut self, search: &str) {
+    pub fn remove(&mut self, search: &str) -> bool {
         if let Some(searches) = &mut self.0 {
+            let before = searches.len();
             searches.retain(|one| one != search);
-            self.save();
+            searches.len() != before
+        } else {
+            false
         }
     }
 
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self) -> bool {
         if self.on() {
             self.turn(true);
+            true
+        } else {
+            false
         }
     }
 
     /// The newest `count` with `typed` in them.
     pub fn with(&self, typed: &str, count: usize) -> Vec<SharedString> {
+        let Some(searches) = &self.0 else {
+            return Vec::new();
+        };
+        if typed.is_empty() {
+            return searches.iter().take(count).cloned().collect();
+        }
         let typed = typed.to_lowercase();
-        self.0
+        searches
             .iter()
-            .flatten()
             .filter(|search| search.to_lowercase().contains(&typed))
             .take(count)
             .cloned()
             .collect()
     }
 
-    fn save(&self) {
-        let saved = match &self.0 {
-            Some(searches) => {
-                let searches: Vec<_> = searches.iter().map(|search| search.as_ref()).collect();
-                write(FILE, &Value::from(searches).to_string())
-            }
-            None => data_directory()
-                .and_then(|data| std::fs::remove_file(data.join(FILE)))
-                .or_else(|error| match error.kind() {
-                    io::ErrorKind::NotFound => Ok(()),
-                    _ => Err(error),
-                }),
-        };
-        if let Err(error) = saved {
-            eprintln!("browser: keeping the searches: {error}");
-        }
+    /// Serialized snapshot to write on a background thread (`None` removes the file).
+    pub fn snapshot(&self) -> Option<String> {
+        self.0.as_ref().map(|searches| {
+            let searches: Vec<_> = searches.iter().map(|search| search.as_ref()).collect();
+            Value::from(searches).to_string()
+        })
+    }
+}
+
+/// Writes or removes `searches.json` on disk.
+pub fn write_snapshot(saved: Option<String>) {
+    let result = match saved {
+        Some(text) => write(FILE, &text),
+        None => data_directory()
+            .and_then(|data| std::fs::remove_file(data.join(FILE)))
+            .or_else(|error| match error.kind() {
+                io::ErrorKind::NotFound => Ok(()),
+                _ => Err(error),
+            }),
+    };
+    if let Err(error) = result {
+        eprintln!("browser: keeping the searches: {error}");
     }
 }
 

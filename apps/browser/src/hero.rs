@@ -30,6 +30,8 @@ pub struct Hero {
     pub under_home: bool,
     /// The page is still over its picture, which no frame has shown yet.
     pub starting: bool,
+    /// Waiting one frame for the cached tab grid to redraw its landed card.
+    pub finishing: bool,
 }
 
 impl Hero {
@@ -41,6 +43,7 @@ impl Hero {
             home: false,
             under_home: false,
             starting: false,
+            finishing: false,
         }
     }
 

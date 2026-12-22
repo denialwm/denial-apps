@@ -22,10 +22,10 @@ use denial_look_gpui::{
 use denial_look_gpui::{grid_rows, list_state, motion};
 use futures_lite::future;
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, Context, Div, FocusHandle, Focusable,
-    Font, FontWeight, ListState, MouseButton, RenderImage, SharedString, Stateful, Subscription,
-    Task, TouchDragEvent, TouchPhase, Transformation, WeakEntity, Window, actions, canvas, div,
-    prelude::*, px,
+    AnyView, AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, Context, Div, Entity,
+    FocusHandle, Focusable, Font, FontWeight, ListState, MouseButton, RenderImage, ScrollHandle,
+    SharedString, Stateful, StyleRefinement, Subscription, Task, TouchDragEvent, TouchPhase,
+    WeakEntity, Window, actions, canvas, div, prelude::*, px,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
@@ -39,7 +39,7 @@ use crate::menu::{self, Choice, Menu};
 use crate::notice::{self, Act, Notice};
 use crate::page::{Page, Rect};
 use crate::preview;
-use crate::searches::Searches;
+use crate::searches::{self, Searches};
 use crate::sheet::Sheet;
 use crate::tabs::{self, Tab};
 
@@ -65,6 +65,9 @@ const LEAVE_WITHIN: Duration = Duration::from_secs(5);
 const CLOSED: usize = 20;
 /// How long the tabs may change before they are written down.
 const SAVE_AFTER: Duration = Duration::from_millis(500);
+/// Wait briefly at launch before decoding saved tab previews in the background
+/// so startup and first page paint stay uncontested.
+const PREVIEW_START_DELAY: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum View {
@@ -134,7 +137,11 @@ pub struct Browser {
     next_tab: i64,
     pub(crate) tab_list: ListState,
     pub(crate) settings: Option<Settings>,
-    pub(crate) setting_list: ListState,
+    pub(crate) setting_scroll: ScrollHandle,
+    tabs_screen: Entity<TabsScreen>,
+    content_screen: Entity<ContentScreen>,
+    pending_previews: Vec<(i64, u64)>,
+    preview_loader: Task<()>,
     pub(crate) clearing: Clearing,
     /// Links from other apps open here.
     pub(crate) is_default: bool,
@@ -212,6 +219,7 @@ impl Browser {
         let look = Rc::new(Look::load());
         let font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
         let search = cx.new(|cx| TextInput::new(say("Search or enter address"), &look, 1, cx));
+        let search_focus = search.focus_handle(cx);
         let mut subscriptions = vec![
             cx.subscribe_in(
                 &search,
@@ -224,6 +232,18 @@ impl Browser {
                 },
             ),
             cx.observe(&search, |this, _, cx| this.find_searches(cx)),
+            cx.on_focus(&search_focus, window, |this, _, cx| {
+                if this.view == View::Home && !this.searching {
+                    this.searching = true;
+                    cx.notify();
+                }
+            }),
+            cx.on_blur(&search_focus, window, |this, _, cx| {
+                if this.view != View::Tabs && this.searching {
+                    this.searching = false;
+                    cx.notify();
+                }
+            }),
             cx.observe_window_bounds(window, |_, _, cx| cx.notify()),
         ];
         if window.handle_keyboard_inset() {
@@ -252,6 +272,19 @@ impl Browser {
             to: 0.0,
             motion: look.tween(0),
         };
+        let browser_entity = cx.entity();
+        let tabs_screen = cx.new(|cx| {
+            cx.observe(&browser_entity, |_, _, cx| cx.notify()).detach();
+            TabsScreen {
+                browser: browser_entity.downgrade(),
+            }
+        });
+        let content_screen = cx.new(|cx| {
+            cx.observe(&browser_entity, |_, _, cx| cx.notify()).detach();
+            ContentScreen {
+                browser: browser_entity.downgrade(),
+            }
+        });
         let mut browser = Self {
             look,
             keyboard,
@@ -290,7 +323,11 @@ impl Browser {
             tab_list: list_state(grid_rows(tabs.len(), columns)),
             tabs,
             settings: None,
-            setting_list: list_state(0),
+            setting_scroll: ScrollHandle::new(),
+            tabs_screen,
+            content_screen,
+            pending_previews: keys,
+            preview_loader: Task::ready(()),
             clearing: Clearing::No,
             is_default: false,
             asks: Vec::new(),
@@ -312,7 +349,7 @@ impl Browser {
             _subscriptions: subscriptions,
         };
         browser.find_searches(cx);
-        browser.load_previews(keys, cx);
+        browser.schedule_previews(cx);
         if let Err(error) = browser.start(events, window) {
             eprintln!("browser: {error}");
             browser.failure = Some(error.to_string().into());
@@ -341,12 +378,28 @@ impl Browser {
         self.open(address, window, cx);
     }
 
+    /// Prunes stale preview files immediately and decodes saved tab previews
+    /// after a short startup grace period (or immediately when Tabs opens).
+    fn schedule_previews(&mut self, cx: &mut Context<Self>) {
+        let keys: Vec<_> = self.pending_previews.iter().map(|(_, key)| *key).collect();
+        cx.background_spawn(async move { preview::keep_only(&keys) })
+            .detach();
+        if self.pending_previews.is_empty() {
+            return;
+        }
+        self.preview_loader = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PREVIEW_START_DELAY).await;
+            let _ = this.update(cx, |view, cx| view.load_pending_previews(cx));
+        });
+    }
+
     /// Brings back the pictures the last tabs were left with.
-    fn load_previews(&self, tabs: Vec<(i64, u64)>, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let keys: Vec<_> = tabs.iter().map(|(_, key)| *key).collect();
-            cx.background_spawn(async move { preview::keep_only(&keys) })
-                .await;
+    fn load_pending_previews(&mut self, cx: &mut Context<Self>) {
+        let tabs = std::mem::take(&mut self.pending_previews);
+        if tabs.is_empty() {
+            return;
+        }
+        self.preview_loader = cx.spawn(async move |this, cx| {
             for (id, key) in tabs {
                 let kept = cx.background_spawn(async move { preview::kept(key) }).await;
                 let Some(kept) = kept else {
@@ -357,15 +410,52 @@ impl Browser {
                         && tab.preview.is_none()
                     {
                         tab.preview = Some(kept);
-                        cx.notify();
+                        if view.view == View::Tabs || view.hero.is_some() {
+                            cx.notify();
+                        }
                     }
                 });
                 if taken.is_err() {
                     return;
                 }
             }
-        })
-        .detach();
+        });
+    }
+
+    /// Releases `image`'s GPU texture once nothing in the browser holds it.
+    pub(crate) fn release_image(
+        &self,
+        image: Option<Arc<RenderImage>>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(image) = image else {
+            return;
+        };
+        let still_used = self
+            .whole
+            .as_ref()
+            .is_some_and(|(_, whole)| Arc::ptr_eq(whole, &image))
+            || self
+                .hero
+                .as_ref()
+                .and_then(|hero| hero.picture.as_ref())
+                .is_some_and(|picture| Arc::ptr_eq(picture, &image))
+            || self
+                .tabs
+                .iter()
+                .filter_map(|tab| tab.preview.as_ref())
+                .any(|preview| Arc::ptr_eq(preview, &image));
+        if !still_used {
+            cx.drop_image(image, window);
+        }
+    }
+
+    /// Writes the current search history snapshot on a background thread.
+    pub(crate) fn save_searches(&self, cx: &mut Context<Self>) {
+        let saved = self.searches.snapshot();
+        cx.background_spawn(async move { searches::write_snapshot(saved) })
+            .detach();
     }
 
     /// Makes the page's place in the window and starts Firefox on it.
@@ -451,9 +541,12 @@ impl Browser {
                 back,
                 forward,
             } => {
+                let was_wait = self.wait;
                 let Some(at) = self.tab_mut(tab) else {
                     return;
                 };
+                let was_host = at.host.clone();
+                let was_secure = at.secure;
                 at.go(url);
                 if let Some(site) = site {
                     at.host = site.into();
@@ -461,9 +554,18 @@ impl Browser {
                 }
                 at.can_go_back = back;
                 at.can_go_forward = forward;
+                let bar_same = at.host == was_host && at.secure == was_secure;
                 self.save_soon(cx);
                 // There is something of it to show.
                 self.seen(tab);
+                if !self.wide && matches!(self.view, View::Page | View::Home) && self.hero.is_none()
+                {
+                    if tab != self.current
+                        || (self.view == View::Page && was_wait == self.wait && bar_same)
+                    {
+                        return;
+                    }
+                }
             }
             Event::Preview {
                 tab,
@@ -480,6 +582,13 @@ impl Browser {
                 }
                 at.title = title.into();
                 self.save_soon(cx);
+                // Phone Page/Home bars show the host, never the page title.
+                if !self.wide
+                    && matches!(self.view, View::Page | View::Home)
+                    && self.hero.is_none()
+                {
+                    return;
+                }
             }
             Event::Loading { tab, on } => {
                 let Some(at) = self.tab_mut(tab) else {
@@ -489,6 +598,13 @@ impl Browser {
                     return;
                 }
                 at.loading = on;
+                if tab != self.current
+                    && !self.wide
+                    && matches!(self.view, View::Page | View::Home)
+                    && self.hero.is_none()
+                {
+                    return;
+                }
             }
             Event::Shown(tab) => {
                 if self.wait == Wait::Shown {
@@ -540,12 +656,17 @@ impl Browser {
                 }
             }
             Event::Settings(settings) => {
-                self.setting_list.reset(Self::setting_rows(&settings).len());
                 self.settings = Some(settings);
+                if self.view != View::Settings {
+                    return;
+                }
             }
             Event::Searched(search) => {
-                self.searches.add(search);
-                self.find_searches(cx);
+                if self.searches.add(search) {
+                    self.save_searches(cx);
+                    self.find_searches(cx);
+                }
+                return;
             }
             Event::Cleared => self.clearing = Clearing::Done,
             Event::Ask(ask) => match self.asks.iter_mut().find(|other| other.id == ask.id) {
@@ -681,7 +802,8 @@ impl Browser {
             tab.live = true;
             tab.loading = true;
         }
-        self.whole = None;
+        let old = self.whole.take().map(|(_, whole)| whole);
+        self.release_image(old, Some(window), cx);
         // The page that is still in sight stays until the next one is there.
         if !self.over_page() {
             self.wait = Wait::Location;
@@ -753,16 +875,21 @@ impl Browser {
             return;
         };
         let (picture, home) = (self.picture(tab), tab.at_home);
-        let mut hero = match self.hero.take() {
+        let (mut hero, replaced) = match self.hero.take() {
             // Back to the page it is still leaving.
-            Some(hero) if hero.tab == id => hero,
-            _ => Hero::new(id, picture, &self.look, true),
+            Some(hero) if hero.tab == id => (hero, None),
+            other => (
+                Hero::new(id, picture, &self.look, true),
+                other.and_then(|hero| hero.picture),
+            ),
         };
         hero.starting = false;
+        hero.finishing = false;
         hero.under_home = false;
         hero.home = home;
         hero.head_for(false);
         self.hero = Some(hero);
+        self.release_image(replaced, Some(window), cx);
         self.select(id, window, cx);
     }
 
@@ -770,6 +897,7 @@ impl Browser {
     /// of the page first, which `ask_picture` had made as the finger came
     /// down, and does not wait long for it.
     fn open_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_pending_previews(cx);
         window.focus(&self.focus_handle, cx);
         if self.view != View::Page || self.wait != Wait::Nothing {
             return self.zoom_out(cx);
@@ -791,16 +919,21 @@ impl Browser {
     }
 
     fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        self.load_pending_previews(cx);
         self.opening_tabs = false;
         let over_page = self.over_page();
         let from_page = over_page || self.view == View::Page;
         let tab = self.current_tab();
         let picture = tab.and_then(|tab| self.picture(tab));
         let home = tab.is_some_and(|tab| tab.at_home);
-        let mut hero = match self.hero.take() {
-            Some(hero) if hero.tab == self.current => hero,
-            _ => Hero::new(self.current, picture, &self.look, false),
+        let (mut hero, replaced) = match self.hero.take() {
+            Some(hero) if hero.tab == self.current => (hero, None),
+            other => (
+                Hero::new(self.current, picture, &self.look, false),
+                other.and_then(|hero| hero.picture),
+            ),
         };
+        hero.finishing = false;
         hero.home = home;
         // Its home was over the page, to change the address.
         hero.under_home = !home && !over_page && self.view == View::Home;
@@ -812,6 +945,7 @@ impl Browser {
             hero.head_for(true);
         }
         self.hero = Some(hero);
+        self.release_image(replaced, None, cx);
         self.editing = false;
         self.go(View::Tabs, cx);
         self.reveal = true;
@@ -851,7 +985,8 @@ impl Browser {
             };
             let picture = whole.clone();
             let _ = this.update(cx, |view, cx| {
-                view.whole = Some((id, picture));
+                let old = view.whole.replace((id, picture)).map(|(_, whole)| whole);
+                view.release_image(old, None, cx);
                 view.came = Some(Instant::now());
                 if view.opening_tabs {
                     view.zoom_out(cx);
@@ -859,14 +994,28 @@ impl Browser {
                 cx.notify();
             });
             let card = cx
-                .background_spawn(async move { preview::card(&whole, key) })
+                .background_spawn(async move { preview::card(&whole) })
                 .await;
+            let save = card.clone().zip(key);
             let _ = this.update(cx, |view, cx| {
                 if let Some(tab) = view.tab_mut(id) {
-                    tab.preview = card;
-                    cx.notify();
+                    let old = std::mem::replace(&mut tab.preview, card);
+                    view.release_image(old, None, cx);
+                    if view.view == View::Tabs || view.hero.is_some() {
+                        cx.notify();
+                    }
+                } else {
+                    view.release_image(card, None, cx);
                 }
             });
+            if let Some((image, key)) = save {
+                cx.background_spawn(async move {
+                    if let Err(error) = preview::keep(&image, key) {
+                        eprintln!("browser: keeping a preview: {error}");
+                    }
+                })
+                .detach();
+            }
         })
         .detach();
     }
@@ -1038,14 +1187,19 @@ impl Browser {
     /// or the tab beside it.
     fn drop_tab(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) -> Option<Tab> {
         let at = self.tabs.iter().position(|tab| tab.id == id)?;
-        let tab = self.tabs.remove(at);
+        let mut tab = self.tabs.remove(at);
+        let dropped_preview = tab.preview.take();
         self.asks.retain(|ask| ask.tab != Some(id));
         let keys: Vec<_> = self.tabs.iter().map(|tab| tab.key).collect();
         cx.background_spawn(async move { preview::keep_only(&keys) })
             .detach();
-        if self.hero.as_ref().is_some_and(|hero| hero.tab == id) {
-            self.hero = None;
-        }
+        let dropped_hero = if self.hero.as_ref().is_some_and(|hero| hero.tab == id) {
+            self.hero.take().and_then(|hero| hero.picture)
+        } else {
+            None
+        };
+        self.release_image(dropped_preview, Some(window), cx);
+        self.release_image(dropped_hero, Some(window), cx);
         if self.tabs.is_empty() {
             self.add_tab();
             self.go(View::Home, cx);
@@ -1093,17 +1247,30 @@ impl Browser {
         let Some(engine) = &self.engine else {
             return;
         };
-        for tab in self.tabs.drain(..) {
+        let mut dropped = Vec::new();
+        for mut tab in self.tabs.drain(..) {
             engine.close(tab.id);
+            if let Some(preview) = tab.preview.take() {
+                dropped.push(preview);
+            }
         }
         engine.clear();
         self.closed.clear();
-        self.searches.clear();
+        if self.searches.clear() {
+            self.save_searches(cx);
+        }
         self.recent.clear();
         cx.background_spawn(async { preview::keep_only(&[]) })
             .detach();
-        self.whole = None;
-        self.hero = None;
+        if let Some((_, whole)) = self.whole.take() {
+            dropped.push(whole);
+        }
+        if let Some(picture) = self.hero.take().and_then(|hero| hero.picture) {
+            dropped.push(picture);
+        }
+        for image in dropped {
+            self.release_image(Some(image), None, cx);
+        }
         self.add_tab();
         self.clearing = Clearing::Running;
         self.tabs_changed(cx);
@@ -1210,12 +1377,22 @@ impl Browser {
     /// Finds the past searches that go with what is typed: all of them while
     /// the address is as it was put there. The page may have moved on since.
     pub(crate) fn find_searches(&mut self, cx: &mut Context<Self>) {
+        if !self.searches.on() {
+            if !self.recent.is_empty() {
+                self.recent.clear();
+                cx.notify();
+            }
+            return;
+        }
         let typed = self.search.read(cx).text().trim();
         let untouched = self.editing && self.given.trim() == typed;
-        self.recent = self
+        let next = self
             .searches
             .with(if untouched { "" } else { typed }, RECENT);
-        cx.notify();
+        if self.recent != next {
+            self.recent = next;
+            cx.notify();
+        }
     }
 
     /// Denial's Back gesture and Escape: out of the menu, the dialog, the
@@ -1550,10 +1727,7 @@ impl Browser {
     fn menu_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = solid(self.look.palette.foreground);
         self.press("menu", cx, |this, window, cx| this.open_menu(window, cx))
-            .child(
-                icon(Icon::More, px(ICON), foreground)
-                    .with_transformation(Transformation::rotate(gpui::turns(0.25))),
-            )
+            .child(icon(Icon::MoreVertical, px(ICON), foreground))
     }
 
     /// Moves the zoom on, and lets the page and its picture change places at
@@ -1583,7 +1757,19 @@ impl Browser {
             return;
         }
         if !hero.at_page() || self.view != View::Page {
-            self.hero = None;
+            // Keep Hero painting at its final landed bounds for this frame and
+            // drop it before the next draw so the cached TabsScreen redraws its
+            // landed card on the exact same frame with no blank flicker.
+            if !hero.finishing {
+                hero.finishing = true;
+                cx.on_next_frame(window, |view, window, cx| {
+                    if view.hero.as_ref().is_some_and(|hero| hero.finishing) {
+                        let old = view.hero.take().and_then(|hero| hero.picture);
+                        view.release_image(old, Some(window), cx);
+                        cx.notify();
+                    }
+                });
+            }
             return;
         }
         self.show_page();
@@ -1592,8 +1778,10 @@ impl Browser {
                 cx.background_executor().timer(HANDOVER).await;
                 let _ = this.update(cx, |view, cx| {
                     if view.view == View::Page && view.hero.as_ref().is_some_and(Hero::at_page) {
-                        view.hero = None;
-                        view.whole = None;
+                        let old_hero = view.hero.take().and_then(|hero| hero.picture);
+                        let old_whole = view.whole.take().map(|(_, whole)| whole);
+                        view.release_image(old_hero, None, cx);
+                        view.release_image(old_whole, None, cx);
                         cx.notify();
                     }
                 });
@@ -1656,7 +1844,7 @@ impl Browser {
 
     /// The bar: the search field on the home, the address on a page, the
     /// title of any other screen.
-    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn bar(&self, tabs: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let secondary = solid(self.look.palette.secondary);
         let field = div()
             .flex_1()
@@ -1762,6 +1950,13 @@ impl Browser {
             }
         };
         let row = row.opacity(faded.clamp(0.0, 1.0));
+        // Only blur behind the bar when scrolling content or the tab grid can
+        // appear behind it in our window's framebuffer.
+        let blur_bar = tabs > 0.0 || matches!(view, View::Tabs | View::Settings | View::List);
+        let mut group = glass_group(&self.look);
+        if !blur_bar {
+            group.style().backdrop_blur = None;
+        }
         div()
             .absolute()
             .top(px(self.status_top + INSET))
@@ -1769,7 +1964,7 @@ impl Browser {
             .right(px(INSET))
             .h(px(self.strip() + GROUP_HEIGHT))
             .child(
-                glass_group(&self.look)
+                group
                     .size_full()
                     .flex()
                     .flex_col()
@@ -1830,7 +2025,9 @@ impl Browser {
                         .cursor_pointer()
                         .active(move |style| style.bg(pressed))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.searches.remove(&gone);
+                            if this.searches.remove(&gone) {
+                                this.save_searches(cx);
+                            }
                             this.find_searches(cx);
                         }))
                         .child(icon(Icon::Close, px(16.), secondary)),
@@ -1879,6 +2076,9 @@ impl Browser {
     }
 
     fn home(&self, cx: &mut Context<Self>) -> Div {
+        if self.over_page() {
+            return self.over(cx);
+        }
         let radius = control_radius(&self.look);
         let pressed = color(self.look.palette.foreground, PRESSED_FILL);
         let suggestions = home::suggestions(&self.look, &self.sites, 1.0, 1.0, |tile, index| {
@@ -1890,10 +2090,6 @@ impl Browser {
                 .on_click(cx.listener(move |this, _, window, cx| this.open(url, window, cx)))
                 .into_any_element()
         });
-        // The zoom draws the suggestions.
-        if self.over_page() {
-            return self.over(cx);
-        }
         let zoomed = self.hero.as_ref().is_some_and(|hero| hero.home);
         div()
             .size_full()
@@ -1982,7 +2178,10 @@ impl Render for Browser {
             None if self.view == View::Tabs => 1.0,
             None => 0.0,
         };
-        self.card_place.set(None);
+        let opaque_backing = self.look.window_alpha >= 1.0;
+        let home_fade = (1.0 - 3.0 * tabs).max(0.0);
+        let cached_content = matches!(self.view, View::Settings | View::List)
+            || (self.view == View::Home && self.hero.is_none());
         div()
             .key_context("Browser")
             .track_focus(&self.focus_handle)
@@ -2004,13 +2203,21 @@ impl Render for Browser {
             .text_size(px(15.))
             .text_color(solid(self.look.palette.foreground))
             .when(tabs > 0.0, |root| {
-                root.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(tabs)
-                        .child(self.tabs_screen(cx)),
-                )
+                // On opaque backing, keep the cached tab grid at constant full
+                // opacity and fade a single backing scrim over it so both
+                // GPUI's view cache and WgpuRenderer's frame prefix-copy cache
+                // hit on every Hero animation frame.
+                let cached_tabs = AnyView::from(self.tabs_screen.clone())
+                    .cached(StyleRefinement::default().size_full());
+                if opaque_backing {
+                    let scrim = color(self.look.backing().0, 1.0 - tabs);
+                    root.child(div().absolute().inset_0().child(cached_tabs))
+                        .when(tabs < 1.0, |root| {
+                            root.child(div().absolute().inset_0().bg(scrim))
+                        })
+                } else {
+                    root.child(div().absolute().inset_0().opacity(tabs).child(cached_tabs))
+                }
             })
             .children(self.hero.as_ref().map(|hero| {
                 hero.element(
@@ -2022,38 +2229,65 @@ impl Render for Browser {
                     self.sites.clone(),
                 )
             }))
-            .children(match self.view {
-                // The zoom draws it.
-                View::Home if self.hero.is_some() => None,
-                View::Home => Some(self.home(cx).into_any_element()),
-                // It was over the page: it goes as the page's picture comes.
-                // Of a tab's own home, only the past searches go this way.
-                View::Tabs
-                    if self
+            .when(cached_content, |root| {
+                root.child(
+                    AnyView::from(self.content_screen.clone())
+                        .cached(StyleRefinement::default().size_full()),
+                )
+            })
+            .when(
+                self.view == View::Tabs
+                    && home_fade > 0.0
+                    && self
                         .hero
                         .as_ref()
-                        .is_some_and(|hero| hero.under_home || (hero.home && self.searching)) =>
-                {
-                    Some(
-                        self.home(cx)
-                            .opacity((1.0 - 3.0 * tabs).max(0.0))
-                            .into_any_element(),
-                    )
-                }
-                View::Settings => Some(self.settings_screen(cx)),
-                View::List => Some(self.list_screen(cx)),
-                View::Page | View::Tabs => None,
-            })
-            .children((!self.fullscreen).then(|| self.bar(window, cx)))
+                        .is_some_and(|hero| hero.under_home || (hero.home && self.searching)),
+                |root| root.child(self.home(cx).opacity(home_fade)),
+            )
+            .children((!self.fullscreen).then(|| self.bar(tabs, window, cx)))
             .children(
                 (self.view == View::Settings && self.clearing == Clearing::Asked)
                     .then(|| self.clear_dialog(cx)),
             )
-            .children(
-                self.sheet
-                    .as_ref()
-                    .map(|sheet| self.sheet_element(sheet, self.keyboard.height(), window, cx)),
-            )
+            .children(self.sheet.as_ref().map(|sheet| {
+                self.sheet_element(sheet, self.keyboard.height(), through, window, cx)
+            }))
+    }
+}
+
+/// The tabs grid as its own cached view so Hero zoom, sheet slides and bar
+/// updates reuse its layout, paint records and GPU prefix snapshot.
+struct TabsScreen {
+    browser: WeakEntity<Browser>,
+}
+
+impl Render for TabsScreen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.browser
+            .update(cx, |browser, cx| {
+                browser.card_place.set(None);
+                browser.tabs_screen(cx)
+            })
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+/// Home, Settings and List screens as a cached view under the bar, dialogs
+/// and sliding sheets.
+struct ContentScreen {
+    browser: WeakEntity<Browser>,
+}
+
+impl Render for ContentScreen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.browser
+            .update(cx, |browser, cx| match browser.view {
+                View::Home if browser.hero.is_none() => browser.home(cx).into_any_element(),
+                View::Settings => browser.settings_screen(cx),
+                View::List => browser.list_screen(cx),
+                View::Home | View::Page | View::Tabs => div().into_any_element(),
+            })
+            .unwrap_or_else(|_| div().into_any_element())
     }
 }
 

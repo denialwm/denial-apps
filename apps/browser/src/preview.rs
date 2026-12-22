@@ -11,9 +11,10 @@ use image::{ExtendedColorType, Frame, RgbImage, RgbaImage};
 
 use crate::tabs::data_directory;
 
-/// How much of the screen's own resolution a picture has. Drawing it in full
-/// takes a third longer, and it is only seen moving or small.
-pub const SCALE: f32 = 0.75;
+/// How much of the screen's own resolution a picture has. Half scale matches
+/// the card width on high-DPI phones and cuts readback, memory and upload cost
+/// by more than half.
+pub const SCALE: f32 = 0.5;
 /// A card's picture, in pixels across.
 const CARD: u32 = 600;
 
@@ -39,30 +40,33 @@ pub fn take(path: &Path, width: u32, height: u32) -> io::Result<Arc<RenderImage>
     picture(width, height, pixels).ok_or_else(|| io::Error::other("a preview cut short"))
 }
 
-/// The card's picture of a whole one, kept under `key` for the next time if
-/// there is one.
-pub fn card(whole: &RenderImage, key: Option<u64>) -> Option<Arc<RenderImage>> {
+/// The card's picture of a whole one. Reuses `whole` directly when it is
+/// already within the card's width.
+pub fn card(whole: &Arc<RenderImage>) -> Option<Arc<RenderImage>> {
     let size = whole.size(0);
     let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+    if width <= CARD {
+        return Some(whole.clone());
+    }
     let bgra =
         image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(width, height, whole.as_bytes(0)?)?;
     let across = CARD.min(width);
     let small = image::imageops::thumbnail(&bgra, across, (height * across / width).max(1));
-    if let Some(key) = key
-        && let Err(error) = keep(&small, key)
-    {
-        eprintln!("browser: keeping a preview: {error}");
-    }
     let (width, height) = small.dimensions();
     picture(width, height, small.into_raw())
 }
 
-fn keep(bgra: &RgbaImage, key: u64) -> io::Result<()> {
-    let (width, height) = bgra.dimensions();
-    let rgb: Vec<u8> = bgra
-        .pixels()
-        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
-        .collect();
+/// Keeps `image` on disk under `key` for the next launch.
+pub fn keep(image: &RenderImage, key: u64) -> io::Result<()> {
+    let size = image.size(0);
+    let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+    let bytes = image
+        .as_bytes(0)
+        .ok_or_else(|| io::Error::other("preview has no pixels"))?;
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    for pixel in bytes.chunks_exact(4) {
+        rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+    }
     let mut jpeg = Vec::new();
     JpegEncoder::new_with_quality(&mut jpeg, 80)
         .encode(&rgb, width, height, ExtendedColorType::Rgb8)
@@ -85,10 +89,10 @@ pub fn kept(key: u64) -> Option<Arc<RenderImage>> {
     let bytes = std::fs::read(file(key).ok()?).ok()?;
     let rgb: RgbImage = image::load_from_memory(&bytes).ok()?.into_rgb8();
     let (width, height) = rgb.dimensions();
-    let bgra = rgb
-        .pixels()
-        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], 255])
-        .collect();
+    let mut bgra = Vec::with_capacity((width as usize) * (height as usize) * 4);
+    for pixel in rgb.as_raw().chunks_exact(3) {
+        bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+    }
     picture(width, height, bgra)
 }
 
