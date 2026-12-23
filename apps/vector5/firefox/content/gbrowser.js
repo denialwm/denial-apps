@@ -143,8 +143,14 @@ async function sendIcon(tab, url) {
   const image = new Image();
   image.src = url;
   await image.decode();
+  // Scaled before it is drawn: an SVG that states no size is drawn at half its
+  // width otherwise.
+  const icon = await createImageBitmap(image, {
+    resizeWidth: ICON,
+    resizeHeight: ICON,
+  });
   const canvas = new OffscreenCanvas(ICON, ICON);
-  canvas.getContext("2d").drawImage(image, 0, 0, ICON, ICON);
+  canvas.getContext("2d").drawImage(icon, 0, 0);
   const png = await (await canvas.convertToBlob()).bytes();
   control.send({ event: "icon", tab, png: png.toBase64() });
 }
