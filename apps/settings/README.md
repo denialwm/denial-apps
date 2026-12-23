@@ -275,8 +275,8 @@ where its value lives (`src/settings/bound.rs`):
   none, since Denial's lock screen leaves the reader off without a PIN.
   `deniald --lock-pin check` proves the PIN; a PIN just set counts at once.
   Settings then adds and removes fingers through fprintd itself, as the
-  session's user: the denial package's polkit rule lets the user at the
-  phone change their own fingers without the account password. Where a
+  session's user, and fprintd asks for the account password too, since the
+  PIN check binds no other program. Where a
   Gatekeeper keeps the PIN, Denial's root session, `sudo -n deniald
   --fingerprint-settings`, adds them instead, since the reader wants the
   PIN proven to it. Either way the PIN is asked again after five minutes or
