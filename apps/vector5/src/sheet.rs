@@ -13,7 +13,8 @@ use denial_look_gpui::{
 };
 use gpui::{
     AnyElement, Bounds, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, ListState,
-    Pixels, Point, Stateful, Subscription, Window, anchored, div, list, prelude::*, px,
+    MouseButton, MouseDownEvent, Pixels, Point, Stateful, Subscription, Window, anchored, div,
+    list, prelude::*, px,
 };
 
 use crate::browser::{Browser, UNFROSTED, View};
@@ -402,9 +403,9 @@ impl Browser {
         // nothing behind this sheet to blur.
         face = match through {
             Some(page) if place == Place::Bottom && self.look.window_alpha < 1.0 => {
-                self.frosted(face, page, px(0.))
+                self.frosted(face, page)
             }
-            _ if place != Place::Bottom => self.glass(face),
+            _ if place != Place::Bottom => self.glass(face, "sheet", up),
             _ => {
                 if through.is_some() {
                     face.style().backdrop_blur = None;
@@ -421,6 +422,7 @@ impl Browser {
             .gap(px(8.))
             .when(ask.is_plain(), |face| face.pt(px(8.)))
             .on_click(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .when(!ask.is_plain(), |face| face.child(body))
             .children(
                 sheet
@@ -439,7 +441,15 @@ impl Browser {
             .id("asked")
             .flex()
             .flex_col()
-            .on_click(cx.listener(|this, _, window, cx| this.answer(None, None, window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.answer(None, None, window, cx)))
+            .when(matches!(place, Place::At(_)), |layer| {
+                layer.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        this.click_under(event.position, window, cx);
+                    }),
+                )
+            });
         match place {
             Place::Bottom => layer.justify_end().child(
                 face.relative()

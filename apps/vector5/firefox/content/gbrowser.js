@@ -153,6 +153,7 @@ async function pictureOf(url, side) {
   const icon = await createImageBitmap(image, {
     resizeWidth: side,
     resizeHeight: side,
+    resizeQuality: "high",
   });
   const canvas = new OffscreenCanvas(side, side);
   const context = canvas.getContext("2d");

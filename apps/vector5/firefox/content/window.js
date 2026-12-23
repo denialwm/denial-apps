@@ -22,7 +22,7 @@
  *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"},
  *      {cmd: "answer", ...} (see asks.js),
  *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js,
- *      suggest.js and tools.js
+ *      glass.js, suggest.js and tools.js
  * Out: {event: "location", tab, url, site, back, forward} (`site`: the extension
  *      whose page it is), {event: "title", tab, title},
  *      {event: "loading", tab, on}, {event: "shown", tab},
@@ -40,6 +40,7 @@
 /* import-globals-from extensions.js */
 /* import-globals-from fullscreen.js */
 /* import-globals-from gbrowser.js */
+/* import-globals-from glass.js */
 /* import-globals-from lists.js */
 /* import-globals-from tools.js */
 
@@ -198,6 +199,12 @@ async function command(message) {
       if (browser) {
         await sendPreview(tab, browser, path, scale);
       }
+      break;
+    case "glass":
+      setGlass(name, message.pane);
+      break;
+    case "press":
+      press(message.x, message.y);
       break;
     case "reload":
       browser?.reload();

@@ -27,21 +27,22 @@ use denial_look::{
 };
 use denial_look_gpui::input::{self, Submitted, TextInput};
 use denial_look_gpui::{
-    Icon, backing, color, control_fill, control_radius, glass_group, icon, island, say, solid,
+    Icon, backing, color, control_fill, control_radius, glass_group, icon, island, modal_island,
+    say, solid,
 };
 use denial_look_gpui::{grid_rows, list_state, motion};
 use futures_lite::future;
 use gpui::{
     AnyView, AnyWindowHandle, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Div,
     DragMoveEvent, Entity, FocusHandle, Focusable, Font, FontWeight, HitboxBehavior, ListState,
-    LongPressEvent, MouseButton, RenderImage, ScrollHandle, SharedString, Stateful,
-    StyleRefinement, Subscription, Task, TouchDragEvent, TouchPhase, WeakEntity, Window, actions,
-    canvas, div, prelude::*, px,
+    LongPressEvent, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, RenderImage,
+    ScrollHandle, SharedString, Stateful, StyleRefinement, Subscription, Task, TouchDragEvent,
+    TouchPhase, WeakEntity, Window, actions, canvas, div, prelude::*, px,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::default;
-use crate::engine::{Ask, Engine, Event, How, List, Settings, Sockets, Visited};
+use crate::engine::{Ask, Engine, Event, How, List, Pane, Settings, Sockets, Visited};
 use crate::find::Find;
 use crate::hero::{self, CardPlace, Hero};
 use crate::home::{self, COLUMN, DeskTile, Dragged, Grid};
@@ -185,6 +186,9 @@ pub struct Browser {
     /// The current tab's card comes into sight with the next frame.
     reveal: bool,
     menu: Option<Entity<Menu>>,
+    /// Where Firefox blurs its page for what of ours is over it.
+    panes: HashMap<&'static str, Pane>,
+    me: WeakEntity<Self>,
     /// Where the page is while it lies under the window.
     under: Option<Bounds<gpui::Pixels>>,
     /// The same on a phone.
@@ -424,6 +428,8 @@ impl Browser {
             across: 0.0,
             reveal: false,
             menu: None,
+            panes: HashMap::new(),
+            me: cx.weak_entity(),
             under: None,
             notice: None,
             notice_goes: Task::ready(()),
@@ -1209,7 +1215,7 @@ impl Browser {
                 {
                     slide.picture = view.whole.as_ref().map(|(_, whole)| whole.clone());
                 }
-                if view.over_page_glass() {
+                if view.over_the_page() {
                     view.make_frost(cx);
                 }
                 if view.opening_tabs {
@@ -1713,8 +1719,8 @@ impl Browser {
         -((BAR * away * gpui::app_zoom()).round() as i32)
     }
 
-    /// Whether something of glass is over the page, or may be.
-    fn over_page_glass(&self) -> bool {
+    /// Whether something of ours is over the page, or may be.
+    fn over_the_page(&self) -> bool {
         self.tray.is_some() || self.menu.is_some() || self.sheet.is_some() || self.over_page()
     }
 
@@ -1724,8 +1730,8 @@ impl Browser {
         let Some((_, whole)) = self.whole.as_ref().filter(|(tab, _)| *tab == self.current) else {
             return;
         };
-        // An opaque window has no glass.
-        if !fresh || self.frost.is_some() || self.look.window_alpha >= 1.0 {
+        // An opaque window has no glass, and a wide one has Firefox's.
+        if self.wide || !fresh || self.frost.is_some() || self.look.window_alpha >= 1.0 {
             return;
         }
         let (whole, across) = (whole.clone(), self.across);
@@ -1736,7 +1742,7 @@ impl Browser {
             let _ = this.update(cx, |view, cx| {
                 if let Some(picture) = made
                     && view.frost.is_none()
-                    && view.over_page_glass()
+                    && view.over_the_page()
                 {
                     let came = view.look.tween(FROST);
                     view.frost = Some(Frost { picture, came });
@@ -1747,22 +1753,16 @@ impl Browser {
         .detach();
     }
 
-    /// Makes `face`, which has nothing in it yet, of frosted glass over the
-    /// page at `place`, which is another surface that no blur of ours reaches:
-    /// a blurred picture of it is in the face, right over what it is of. Its
-    /// lower corners are as round as `below` says.
-    pub(crate) fn frosted(
-        &self,
-        mut face: Div,
-        place: Bounds<gpui::Pixels>,
-        below: gpui::Pixels,
-    ) -> Div {
+    /// Makes `face`, a sheet at a phone's bottom with nothing in it yet, of
+    /// frosted glass over the page at `place`, which is another surface that no
+    /// blur of ours reaches: a blurred picture of it is in the sheet, right
+    /// over what it is of.
+    pub(crate) fn frosted(&self, mut face: Div, place: Bounds<gpui::Pixels>) -> Div {
         let round = px(self.look.group_radius());
         let corners = gpui::Corners {
             top_left: round,
             top_right: round,
-            bottom_left: below,
-            bottom_right: below,
+            ..Default::default()
         };
         face.style().backdrop_blur = None;
         let shown = self
@@ -1792,39 +1792,54 @@ impl Browser {
         });
         face.bg(gpui::transparent_black())
             .children(frost.map(|frost| div().absolute().inset_0().opacity(shown).child(frost)))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded_t(round)
-                    .rounded_b(below)
-                    .bg(tint),
-            )
+            .child(div().absolute().inset_0().rounded_t(round).bg(tint))
     }
 
     /// What the suggestions of a wide window are on: frosted glass over the
     /// page or the home.
     fn suggested_face(&self) -> Div {
-        let face = island(&self.look);
-        if self.look.window_alpha >= 1.0 {
-            return face.bg(self.sheet_fill());
-        }
-        if let Some(page) = self.under {
-            return self.frosted(face, page, px(self.look.group_radius()));
+        let face = modal_island(&self.look);
+        if self.look.window_alpha >= 1.0 || self.under.is_some() {
+            return self.glass(face, "suggested", self.typed.value().clamp(0.0, 1.0));
         }
         // The window's backing is under it already.
-        face.backdrop_blur(px(floating::BACKDROP_BLUR))
+        face
     }
 
     /// Makes `face`, a wide window's menu or dialog, of frosted glass over
-    /// whatever it is over.
-    pub(crate) fn glass(&self, mut face: Div) -> Div {
+    /// whatever it is over. Firefox blurs its page under it (`Pane`), which has
+    /// the face's `name` for that, and `shown`, how much of it is there.
+    pub(crate) fn glass(&self, mut face: Div, name: &'static str, shown: f32) -> Div {
+        let palette = &self.look.palette;
         if self.look.window_alpha >= 1.0 {
             face.style().backdrop_blur = None;
             return face.bg(self.sheet_fill());
         }
         if let Some(page) = self.under {
-            return self.frosted(face, page, px(self.look.group_radius()));
+            face.style().backdrop_blur = None;
+            let browser = self.me.clone();
+            let radius = self.look.group_radius();
+            let pane = canvas(
+                |_, _, _| {},
+                move |bounds, _, _, cx| {
+                    let zoom = gpui::app_zoom();
+                    let at = bounds.origin - page.origin;
+                    let pane = Pane {
+                        x: f32::from(at.x) * zoom,
+                        y: f32::from(at.y) * zoom,
+                        width: f32::from(bounds.size.width) * zoom,
+                        height: f32::from(bounds.size.height) * zoom,
+                        radius: radius * zoom,
+                        // That of our own is two standard deviations.
+                        blur: floating::BACKDROP_BLUR / 2.0 * zoom,
+                        shown,
+                    };
+                    let _ = browser.update(cx, |view, _| view.set_pane(name, Some(pane)));
+                },
+            );
+            return face
+                .bg(color(palette.glass, palette.island_floor))
+                .child(pane.absolute().inset_0());
         }
         match self.look.appearance {
             // The home's white tiles may be under it: they are spread wide and
@@ -1834,6 +1849,75 @@ impl Browser {
                 .bg(self.sheet_fill().alpha(SMOKE)),
             Appearance::Light => face,
         }
+    }
+
+    fn set_pane(&mut self, name: &'static str, pane: Option<Pane>) {
+        let old = match pane {
+            Some(pane) => self.panes.insert(name, pane),
+            None => self.panes.remove(name),
+        };
+        if old != pane
+            && let Some(engine) = &self.engine
+        {
+            engine.glass(name, pane.as_ref());
+        }
+    }
+
+    /// Has the page no longer blurred for what is gone.
+    fn clear_panes(&mut self) {
+        let over = self.under.is_some();
+        for (name, there) in [
+            ("menu", self.menu.is_some()),
+            ("sheet", self.sheet.is_some()),
+            ("suggested", self.over_page() && self.suggesting()),
+        ] {
+            if !(over && there) {
+                self.set_pane(name, None);
+            }
+        }
+    }
+
+    /// A right click beside a menu: that goes at once, and what is there gets
+    /// the click, as if there had been no menu.
+    pub(crate) fn click_under(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        self.answer(None, None, window, cx);
+        self.sheet = None;
+        cx.notify();
+        let zoom = gpui::app_zoom();
+        let place = at.map(|along| along * zoom);
+        if self.under.is_some_and(|page| at.y >= page.origin.y) {
+            if let (Some(page), Some(engine)) = (&self.page, &self.engine) {
+                let (x, y) = page.point_at(place.x.into(), place.y.into());
+                engine.press(x, y);
+            }
+            return;
+        }
+        // Once what was under the menu is what is there.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let button = MouseButton::Right;
+                let down = MouseDownEvent {
+                    button,
+                    position: place,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                let up = MouseUpEvent {
+                    button,
+                    position: place,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
+            });
+        });
     }
 
     /// Goes to a screen. The page rests under the home and the settings.
@@ -1920,7 +2004,6 @@ impl Browser {
             .unwrap_or_default();
         self.editing = true;
         self.go(View::Home, cx);
-        self.make_frost(cx);
         let given = self.given.clone();
         self.search.update(cx, |search, cx| {
             search.set_text(given, cx);
@@ -2148,8 +2231,6 @@ impl Browser {
         };
         self.menu = Some(cx.new(|_| menu));
         self.close_notice(cx);
-        self.ask_picture();
-        self.make_frost(cx);
         cx.notify();
     }
 
@@ -2503,7 +2584,7 @@ impl Browser {
             // One frame more than it moves takes it away.
             motion::drive(window, sheet.moving() || sheet.leaving());
         }
-        let (covered, over_page) = (self.over_page_glass(), self.over_page());
+        let (covered, over_page) = (self.over_the_page(), self.over_page());
         if let Some(page) = &mut self.page {
             page.cover(covered);
             // A field that loses the keyboard gives up its question.
@@ -2516,7 +2597,7 @@ impl Browser {
                     || self.sheet.as_ref().is_some_and(asks),
             );
         }
-        if !self.over_page_glass()
+        if !self.over_the_page()
             && let Some(frost) = self.frost.take()
         {
             self.release_image(Some(frost.picture), Some(window), cx);
@@ -3087,7 +3168,7 @@ impl Render for Browser {
             page.place(rect);
         }
         // Where the page is under the window, it shows through it.
-        let through = self.over_page_glass() && self.page.as_ref().is_some_and(Page::shown);
+        let through = self.over_the_page() && self.page.as_ref().is_some_and(Page::shown);
         let columns = Self::columns(window);
         if self.columns != columns {
             self.columns = columns;
@@ -3114,6 +3195,7 @@ impl Render for Browser {
             gpui::size(place(rect.width), place(rect.height)),
         );
         self.under = through.then_some(place);
+        self.clear_panes();
         // How much of the tabs shows: all, none, or as the zoom has it.
         let tabs = match &self.hero {
             Some(hero) => hero.at().clamp(0.0, 1.0),

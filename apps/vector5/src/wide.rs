@@ -10,7 +10,7 @@ use denial_look_gpui::{Icon, color, icon, motion, solid};
 use gpui::{
     Action, App, Bounds, BoxShadow, Context, Div, Focusable, FontWeight, Hsla, IntoElement,
     KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder,
-    Pixels, ScrollEvent, SharedString, Stateful, Window, canvas, div, img, point, prelude::*, px,
+    Pixels, ScrollEvent, SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
 };
 
 use crate::browser::{Browser, View};
@@ -18,6 +18,7 @@ use crate::engine::List;
 use crate::hover::{Glow, spinner};
 use crate::menu::Choice;
 use crate::sites;
+use crate::smooth::smooth;
 use crate::strip::Place;
 use crate::tabs::{Face, Tab};
 
@@ -317,15 +318,12 @@ impl Browser {
         }
     }
 
-    /// The row of the address and the tab on screen, which is part of it. A
-    /// little of it is the accent's.
+    /// The row of the address and the tab on screen, which is part of it: a
+    /// little light on the backing, of no color of its own.
     fn lit(&self) -> Hsla {
         let palette = &self.look.palette;
         match self.look.appearance {
-            Appearance::Dark => color(
-                lerp_rgb(palette.foreground, self.look.accent_text, 0.4),
-                0.22,
-            ),
+            Appearance::Dark => color(palette.foreground, 0.13),
             Appearance::Light => color(palette.raised, 0.86),
         }
     }
@@ -702,13 +700,13 @@ impl Browser {
             ));
         }
         if let Some(own) = &face.icon {
-            return tile.child(img(own.clone()).size(px(side)).rounded(radius));
+            return tile.child(smooth(own, side, radius));
         }
         if let Some(site) = sites::icon_at(&self.sites, &face.host) {
             let inner = if site.inset { side * 0.73 } else { side };
             return tile
                 .bg(gpui::white())
-                .child(img(site.image).size(px(inner)).rounded(radius));
+                .child(smooth(&site.image, inner, radius));
         }
         let letter: String = face.host.chars().take(1).collect();
         tile.bg(color(self.look.palette.foreground, 0.16))

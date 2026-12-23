@@ -78,8 +78,9 @@ grow in and shrink out, are dragged to another place, scroll under the wheel
 once they are as narrow as they get, and keep their width while the pointer
 closes one after another. The tab on screen and the row of the address are
 one lit shape, and it slides to the next tab. A tab has its site's icon, which
-Firefox finds (`setIcon` in `firefox/content/gbrowser.js`), and a line under
-the header moves while a page loads.
+Firefox finds (`setIcon` in `firefox/content/gbrowser.js`) and `src/smooth.rs`
+makes as small as it is drawn, and a line under the header moves while a page
+loads.
 
 On a computer nothing is made for a finger (`Browser::desk`): there is no
 button for the overview of the tabs, downloads have one instead, and what can
@@ -114,9 +115,14 @@ touches, keys and text input go straight through and nothing is copied. Only
 Firefox's window is answered there: it becomes a subsurface of ours, under
 the bar. That surface lies over ours, so the page is hidden while the home,
 the tabs or the settings show. A sheet (`src/sheet.rs`) or the menu
-(`src/tray.rs`, and `src/menu.rs` in a wide window) has the page lie under our window instead, and since no blur of
-ours reaches another surface, its frost is a small blurred picture of the page,
-painted right over what it is of.
+(`src/tray.rs`, and `src/menu.rs` in a wide window) has the page lie under our
+window instead, and no blur of ours reaches another surface. A phone's sheet
+has a small blurred picture of the page for its frost, painted right over what
+it is of. In a wide window Firefox blurs the page itself under each menu and
+dialog (`Browser::glass`, `firefox/content/glass.js`), so a video goes on moving
+behind them. A right click beside an open menu closes it, and goes on to what is
+there (`Browser::click_under`).
+
 The zoom to and from a card (`src/hero.rs`) moves a picture of the page that
 Firefox draws as the finger comes down on the tabs button (`src/preview.rs`);
 the page and its picture change places under each other, a frame apart, so

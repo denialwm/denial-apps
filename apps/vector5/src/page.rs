@@ -211,6 +211,17 @@ impl Page {
         Some((left as f32 + x as f32, top as f32 + y as f32))
     }
 
+    /// The point of the page at a point of the window's surface, where the
+    /// pointer is now.
+    pub fn point_at(&self, x: f32, y: f32) -> (f32, f32) {
+        let (x, y) = (
+            x - self.placed.x as f32,
+            y - (self.placed.y + self.shifted) as f32,
+        );
+        *self.pressed.lock().unwrap() = Some((x.into(), y.into()));
+        (x, y)
+    }
+
     pub fn shown(&self) -> bool {
         self.shown
     }

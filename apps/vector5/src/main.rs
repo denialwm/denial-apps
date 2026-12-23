@@ -19,6 +19,7 @@ mod shortcuts;
 mod shuffle;
 mod sites;
 mod slide;
+mod smooth;
 mod strip;
 mod tabs;
 mod tabs_view;

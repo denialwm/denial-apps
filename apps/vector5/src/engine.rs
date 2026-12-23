@@ -187,6 +187,18 @@ pub struct Entry {
     pub heading: bool,
 }
 
+/// Where the page is blurred, in its surface's units. See content/glass.js.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Pane {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub radius: f32,
+    pub blur: f32,
+    pub shown: f32,
+}
+
 /// A website of the history. See content/suggest.js.
 #[derive(Clone)]
 pub struct Visited {
@@ -389,6 +401,27 @@ impl Engine {
         self.previews.set(number + 1);
         let path = self.directory.join(format!("preview-{number}"));
         self.send(json!({ "cmd": "preview", "tab": tab, "path": path, "scale": scale }));
+    }
+
+    /// Has the page blurred where a menu's glass is over it, or no longer.
+    pub fn glass(&self, name: &str, pane: Option<&Pane>) {
+        let pane = pane.map(|pane| {
+            json!({
+                "x": pane.x,
+                "y": pane.y,
+                "width": pane.width,
+                "height": pane.height,
+                "radius": pane.radius,
+                "blur": pane.blur,
+                "shown": pane.shown,
+            })
+        });
+        self.send(json!({ "cmd": "glass", "name": name, "pane": pane }));
+    }
+
+    /// Clicks the page with the right button, at a point of its surface.
+    pub fn press(&self, x: f32, y: f32) {
+        self.send(json!({ "cmd": "press", "x": x, "y": y }));
     }
 
     /// Makes a tab's page a step larger or smaller, or as it is.

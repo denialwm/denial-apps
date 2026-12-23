@@ -347,7 +347,7 @@ impl Browser {
         });
         let mut face = modal_sheet(&self.look);
         if let Some(place) = through {
-            face = self.frosted(face, place, px(0.));
+            face = self.frosted(face, place);
         }
         let height = tray.height.clone();
         let measured = canvas(

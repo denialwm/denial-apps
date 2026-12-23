@@ -221,9 +221,10 @@ impl Render for Menu {
             .collect();
         let top = self.top - DROP * (1.0 - shown);
         let browser = self.browser.clone();
+        let other = browser.clone();
         let face = modal_island(&self.look);
         let face = match browser.upgrade() {
-            Some(browser) => browser.read(cx).glass(face),
+            Some(browser) => browser.read(cx).glass(face, "menu", shown * (1.0 - left)),
             None => face,
         };
         div()
@@ -233,6 +234,11 @@ impl Render for Menu {
             .occlude()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 let _ = browser.update(cx, |browser, cx| browser.close_menu(cx));
+            })
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                let _ = other.update(cx, |browser, cx| {
+                    browser.click_under(event.position, window, cx);
+                });
             })
             .child(
                 face.absolute()
@@ -244,6 +250,7 @@ impl Render for Menu {
                     .flex_col()
                     .opacity(shown * (1.0 - left))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .when(!buttons.is_empty(), |menu| {
                         menu.child(div().flex().justify_between().gap(px(4.)).children(buttons))
                     })

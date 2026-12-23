@@ -16,6 +16,7 @@ use gpui::{
 
 use crate::hover::{HOVER, follows, glows, over};
 use crate::sites::{MOST, Site};
+use crate::smooth::Smooth;
 
 /// A shortcut's tile.
 const TILE: f32 = 56.0;
@@ -39,8 +40,8 @@ pub fn places(sites: &[Site]) -> usize {
 }
 
 /// The picture on a tile: the site's icon or the first letter of its name, or a
-/// plus on the one that adds another.
-fn picture(look: &Look, site: Option<&Site>, side: f32, radius: Pixels) -> Div {
+/// plus on the one that adds another. `largest` is the largest it gets.
+fn picture(look: &Look, site: Option<&Site>, side: f32, largest: f32, radius: Pixels) -> Div {
     let foreground = look.palette.foreground;
     let tile = div()
         .flex_none()
@@ -58,8 +59,12 @@ fn picture(look: &Look, site: Option<&Site>, side: f32, radius: Pixels) -> Div {
     };
     if let Some(own) = &site.icon {
         let inner = if own.inset { side * 0.68 } else { side };
-        let own = img(own.image.clone()).size(px(inner));
-        return tile.bg(gpui::white()).child(own.rounded(radius));
+        return tile.bg(gpui::white()).child(Smooth {
+            image: own.image.clone(),
+            side: px(inner),
+            largest: px(inner / side * largest),
+            radius,
+        });
     }
     let letter: String = site.name.chars().take(1).collect();
     tile.bg(color(foreground, 0.16))
@@ -102,7 +107,7 @@ pub fn shortcuts(
                 .gap(at(6.))
                 .py(at(8.))
                 .rounded(radius)
-                .child(picture(look, site, TILE * scale, radius))
+                .child(picture(look, site, TILE * scale, TILE, radius))
                 .child(match site {
                     // A long name ends where its tile does.
                     Some(site) => div()
@@ -301,6 +306,7 @@ impl Render for Ghost {
                     &self.look,
                     Some(&self.site),
                     side,
+                    side,
                     desk_radius(&self.look, side),
                 )
                 .shadow(tile_shadow(1.0)),
@@ -366,7 +372,7 @@ impl RenderOnce for DeskTile {
             motion::drive(window, moving);
             let foreground = look.palette.foreground;
             let side = DESK_TILE + GROWS * at;
-            let face = picture(look, site, side, desk_radius(look, side))
+            let face = picture(look, site, side, DESK_TILE + GROWS, desk_radius(look, side))
                 .when(site.is_some(), |face| face.shadow(tile_shadow(at)));
             // A name stands on the bare backing, which in light lets a dark
             // wallpaper through: the secondary color is lost on that.
@@ -381,12 +387,13 @@ impl RenderOnce for DeskTile {
                     .id("menu")
                     .absolute()
                     .top(px(2.))
-                    .right(px(2.))
-                    .size(px(24.))
+                    .right(px(1.))
+                    .w(px(17.))
+                    .h(px(24.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(8.))
+                    .rounded(px(6.))
                     .opacity(at)
                     .map(|button| glows(button, look))
                     .on_click(move |_, window, cx| {

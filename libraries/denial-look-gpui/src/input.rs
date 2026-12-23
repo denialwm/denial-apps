@@ -6,6 +6,7 @@
 //! its keys once, with `bind_keys`.
 
 use std::ops::Range;
+use std::time::Duration;
 
 use denial_look::Look;
 use gpui::{
@@ -13,7 +14,7 @@ use gpui::{
     ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
     Hitbox, HitboxBehavior, KeyBinding, LayoutId, LongPressEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollHandle, SharedString, Style,
-    TextInputConfiguration, TextRun, TouchPhase, UTF16Selection, UnderlineStyle, Window,
+    Task, TextInputConfiguration, TextRun, TouchPhase, UTF16Selection, UnderlineStyle, Window,
     WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -206,6 +207,44 @@ pub struct TextInput {
     text_size: f32,
     /// The field draws its own cursor.
     caret: bool,
+    blink: gpui::Entity<Blink>,
+}
+
+/// How long the cursor shows, and then does not.
+const BLINK: Duration = Duration::from_millis(600);
+/// It blinks that many times once nothing is typed any more, and then stays.
+const BLINKS: usize = 8;
+
+/// Whether the field's cursor shows. It is a view of its own, inside the
+/// field's: what observes the field hears nothing of its blinking.
+struct Blink {
+    lit: bool,
+    /// Since the field got the keyboard, or the last change in it.
+    going: Option<Task<()>>,
+}
+
+impl Blink {
+    fn start(&mut self, cx: &mut Context<Self>) {
+        self.lit = true;
+        self.going = Some(cx.spawn(async move |this, cx| {
+            for step in 1..=2 * BLINKS {
+                cx.background_executor().timer(BLINK).await;
+                let shown = this.update(cx, |blink, cx| {
+                    blink.lit = step % 2 == 0;
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+}
+
+impl Render for Blink {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
 }
 
 impl EventEmitter<Submitted> for TextInput {}
@@ -236,6 +275,10 @@ impl TextInput {
             secret: false,
             text_size: TEXT,
             caret: true,
+            blink: cx.new(|_| Blink {
+                lit: true,
+                going: None,
+            }),
         }
     }
 
@@ -1161,9 +1204,19 @@ impl Element for TextElement {
         let focused = focus_handle.is_focused(window);
         // A field focused in a window without the keyboard takes no typing:
         // it shows no cursor.
-        if focused
-            && window.is_window_active()
-            && self.input.read(cx).caret
+        let (caret, changed) = (self.input.read(cx).caret, self.input.read(cx).reveal);
+        let blinks = focused && window.is_window_active() && caret && prepaint.cursor.is_some();
+        let lit = self.input.read(cx).blink.clone().update(cx, |blink, cx| {
+            if !blinks {
+                blink.going = None;
+                blink.lit = true;
+            } else if changed || blink.going.is_none() {
+                blink.start(cx);
+            }
+            blink.lit
+        });
+        if blinks
+            && lit
             && let Some(cursor) = prepaint.cursor.take()
         {
             window.paint_quad(cursor);
@@ -1221,6 +1274,7 @@ impl Render for TextInput {
             .line_height(px(LINE))
             .text_size(px(self.text_size))
             .child(TextElement { input: cx.entity() })
+            .child(self.blink.clone())
     }
 }
 
