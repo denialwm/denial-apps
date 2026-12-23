@@ -138,8 +138,8 @@ window.gBrowser = new (class extends EventTarget {
 /** An icon's side: that of the largest place for it, on a dense screen. */
 const ICON = 64;
 
-/** Sends a tab's icon as a PNG, whatever the site has. */
-async function sendIcon(tab, url) {
+/** A site's icon as a PNG in base64, whatever the site has. */
+async function pngOf(url) {
   const image = new Image();
   image.src = url;
   await image.decode();
@@ -151,8 +151,11 @@ async function sendIcon(tab, url) {
   });
   const canvas = new OffscreenCanvas(ICON, ICON);
   canvas.getContext("2d").drawImage(icon, 0, 0);
-  const png = await (await canvas.convertToBlob()).bytes();
-  control.send({ event: "icon", tab, png: png.toBase64() });
+  return (await (await canvas.convertToBlob()).bytes()).toBase64();
+}
+
+async function sendIcon(tab, url) {
+  control.send({ event: "icon", tab, png: await pngOf(url) });
 }
 
 class DenialTab extends MozXULElement {

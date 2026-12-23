@@ -39,10 +39,14 @@ to `~/.local/share/vector5`.
 - **Settings**: the search engine, strict tracking protection, only secure
   pages, and clearing the browsing data. Firefox keeps them; the screen asks
   it and shows what it answers.
+- **Typing an address**: what goes with it shows under it, and nothing before
+  something is typed. First the pages of the history, up to four
+  (`firefox/content/suggest.js`): those whose site's name starts with it, then
+  the last visited. A search's page of results is never one of them. Then up
+  to two past searches. Each has a button that forgets it.
 - **Search history**: off until it is turned on in the settings. While it is
-  on, `searches.json` keeps what was looked up, never the addresses, and the
-  newest that go with what is typed show under the suggestions while the
-  search has the keyboard. Turning it off deletes the file.
+  on, `searches.json` keeps what was looked up, never the addresses. Turning
+  it off deletes the file.
 - **Selecting**: a finger that rests on a word selects it, in a page or in
   the address. Denial sees the primary selection and shows its own pill over
   it: copy, and in a field also cut, paste and select all.

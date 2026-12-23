@@ -31,7 +31,6 @@ pub static CHINESE: &[(&str, &str)] = &[
         "Kept on this device. Turning it off deletes it",
         "仅保存在此设备上，关闭后会删除",
     ),
-    ("Recent searches", "最近搜索"),
     ("Clear browsing data", "清除浏览数据"),
     (
         "Cookies, site data, cache and history",

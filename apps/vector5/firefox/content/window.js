@@ -21,8 +21,8 @@
  *      {cmd: "preview", tab, path, scale},
  *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"},
  *      {cmd: "answer", ...} (see asks.js),
- *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js
- *      and tools.js
+ *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js,
+ *      suggest.js and tools.js
  * Out: {event: "location", tab, url, site, back, forward} (`site`: the extension
  *      whose page it is), {event: "title", tab, title},
  *      {event: "loading", tab, on}, {event: "shown", tab},
@@ -33,7 +33,7 @@
  *      {event: "searched", text} (what was loaded is no address: it was
  *      looked up), {event: "cleared"}, {event: "ask"}, {event: "unask"} (see
  *      asks.js), {event: "fullscreen"} (see fullscreen.js), and those of
- *      lists.js and tools.js
+ *      lists.js, suggest.js and tools.js
  */
 
 /* import-globals-from asks.js */
@@ -239,6 +239,12 @@ async function command(message) {
       break;
     case "list":
       await showList(message.list, text);
+      break;
+    case "suggest":
+      await suggest(text);
+      break;
+    case "forget":
+      await PlacesUtils.history.remove(text);
       break;
     case "row":
       await rowTapped(message.id, message.action);

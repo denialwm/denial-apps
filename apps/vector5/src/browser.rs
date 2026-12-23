@@ -39,7 +39,7 @@ use gpui::{
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::default;
-use crate::engine::{Ask, Engine, Event, How, List, Settings, Sockets};
+use crate::engine::{Ask, Engine, Event, How, List, Settings, Sockets, Visited};
 use crate::find::Find;
 use crate::hero::{self, CardPlace, Hero};
 use crate::home::{self, COLUMN, Site, sites};
@@ -63,9 +63,11 @@ actions!(browser, [Back, Escape]);
 /// An icon in the bar.
 const ICON: f32 = 22.0;
 
-/// How many of the past searches show under the suggestions, above the
-/// keyboard.
-const RECENT: usize = 5;
+/// How many of the past searches show while something is typed, under the
+/// visited pages (content/suggest.js says how many of those).
+const RECENT: usize = 2;
+/// Their icons.
+const SUGGESTED_ICON: f32 = 20.0;
 
 /// How long the zoom to the tabs waits for a fresh picture of the page.
 const PICTURE_WAIT: Duration = Duration::from_millis(160);
@@ -127,8 +129,12 @@ pub struct Browser {
     /// The search has the keyboard, or had it as the home was left.
     pub(crate) searching: bool,
     pub(crate) searches: Searches,
-    /// Those of them that go with what is typed.
+    /// What is typed, as long as something is suggested for it.
+    looked_up: String,
+    /// Those of the searches that go with it.
     recent: Vec<SharedString>,
+    /// The pages of the history that do.
+    visited: Vec<Visited>,
     pub(crate) sites: Rc<[Site]>,
     pub(crate) view: View,
     pub(crate) tabs: Vec<Tab>,
@@ -287,7 +293,7 @@ impl Browser {
                     }
                 },
             ),
-            cx.observe(&search, |this, _, cx| this.find_searches(cx)),
+            cx.observe(&search, |this, _, cx| this.suggest(cx)),
             cx.on_focus(&search_focus, window, |this, _, cx| {
                 if this.view == View::Home && !this.searching {
                     this.searching = true;
@@ -364,7 +370,9 @@ impl Browser {
             search,
             searching: false,
             searches: Searches::load(),
+            looked_up: String::new(),
             recent: Vec::new(),
+            visited: Vec::new(),
             sites: sites(),
             view: View::Home,
             current,
@@ -417,7 +425,6 @@ impl Browser {
             }),
             _subscriptions: subscriptions,
         };
-        browser.find_searches(cx);
         browser.schedule_previews(cx);
         if let Err(error) = browser.start(events, window) {
             eprintln!("vector5: {error}");
@@ -769,6 +776,12 @@ impl Browser {
                     self.find_searches(cx);
                 }
                 return;
+            }
+            Event::Suggested(text, pages) => {
+                if self.looked_up != text {
+                    return;
+                }
+                self.visited = pages;
             }
             Event::Cleared => self.clearing = Clearing::Done,
             Event::Ask(ask) => match self.asks.iter_mut().find(|other| other.id == ask.id) {
@@ -1443,6 +1456,7 @@ impl Browser {
             self.save_searches(cx);
         }
         self.recent.clear();
+        self.visited.clear();
         cx.background_spawn(async { preview::keep_only(&[]) })
             .detach();
         if let Some((_, whole)) = self.whole.take() {
@@ -1823,21 +1837,32 @@ impl Browser {
         window.focus(&self.search.focus_handle(cx), cx);
     }
 
-    /// Finds the past searches that go with what is typed: all of them while
-    /// the address is as it was put there. The page may have moved on since.
-    pub(crate) fn find_searches(&mut self, cx: &mut Context<Self>) {
-        if !self.searches.on() {
-            if !self.recent.is_empty() {
-                self.recent.clear();
-                cx.notify();
-            }
+    /// Finds what goes with what is typed: nothing until something is, or
+    /// while the address is as it was put there.
+    fn suggest(&mut self, cx: &mut Context<Self>) {
+        let typed = self.search.read(cx).text().trim();
+        let untouched = !self.searching || (self.editing && self.given.trim() == typed);
+        let typed = if untouched { "" } else { typed };
+        if self.looked_up == typed {
             return;
         }
-        let typed = self.search.read(cx).text().trim();
-        let untouched = self.editing && self.given.trim() == typed;
-        let next = self
-            .searches
-            .with(if untouched { "" } else { typed }, RECENT);
+        self.looked_up = typed.to_owned();
+        if self.looked_up.is_empty() {
+            self.visited.clear();
+        } else if let Some(engine) = &self.engine {
+            engine.suggest(&self.looked_up);
+        }
+        self.find_searches(cx);
+        cx.notify();
+    }
+
+    /// Finds the past searches among them.
+    pub(crate) fn find_searches(&mut self, cx: &mut Context<Self>) {
+        let next = if self.looked_up.is_empty() {
+            Vec::new()
+        } else {
+            self.searches.with(&self.looked_up, RECENT)
+        };
         if self.recent != next {
             self.recent = next;
             cx.notify();
@@ -2539,57 +2564,68 @@ impl Browser {
         self.status_top + self.bar_height() + ISLAND_GAP
     }
 
-    /// The past searches, each with a button that forgets it.
-    fn recent(&self, cx: &mut Context<Self>) -> Div {
-        let radius = control_radius(&self.look);
-        let pressed = color(self.look.palette.foreground, PRESSED_FILL);
+    /// Whether something that goes with what is typed is there to show.
+    fn suggesting(&self) -> bool {
+        self.searching && !(self.visited.is_empty() && self.recent.is_empty())
+    }
+
+    /// The visited pages and the past searches that go with what is typed,
+    /// each with a button that forgets it.
+    fn suggested(&self, cx: &mut Context<Self>) -> Div {
         let secondary = solid(self.look.palette.secondary);
-        let rows = self.recent.iter().enumerate().map(|(index, search)| {
-            let (again, gone) = (search.clone(), search.clone());
-            div()
-                .flex()
-                .items_center()
-                .child(
+        let mut rows = Vec::with_capacity(self.visited.len() + self.recent.len());
+        for page in &self.visited {
+            let gone = page.url.clone();
+            rows.push(
+                self.suggestion(
+                    rows.len(),
+                    self.face(&page.face, SUGGESTED_ICON),
                     div()
-                        .id(("recent", index))
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(TOUCH))
                         .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .px(px(8.))
-                        .rounded(radius)
-                        .cursor_pointer()
-                        .map(|row| self.hovers(row))
-                        .active(move |style| style.bg(pressed))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.open(&again, window, cx)),
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w_full()
+                                .truncate()
+                                .child(page.title.clone()),
                         )
-                        .child(icon(Icon::Recent, px(18.), secondary))
-                        .child(div().flex_1().min_w_0().truncate().child(search.clone())),
-                )
-                .child(
-                    div()
-                        .id(("forget", index))
-                        .size(px(TOUCH))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(radius)
-                        .cursor_pointer()
-                        .map(|cross| self.hovers(cross))
-                        .active(move |style| style.bg(pressed))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.searches.remove(&gone) {
-                                this.save_searches(cx);
-                            }
-                            this.find_searches(cx);
-                        }))
-                        .child(icon(Icon::Close, px(16.), secondary)),
-                )
-        });
+                        .children(page.address.clone().map(|address| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(secondary)
+                                .child(address)
+                        })),
+                    page.url.clone(),
+                    move |this, cx| {
+                        if let Some(engine) = &this.engine {
+                            engine.forget(&gone);
+                        }
+                        this.visited.retain(|page| page.url != gone);
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            );
+        }
+        for search in &self.recent {
+            let gone = search.clone();
+            rows.push(self.suggestion(
+                rows.len(),
+                icon(Icon::Recent, px(SUGGESTED_ICON), secondary),
+                div().truncate().child(search.clone()),
+                search.clone(),
+                move |this, cx| {
+                    if this.searches.remove(&gone) {
+                        this.save_searches(cx);
+                    }
+                    this.find_searches(cx);
+                },
+                cx,
+            ));
+        }
         island(&self.look)
             .w_full()
             // The search keeps the keyboard while one is forgotten.
@@ -2597,17 +2633,60 @@ impl Browser {
             .p(px(8.))
             .flex()
             .flex_col()
+            .children(rows)
+    }
+
+    /// A row of `suggested`, which opens `open`.
+    fn suggestion(
+        &self,
+        index: usize,
+        icon_of: impl IntoElement,
+        text: Div,
+        open: SharedString,
+        forget: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let radius = control_radius(&self.look);
+        let pressed = color(self.look.palette.foreground, PRESSED_FILL);
+        let secondary = solid(self.look.palette.secondary);
+        // A pointer needs less room than a finger.
+        let height = if self.desk() { self.control() } else { TOUCH };
+        div()
+            .flex()
+            .items_center()
             .child(
                 div()
+                    .id(("suggested", index))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(height))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
                     .px(px(8.))
-                    .pt(px(8.))
-                    .pb(px(4.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(solid(self.look.accent_text))
-                    .child(say("Recent searches").to_uppercase()),
+                    .rounded(radius)
+                    .cursor_pointer()
+                    .map(|row| self.hovers(row))
+                    .active(move |style| style.bg(pressed))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open(&open, window, cx)))
+                    .child(icon_of)
+                    .child(text.flex_1().min_w_0()),
             )
-            .children(rows)
+            .child(
+                div()
+                    .id(("forget", index))
+                    .size(px(height))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(radius)
+                    .cursor_pointer()
+                    .map(|cross| self.hovers(cross))
+                    .active(move |style| style.bg(pressed))
+                    .on_click(cx.listener(move |this, _, _, cx| forget(this, cx)))
+                    .child(icon(Icon::Close, px(16.), secondary)),
+            )
     }
 
     /// What is over the page while its address is changed.
@@ -2615,13 +2694,13 @@ impl Browser {
         div()
             .size_full()
             .bg(self.page_dim())
-            .child(self.found_searches(cx))
+            .child(self.under_typed(cx))
     }
 
-    /// The past searches under the address of a wide window, over whatever is
+    /// What is suggested under the address of a wide window, over whatever is
     /// there.
-    fn found_searches(&self, cx: &mut Context<Self>) -> Div {
-        let recent = (self.searching && !self.recent.is_empty()).then(|| self.recent(cx));
+    fn under_typed(&self, cx: &mut Context<Self>) -> Div {
+        let suggested = self.suggesting().then(|| self.suggested(cx));
         let typed = self.typed.value().clamp(0.0, 1.0);
         div()
             .size_full()
@@ -2629,12 +2708,14 @@ impl Browser {
             .px(px(CONTENT_EDGE))
             .flex()
             .justify_center()
+            // It is as high as what is in it.
+            .items_start()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.stop_editing(window, cx)),
             )
-            .children(recent.map(|recent| {
-                recent
+            .children(suggested.map(|suggested| {
+                suggested
                     // No blur of ours reaches the page under it.
                     .bg(self.sheet_fill())
                     .opacity(typed)
@@ -2696,9 +2777,7 @@ impl Browser {
                             )))
                     }))
                     .child(suggestions.when(zoomed, |island| island.invisible()))
-                    .when(self.searching && !self.recent.is_empty(), |home| {
-                        home.child(self.recent(cx))
-                    }),
+                    .when(self.suggesting(), |home| home.child(self.suggested(cx))),
             )
     }
 }
@@ -2766,7 +2845,7 @@ impl Browser {
             .size_full()
             .relative()
             .child(page)
-            .child(div().absolute().inset_0().child(self.found_searches(cx)))
+            .child(div().absolute().inset_0().child(self.under_typed(cx)))
     }
 
     /// What a menu or a list over the page is filled with. It is another

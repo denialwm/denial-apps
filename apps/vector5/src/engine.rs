@@ -16,7 +16,7 @@ use gpui::SharedString;
 use serde_json::{Value, json};
 
 use crate::picker::{Pick, parse_day};
-use crate::tabs::{Tab, data_directory};
+use crate::tabs::{Face, Tab, data_directory, site_icon};
 
 /// What Firefox says of its tabs.
 pub enum Event {
@@ -68,6 +68,8 @@ pub enum Event {
     Settings(Settings),
     /// What was typed is no address: this was searched for.
     Searched(String),
+    /// The pages of the history that go with this text.
+    Suggested(String, Vec<Visited>),
     /// The browsing data is deleted.
     Cleared,
     /// A page or Firefox asks something, or asks it otherwise.
@@ -176,6 +178,18 @@ pub struct Entry {
     pub progress: Option<f32>,
     /// Over the ones after it, and no row itself.
     pub heading: bool,
+}
+
+/// A page of the history. See content/suggest.js.
+#[derive(Clone)]
+pub struct Visited {
+    pub url: SharedString,
+    /// Its title, or its address where it has none.
+    pub title: SharedString,
+    /// Its address, short, unless that is the title already.
+    pub address: Option<SharedString>,
+    /// Its site.
+    pub face: Face,
 }
 
 /// Where an address opens.
@@ -399,6 +413,17 @@ impl Engine {
     /// None is followed after `None`.
     pub fn list(&self, list: Option<List>, text: &str) {
         self.send(json!({ "cmd": "list", "list": list.map(List::name), "text": text }));
+    }
+
+    /// Asks for the pages of the history that go with `text`:
+    /// `Event::Suggested`.
+    pub fn suggest(&self, text: &str) {
+        self.send(json!({ "cmd": "suggest", "text": text }));
+    }
+
+    /// Takes a page out of the history.
+    pub fn forget(&self, url: &str) {
+        self.send(json!({ "cmd": "forget", "text": url }));
     }
 
     /// A tap on a row of the list, or on what is at its end.
@@ -633,6 +658,14 @@ fn parse(line: &str) -> Option<Event> {
             version: text("version")?.into(),
         }),
         "searched" => Event::Searched(text("text")?),
+        "suggested" => Event::Suggested(
+            text("text")?,
+            value["pages"]
+                .as_array()?
+                .iter()
+                .map(parse_visited)
+                .collect(),
+        ),
         "cleared" => Event::Cleared,
         "ask" => Event::Ask(Box::new(parse_ask(&value)?)),
         "fullscreen" => Event::Fullscreen(on("on")?),
@@ -672,6 +705,28 @@ fn parse(line: &str) -> Option<Event> {
 
 fn shared(value: &Value) -> SharedString {
     value.as_str().unwrap_or_default().to_owned().into()
+}
+
+fn parse_visited(page: &Value) -> Visited {
+    let (title, address) = (shared(&page["title"]), shared(&page["address"]));
+    let (title, address) = if title.is_empty() {
+        (address, None)
+    } else {
+        (title, Some(address))
+    };
+    let png = page["png"]
+        .as_str()
+        .and_then(|png| STANDARD.decode(png).ok());
+    Visited {
+        url: shared(&page["url"]),
+        title,
+        address,
+        face: Face {
+            host: shared(&page["host"]),
+            icon: png.map(site_icon),
+            ..Face::default()
+        },
+    }
 }
 
 /// The icons by the names Firefox's side has for them.
