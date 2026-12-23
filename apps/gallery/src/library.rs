@@ -9,8 +9,7 @@ use std::io::{self, BufWriter};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_io::Async;
@@ -598,6 +597,10 @@ fn decode_edit_preview(path: &Path) -> Option<(Arc<DynamicImage>, Arc<RenderImag
 }
 
 fn decode_screen(path: &Path) -> Option<Arc<RenderImage>> {
+    if media_kind(path) == Some(MediaKind::Video) {
+        let still = read_still(path, SCREEN_SIDE)?;
+        return Some(Arc::new(RenderImage::new([Frame::new(still)])));
+    }
     // Support animated GIF playback cleanly in the viewer.
     if path
         .extension()
@@ -681,88 +684,30 @@ fn decode_thumbnail(path: &Path, kind: MediaKind) -> Option<Arc<RenderImage>> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum VideoThumbTool {
-    FfmpegThumbnailer,
-    Ffmpeg,
-    None,
-}
-
-fn video_thumb_tool() -> VideoThumbTool {
-    static TOOL: OnceLock<VideoThumbTool> = OnceLock::new();
-    *TOOL.get_or_init(|| {
-        let on_path = |bin: &str| {
-            std::env::var_os("PATH").is_some_and(|path| {
-                std::env::split_paths(&path).any(|dir| dir.join(bin).is_file())
-            })
-        };
-        if on_path("ffmpegthumbnailer") {
-            VideoThumbTool::FfmpegThumbnailer
-        } else if on_path("ffmpeg") {
-            VideoThumbTool::Ffmpeg
-        } else {
-            VideoThumbTool::None
-        }
-    })
-}
-
 fn decode_video_thumbnail(path: &Path, cached: Option<&Path>) -> Option<Arc<RenderImage>> {
-    let tool = video_thumb_tool();
-    if matches!(tool, VideoThumbTool::None) {
-        return None;
+    let still = read_still(path, THUMB_SIDE * 2)?;
+    let side = still.width().min(still.height()).max(1);
+    let (x, y) = ((still.width() - side) / 2, (still.height() - side) / 2);
+    let mut small = image::imageops::resize(
+        &*image::imageops::crop_imm(&still, x, y, side, side),
+        THUMB_SIDE,
+        THUMB_SIDE,
+        FilterType::Triangle,
+    );
+    let render = Arc::new(RenderImage::new([Frame::new(small.clone())]));
+    if let Some(cached) = cached {
+        // Back to RGB, for the file.
+        rgba_to_bgra(&mut small);
+        save_jpeg_atomic(&DynamicImage::ImageRgba8(small).to_rgb8(), cached);
     }
-    let out = cached?;
-    if let Some(parent) = out.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let tmp = out.with_extension("vtmp.jpg");
-    let ok = match tool {
-        VideoThumbTool::FfmpegThumbnailer => Command::new("ffmpegthumbnailer")
-            .arg("-i")
-            .arg(path)
-            .arg("-o")
-            .arg(&tmp)
-            .args(["-s", "480", "-q", "8"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success()),
-        VideoThumbTool::Ffmpeg => Command::new("ffmpeg")
-            .args(["-y", "-loglevel", "error", "-ss", "00:00:01", "-i"])
-            .arg(path)
-            .args([
-                "-vframes",
-                "1",
-                "-vf",
-                "scale='if(gt(iw,ih),-1,360)':'if(gt(iw,ih),360,-1)',crop=360:360",
-            ])
-            .arg(&tmp)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success()),
-        VideoThumbTool::None => false,
-    };
-    if !ok || !tmp.is_file() {
-        let _ = fs::remove_file(&tmp);
-        return None;
-    }
-    let img = image::ImageReader::open(&tmp)
+    Some(render)
+}
+
+/// The still of a video, in GPUI's BGRA.
+fn read_still(path: &Path, longest: u32) -> Option<RgbaImage> {
+    crate::video::still(path, longest)
+        .inspect_err(|error| eprintln!("gallery: {}: {error}", path.display()))
         .ok()
-        .and_then(|r| r.with_guessed_format().ok())
-        .and_then(|r| r.decode().ok());
-    let _ = fs::remove_file(&tmp);
-    let img = img?;
-    let (w, h) = (img.width(), img.height());
-    let side = w.min(h).max(1);
-    let cropped = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
-    let small = cropped
-        .resize_exact(THUMB_SIDE, THUMB_SIDE, FilterType::Triangle)
-        .to_rgb8();
-    save_jpeg_atomic(&small, out);
-    Some(rgb_to_render_image(&small))
 }
 
 fn save_jpeg_atomic(rgb: &image::RgbImage, target: &Path) {

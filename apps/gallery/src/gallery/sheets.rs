@@ -38,8 +38,14 @@ impl Gallery {
             Sheet::ConfirmDiscard => self.sheet_confirm_discard(cx),
         };
 
+        // The blur does not reach a playing video, which is under the window:
+        // a sheet over one lets nothing through.
+        let over_video = self.playback.is_some();
+        let opaque = solid(look.palette.glass);
+
         let container = if self.wide {
             modal_island(look)
+                .when(over_video, |sheet| sheet.bg(opaque))
                 .id("modal-card")
                 .relative()
                 .top(px(motion::IN_RISE * (1.0 - progress)))
@@ -51,6 +57,7 @@ impl Gallery {
                 .child(content)
         } else {
             modal_sheet(look)
+                .when(over_video, |sheet| sheet.bg(opaque))
                 .id("modal-sheet")
                 .relative()
                 .top(px(motion::BOTTOM_TRAVEL * 1.6 * (1.0 - progress)))
