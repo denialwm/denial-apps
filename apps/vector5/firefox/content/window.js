@@ -65,6 +65,11 @@ if (settings.has("phone")) {
   prefs.setIntPref("dom.ipc.processPrelaunch.fission.number", 1);
   prefs.setIntPref("dom.ipc.processCount.webIsolated", 2);
   prefs.setBoolPref("browser.tabs.unloadOnLowMemory", true);
+} else {
+  // A computer's tabs show their sites' icons (gbrowser.js).
+  Services.prefs
+    .getDefaultBranch("")
+    .setBoolPref("browser.chrome.site_icons", true);
 }
 
 const lazy = {};

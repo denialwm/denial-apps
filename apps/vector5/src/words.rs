@@ -72,6 +72,10 @@ pub static CHINESE: &[(&str, &str)] = &[
         "Private tab. Its history, searches and sign-ins are not kept",
         "隐私标签页：不会保留历史、搜索和登录信息",
     ),
+    (
+        "Its history, searches and sign-ins are not kept",
+        "不会保留历史、搜索和登录信息",
+    ),
     ("Reopen closed tab", "重新打开关闭的标签页"),
     ("Bookmarks", "书签"),
     ("History", "历史"),

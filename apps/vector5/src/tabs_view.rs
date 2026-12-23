@@ -6,11 +6,10 @@ use std::sync::Arc;
 use denial_look::PRESSED_FILL;
 use denial_look::mobile::{CONTENT_EDGE, GESTURE_INSET, ISLAND_GAP};
 use denial_look_gpui::{
-    Icon, Item, color, control_fill, control_radius, grid_row, icon, island, island_list, solid,
+    Icon, Item, color, control_fill, grid_row, icon, island, island_list, solid,
 };
 use gpui::{
-    AnyElement, Context, Div, FontWeight, ListOffset, RenderImage, SharedString, Window, canvas,
-    div, img, prelude::*, px,
+    AnyElement, Context, FontWeight, ListOffset, RenderImage, Window, canvas, div, prelude::*, px,
 };
 
 use crate::browser::Browser;
@@ -28,7 +27,7 @@ const WIDEST_SHAPE: f32 = 0.35;
 /// The picture's distance from the card's edge.
 const EDGE: f32 = 6.0;
 const HEADER: f32 = 40.0;
-const TILE: f32 = 22.0;
+pub(crate) const TILE: f32 = 22.0;
 
 impl Browser {
     /// How many cards are side by side.
@@ -195,6 +194,7 @@ impl Browser {
                             self.look.clone(),
                             self.sites.clone(),
                             window.viewport_size(),
+                            self.screen_top() - self.page_top(),
                             0.0,
                             |card| card,
                         )
@@ -232,7 +232,7 @@ impl Browser {
                     .items_center()
                     .gap(px(8.))
                     .pl(px(10.))
-                    .child(self.tab_tile(tab))
+                    .child(self.face(&tab.face(), TILE))
                     .child(
                         div()
                             .flex_1()
@@ -264,44 +264,6 @@ impl Browser {
                     .children(place),
             )
             .into_any_element()
-    }
-
-    /// The icon of a site among the suggestions, or the first letter of any
-    /// other.
-    pub(crate) fn tab_tile(&self, tab: &Tab) -> Div {
-        let radius = control_radius(&self.look).min(px(TILE / 3.0));
-        let tile = div()
-            .flex_none()
-            .size(px(TILE))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(radius);
-        if tab.at_home || tab.private {
-            return tile.child(icon(
-                if tab.private {
-                    Icon::Private
-                } else {
-                    Icon::Home
-                },
-                px(18.),
-                solid(self.look.palette.secondary),
-            ));
-        }
-        match self.sites.iter().find(|site| site.is_at(&tab.host)) {
-            Some(site) => {
-                let side = if site.inset { TILE - 6.0 } else { TILE };
-                tile.bg(gpui::white())
-                    .child(img(site.icon.clone()).size(px(side)).rounded(radius))
-            }
-            None => {
-                let letter: String = tab.host.chars().take(1).collect();
-                tile.bg(control_fill(&self.look))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(SharedString::from(letter.to_uppercase()))
-            }
-        }
     }
 }
 

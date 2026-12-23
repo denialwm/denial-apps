@@ -7,7 +7,7 @@
  * with an element for each tab, which is drawn nowhere. Only what that code
  * uses here is there.
  *
- * Out: {event: "front", tab} (it is to be shown)
+ * Out: {event: "front", tab} (it is to be shown), {event: "icon", tab, png}
  */
 
 /* import-globals-from asks.js */
@@ -126,11 +126,28 @@ window.gBrowser = new (class extends EventTarget {
   getSuccessor() {
     return null;
   }
-  setIcon() {}
+  /** A site's icon, which LinkHandlerParent has already loaded. */
+  setIcon({ number }, url) {
+    sendIcon(number, url).catch(console.error);
+  }
   setTabLabelForAuthPrompts() {}
   showTab() {}
   updateBrowserSharing() {}
 })();
+
+/** An icon's side: that of the largest place for it, on a dense screen. */
+const ICON = 64;
+
+/** Sends a tab's icon as a PNG, whatever the site has. */
+async function sendIcon(tab, url) {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const canvas = new OffscreenCanvas(ICON, ICON);
+  canvas.getContext("2d").drawImage(image, 0, 0, ICON, ICON);
+  const png = await (await canvas.convertToBlob()).bytes();
+  control.send({ event: "icon", tab, png: png.toBase64() });
+}
 
 class DenialTab extends MozXULElement {
   // Extensions ask for these of every tab.

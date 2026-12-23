@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use denial_look::mobile::{TOUCH, bottom_inset};
-use denial_look::{HOVER_FILL, INSET, Look, PRESSED_FILL, Tween, decelerate, motion};
+use denial_look::{INSET, Look, PRESSED_FILL, Tween, decelerate, motion};
 use denial_look_gpui::input::{Submitted, TextInput};
 use denial_look_gpui::{
     Icon, color, control_fill, control_radius, icon, list_state, modal_island, modal_layer,
@@ -18,6 +18,7 @@ use gpui::{
 
 use crate::browser::{Browser, UNFROSTED};
 use crate::engine::{Answer, Ask};
+use crate::hover::HOVER;
 use crate::menu;
 use crate::picker::Picker;
 
@@ -398,7 +399,11 @@ impl Browser {
                     face.style().backdrop_blur = None;
                 }
                 // Nearly opaque keeps the text readable.
-                face.bg(color(self.look.palette.glass, UNFROSTED))
+                face.bg(if self.desk() {
+                    self.sheet_fill()
+                } else {
+                    color(self.look.palette.glass, UNFROSTED)
+                })
             }
         };
         let face = face
@@ -480,6 +485,7 @@ impl Browser {
             .text_color(text)
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
+            .map(|button| self.hovers(button))
             .active(|style| style.opacity(0.8))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -536,9 +542,7 @@ impl Browser {
                     return row.opacity(0.4);
                 }
                 self.hovers(row.cursor_pointer())
-                    .when(sheet.at == Some(at), |row| {
-                        row.bg(color(foreground, HOVER_FILL))
-                    })
+                    .when(sheet.at == Some(at), |row| row.bg(color(foreground, HOVER)))
                     .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();

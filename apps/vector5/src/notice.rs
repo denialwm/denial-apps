@@ -17,6 +17,8 @@ use gpui::{
 };
 
 use crate::browser::Browser;
+use crate::home::sheet_fill;
+use crate::hover::glows;
 
 /// How long one stays.
 pub const STAYS: Duration = Duration::from_secs(5);
@@ -40,6 +42,8 @@ pub struct Notice {
     pub parent: AnyWindowHandle,
     pub text: SharedString,
     pub button: Option<(SharedString, Act)>,
+    /// There is a pointer to show.
+    pub desk: bool,
     pub appeared: Tween,
 }
 
@@ -99,7 +103,11 @@ impl Render for Notice {
                     .pr(px((GROUP_HEIGHT - TOUCH) / 2.0))
                     .opacity(shown)
                     .rounded(px(self.look.group_radius()))
-                    .bg(color(palette.glass, 0.97))
+                    .bg(if self.desk {
+                        sheet_fill(&self.look)
+                    } else {
+                        color(palette.glass, 0.97)
+                    })
                     .border(px(denial_look::floating::EDGE_WIDTH))
                     .border_color(color(palette.foreground, palette.edge_alpha))
                     .shadow(shadow(&self.look))
@@ -114,6 +122,13 @@ impl Render for Notice {
                             .items_center()
                             .rounded(control_radius(&self.look))
                             .cursor_pointer()
+                            .map(|button| {
+                                if self.desk {
+                                    glows(button, &self.look)
+                                } else {
+                                    button
+                                }
+                            })
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(solid(self.look.accent_text))
                             .active(move |style| style.bg(pressed))

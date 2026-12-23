@@ -43,6 +43,7 @@ use crate::engine::{Ask, Engine, Event, How, List, Settings, Sockets};
 use crate::find::Find;
 use crate::hero::{self, CardPlace, Hero};
 use crate::home::{self, COLUMN, Site, sites};
+use crate::hover;
 use crate::lists::Listed;
 use crate::menu::{self, Choice, Menu};
 use crate::notice::{self, Act, Notice};
@@ -52,8 +53,10 @@ use crate::searches::{self, Searches};
 use crate::sheet::Sheet;
 use crate::shuffle::{self, Shuffle, Slot};
 use crate::slide::Slide;
+use crate::strip::Strip;
 use crate::tabs::{self, Tab};
 use crate::tray::{Offer, Tray};
+use crate::wide::Load;
 
 actions!(browser, [Back, Escape]);
 
@@ -120,9 +123,9 @@ pub struct Browser {
     pub(crate) look: Rc<Look>,
     font: Font,
     pub(crate) focus_handle: FocusHandle,
-    search: gpui::Entity<TextInput>,
+    pub(crate) search: gpui::Entity<TextInput>,
     /// The search has the keyboard, or had it as the home was left.
-    searching: bool,
+    pub(crate) searching: bool,
     pub(crate) searches: Searches,
     /// Those of them that go with what is typed.
     recent: Vec<SharedString>,
@@ -206,7 +209,13 @@ pub struct Browser {
     /// The window has room for what `wide` puts in it.
     pub(crate) wide: bool,
     /// Its pages are a phone's.
-    phone: bool,
+    pub(crate) phone: bool,
+    /// The tabs of a wide window's bar.
+    pub(crate) strip: Strip,
+    /// Its line while a page loads.
+    pub(crate) load: Option<Load>,
+    /// How much its address is typed in: 0 not, 1 it is.
+    pub(crate) typed: Spring,
     saving: Task<()>,
     _settings: Task<()>,
     _events: Task<()>,
@@ -337,11 +346,14 @@ impl Browser {
             frost: None,
             slide: None,
             drop_slide: false,
-            arrived: look.tween(0),
+            arrived: look.tween(home::ARRIVES),
             shuffle: None,
             away: look.spring(springs::SETTLE, 0.0),
             dialog: look.spring(springs::SETTLE, 0.0),
             grown: false,
+            strip: Strip::new(&look),
+            load: None,
+            typed: look.spring(springs::SNAPPY, 0.0),
             look,
             keyboard,
             fullscreen: false,
@@ -652,9 +664,7 @@ impl Browser {
                 at.title = title.into();
                 self.save_soon(cx);
                 // Phone Page/Home bars show the host, never the page title.
-                if !self.wide
-                    && matches!(self.view, View::Page | View::Home)
-                    && self.hero.is_none()
+                if !self.wide && matches!(self.view, View::Page | View::Home) && self.hero.is_none()
                 {
                     return;
                 }
@@ -690,6 +700,13 @@ impl Browser {
                     self.bar_goes(cx);
                 }
                 return;
+            }
+            Event::Icon { tab, png } => {
+                let Some(at) = self.tab_mut(tab) else {
+                    return;
+                };
+                at.icon = Some(tabs::site_icon(png));
+                self.save_soon(cx);
             }
             Event::Shown(tab) => {
                 if self.wait == Wait::Shown {
@@ -902,7 +919,7 @@ impl Browser {
         self.release_image(gone.and_then(|(_, tab)| tab.preview), window, cx);
     }
 
-    fn save_soon(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_soon(&mut self, cx: &mut Context<Self>) {
         self.saving = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let Ok(text) = this.update(cx, |view, _| tabs::saved(&view.tabs)) else {
@@ -980,12 +997,16 @@ impl Browser {
         let Some(home) = self.tab(id).map(|tab| tab.at_home) else {
             return;
         };
+        let comes = self.current != id || self.view != View::Home;
         if self.current != id {
             self.reset_bar();
         }
         self.current = id;
         self.focus(window, cx);
         if home {
+            if self.desk() && comes {
+                self.arrived = self.look.tween(home::ARRIVES);
+            }
             return self.go(View::Home, cx);
         }
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
@@ -1295,6 +1316,7 @@ impl Browser {
             parent: Window::window_handle(window),
             text,
             button,
+            desk: self.desk(),
             appeared: self.look.tween(menu::APPEAR),
         };
         let options = notice::window_options(window, self.keyboard.to);
@@ -1500,7 +1522,7 @@ impl Browser {
             _ => None,
         };
         self.release_image(old, None, cx);
-        if was == View::Page && view == View::Home && !zooms {
+        if was == View::Page && view == View::Home && !zooms && !self.desk() {
             self.arrived = self.look.tween(look_motion::IN);
         }
         cx.notify();
@@ -1927,45 +1949,50 @@ impl Browser {
         } else {
             Choice::Star
         };
-        let buttons = vec![
-            (Choice::Back, page || self.editing),
-            (
-                Choice::Forward,
-                if tab.at_home {
-                    !tab.url.is_empty()
-                } else {
-                    page && tab.can_go_forward
-                },
-            ),
-            (reload, page),
-            (star, page),
-            (Choice::Share, page),
-        ];
-        let mut choices = vec![Choice::NewTab, Choice::PrivateTab];
-        if !self.closed.is_empty() {
-            choices.push(Choice::Reopen);
-        }
-        choices.extend(
-            [
-                List::Bookmarks,
-                List::History,
-                List::Downloads,
-                List::Passwords,
-                List::Extensions,
+        // On a computer these are in the bar, or in the address.
+        let buttons = if self.desk() {
+            Vec::new()
+        } else {
+            let forward = if tab.at_home {
+                !tab.url.is_empty()
+            } else {
+                page && tab.can_go_forward
+            };
+            vec![
+                (Choice::Back, page || self.editing),
+                (Choice::Forward, forward),
+                (reload, page),
+                (star, page),
+                (Choice::Share, page),
             ]
-            .map(Choice::List),
-        );
+        };
+        let mut tabs = vec![Choice::NewTab, Choice::PrivateTab];
+        if !self.closed.is_empty() {
+            tabs.push(Choice::Reopen);
+        }
+        let lists = [
+            List::Bookmarks,
+            List::History,
+            List::Downloads,
+            List::Passwords,
+            List::Extensions,
+        ];
+        let mut choices = vec![tabs, lists.map(Choice::List).to_vec()];
         if page {
-            choices.push(Choice::Find);
+            let mut on_page = vec![Choice::Find];
+            if self.desk() {
+                on_page.extend([star, Choice::Share]);
+            }
             if self.phone {
-                choices.push(if tab.desktop {
+                on_page.push(if tab.desktop {
                     Choice::PhoneSite
                 } else {
                     Choice::DesktopSite
                 });
             }
+            choices.push(on_page);
         }
-        choices.push(Choice::Settings);
+        choices.push(vec![Choice::Settings]);
         let menu = Menu {
             look: self.look.clone(),
             font: self.font.clone(),
@@ -1973,8 +2000,9 @@ impl Browser {
             parent: Window::window_handle(window),
             buttons,
             choices,
-            top: self.status_top + self.strip(),
-            wide: self.wide,
+            top: self.page_top() - 4.0,
+            desk: self.desk(),
+            goes: None,
             appeared: self.look.tween(menu::APPEAR),
         };
         let opened = cx.open_window(menu::window_options(window), move |_, cx| cx.new(|_| menu));
@@ -2057,9 +2085,7 @@ impl Browser {
     pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.close_tray(cx);
         if let Some(menu) = self.menu.take() {
-            cx.defer(move |cx| {
-                let _ = menu.update(cx, |_, window, _| window.remove_window());
-            });
+            cx.defer(move |cx| menu::leave(menu, cx));
         }
     }
 
@@ -2107,7 +2133,8 @@ impl Browser {
 
     /// How far down a page starts under the address.
     pub(crate) fn page_top(&self) -> f32 {
-        self.status_top + INSET + self.strip() + GROUP_HEIGHT + INSET
+        let gap = if self.wide { 0.0 } else { INSET };
+        self.status_top + self.bar_height() + gap
     }
 
     /// Where the page goes, under the bar and down to the window's edge, in
@@ -2154,7 +2181,7 @@ impl Browser {
         div()
             .id(id)
             .flex_none()
-            .size(px(TOUCH))
+            .size(px(self.control()))
             .flex()
             .items_center()
             .justify_center()
@@ -2169,9 +2196,12 @@ impl Browser {
             }))
     }
 
-    /// Shows the pointer over it, where there is one. A finger would leave it
-    /// so.
+    /// Shows the pointer over it, where there is one, under what it gets from
+    /// here on. A finger would leave it so.
     pub(crate) fn hovers(&self, element: Stateful<Div>) -> Stateful<Div> {
+        if self.desk() {
+            return hover::glows(element, &self.look);
+        }
         let under = color(self.look.palette.foreground, HOVER_FILL);
         element.when(self.wide, |element| {
             element.hover(move |style| style.bg(under))
@@ -2183,7 +2213,7 @@ impl Browser {
     }
 
     /// The button to the tabs, with how many there are.
-    fn tabs_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn tabs_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = solid(self.look.palette.foreground);
         let count: SharedString = match self.tabs.len() {
             count @ 0..100 => count.to_string().into(),
@@ -2226,7 +2256,7 @@ impl Browser {
         .inset_0()
     }
 
-    fn menu_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn menu_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = solid(self.look.palette.foreground);
         self.press("menu", cx, |this, window, cx| this.open_menu(window, cx))
             .child(icon(Icon::MoreVertical, px(ICON), foreground))
@@ -2357,12 +2387,12 @@ impl Browser {
 
     /// The bar: the search field on the home, the address on a page, the
     /// title of any other screen.
-    fn bar(&self, tabs: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn bar(&self, tabs: f32, cx: &mut Context<Self>) -> Div {
         let secondary = solid(self.look.palette.secondary);
         let field = div()
             .flex_1()
             .min_w_0()
-            .h(px(TOUCH))
+            .h(px(self.control()))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -2374,7 +2404,7 @@ impl Browser {
             .flex()
             .items_center()
             .gap(px(4.))
-            .px(px(4.));
+            .px(px(if self.wide { 8. } else { 4. }));
         let title = |title| {
             div()
                 .flex_1()
@@ -2407,8 +2437,8 @@ impl Browser {
                 Some(find) => self.find_bar(find, row, cx),
                 None => row,
             },
+            (View::Home | View::Page, Some(tab)) if self.wide => self.address_row(view, tab, cx),
             (View::Page, Some(tab)) => row
-                .when(self.wide, |row| row.children(self.page_buttons(view, cx)))
                 .child(
                     field
                         .id("address")
@@ -2427,8 +2457,7 @@ impl Browser {
                             px(18.),
                             secondary,
                         ))
-                        .child(div().flex_1().min_w_0().truncate().child(tab.host.clone()))
-                        .children(self.wide.then(|| self.star(tab, cx))),
+                        .child(div().flex_1().min_w_0().truncate().child(tab.host.clone())),
                 )
                 .child(self.tabs_button(cx))
                 .child(self.menu_button(cx)),
@@ -2442,34 +2471,45 @@ impl Browser {
             (View::Settings, _) => row.child(self.back_button(cx)).child(title("Settings")),
             (View::List, _) => {
                 let search = self.listed.as_ref().map(|listed| listed.search.clone());
+                let desk = self.desk();
                 row.child(self.back_button(cx))
+                    .when(desk, |row| row.child(div().flex_1()))
                     .children(search.map(|search| {
                         let focus = search.focus_handle(cx);
                         field
                             .id("list-search")
+                            .when(desk, |field| {
+                                self.hovers(field.flex_basis(px(self.under_address())))
+                            })
                             .on_click(move |_, window, cx| window.focus(&focus, cx))
                             .child(icon(Icon::Search, px(18.), secondary))
                             .child(div().flex_1().min_w_0().child(search))
                     }))
+                    // As wide as the button, for the field to be in the middle.
+                    .when(desk, |row| {
+                        row.child(div().flex_1().min_w(px(self.control())))
+                    })
             }
             (View::Home | View::Page, _) => {
                 let search = self.search.focus_handle(cx);
-                row.when(self.wide, |row| row.children(self.page_buttons(view, cx)))
-                    .child(
-                        field
-                            .id("search")
-                            .on_click(move |_, window, cx| window.focus(&search, cx))
-                            .child(icon(Icon::Search, px(ICON), secondary))
-                            .child(div().flex_1().min_w_0().child(self.search.clone())),
-                    )
-                    .child(self.tabs_button(cx))
-                    .child(self.menu_button(cx))
+                row.child(
+                    field
+                        .id("search")
+                        .on_click(move |_, window, cx| window.focus(&search, cx))
+                        .child(icon(Icon::Search, px(ICON), secondary))
+                        .child(div().flex_1().min_w_0().child(self.search.clone())),
+                )
+                .child(self.tabs_button(cx))
+                .child(self.menu_button(cx))
             }
         };
         let row = row.opacity(faded.clamp(0.0, 1.0));
         // Only blur behind the bar when scrolling content or the tab grid can
         // appear behind it in our window's framebuffer.
         let blur_bar = tabs > 0.0 || matches!(view, View::Tabs | View::Settings | View::List);
+        if self.wide {
+            return self.header(row, blur_bar, cx);
+        }
         let mut group = glass_group(&self.look);
         if !blur_bar {
             group.style().backdrop_blur = None;
@@ -2483,16 +2523,9 @@ impl Browser {
             .top(px(self.status_top + INSET + up))
             .left(px(INSET))
             .right(px(INSET))
-            .h(px(self.strip() + GROUP_HEIGHT))
+            .h(px(GROUP_HEIGHT))
             .opacity(there.max(0.0))
-            .child(
-                group
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .children(self.wide.then(|| self.tab_strip(window, cx)))
-                    .child(div().flex_1().min_h_0().child(row)),
-            )
+            .child(group.size_full().child(row))
     }
 
     fn back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2503,7 +2536,7 @@ impl Browser {
 
     /// Where the first island of a screen that scrolls under the bar starts.
     pub(crate) fn screen_top(&self) -> f32 {
-        self.status_top + INSET + self.strip() + GROUP_HEIGHT + ISLAND_GAP
+        self.status_top + self.bar_height() + ISLAND_GAP
     }
 
     /// The past searches, each with a button that forgets it.
@@ -2528,6 +2561,7 @@ impl Browser {
                         .px(px(8.))
                         .rounded(radius)
                         .cursor_pointer()
+                        .map(|row| self.hovers(row))
                         .active(move |style| style.bg(pressed))
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.open(&again, window, cx)),
@@ -2545,6 +2579,7 @@ impl Browser {
                         .justify_center()
                         .rounded(radius)
                         .cursor_pointer()
+                        .map(|cross| self.hovers(cross))
                         .active(move |style| style.bg(pressed))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.searches.remove(&gone) {
@@ -2577,10 +2612,20 @@ impl Browser {
 
     /// What is over the page while its address is changed.
     fn over(&self, cx: &mut Context<Self>) -> Div {
-        let recent = (self.searching && !self.recent.is_empty()).then(|| self.recent(cx));
         div()
             .size_full()
-            .pt(px(self.screen_top()))
+            .bg(self.page_dim())
+            .child(self.found_searches(cx))
+    }
+
+    /// The past searches under the address of a wide window, over whatever is
+    /// there.
+    fn found_searches(&self, cx: &mut Context<Self>) -> Div {
+        let recent = (self.searching && !self.recent.is_empty()).then(|| self.recent(cx));
+        let typed = self.typed.value().clamp(0.0, 1.0);
+        div()
+            .size_full()
+            .pt(px(self.page_top() + 2.0 - 8.0 * (1.0 - typed)))
             .px(px(CONTENT_EDGE))
             .flex()
             .justify_center()
@@ -2591,8 +2636,9 @@ impl Browser {
             .children(recent.map(|recent| {
                 recent
                     // No blur of ours reaches the page under it.
-                    .bg(color(self.look.palette.glass, 0.97))
-                    .max_w(px(COLUMN))
+                    .bg(self.sheet_fill())
+                    .opacity(typed)
+                    .max_w(px(self.under_address()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             }))
     }
@@ -2600,6 +2646,9 @@ impl Browser {
     fn home(&self, cx: &mut Context<Self>) -> Div {
         if self.over_page() {
             return self.over(cx);
+        }
+        if self.desk() {
+            return self.desk_home(cx);
         }
         let radius = control_radius(&self.look);
         let pressed = color(self.look.palette.foreground, PRESSED_FILL);
@@ -2654,6 +2703,80 @@ impl Browser {
     }
 }
 
+impl Browser {
+    /// The home of a computer's window: the sites in one row, in the middle.
+    fn desk_home(&self, cx: &mut Context<Self>) -> Div {
+        let now = Instant::now();
+        let private = self.current_tab().is_some_and(|tab| tab.private);
+        let come = |index: usize| {
+            let (delay, millis) = home::arrival(index);
+            decelerate(self.arrived.segment(delay, millis).progress(now))
+        };
+        let tiles = (0..self.sites.len()).map(|index| {
+            let url = self.sites[index].url;
+            home::DeskTile::new(
+                self.look.clone(),
+                self.sites.clone(),
+                index,
+                come(index + 1),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.open(url, window, cx)))
+        });
+        let note = self
+            .failure
+            .clone()
+            .or_else(|| private.then(|| say("Its history, searches and sign-ins are not kept")));
+        let first = come(0);
+        let zoomed = self.hero.as_ref().is_some_and(|hero| hero.home);
+        let page = div()
+            .size_full()
+            .pt(px(self.page_top()))
+            .px(px(CONTENT_EDGE))
+            .flex()
+            .flex_col()
+            .items_center()
+            // A little over the middle, where the eye is.
+            .child(div().flex_grow(2.0))
+            .child(
+                home::mark(&self.look, private)
+                    .relative()
+                    .top(px((1.0 - first) * look_motion::IN_RISE))
+                    .opacity(first),
+            )
+            .children(note.map(|note| {
+                div()
+                    .mt(px(14.))
+                    .max_w(px(COLUMN))
+                    .text_color(solid(self.look.palette.secondary))
+                    .opacity(first)
+                    .child(note)
+            }))
+            .child(
+                div()
+                    .mt(px(34.))
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(6.))
+                    .children(tiles),
+            )
+            .child(div().flex_grow(3.0))
+            .when(zoomed, |page| page.invisible());
+        div()
+            .size_full()
+            .relative()
+            .child(page)
+            .child(div().absolute().inset_0().child(self.found_searches(cx)))
+    }
+
+    /// What a menu or a list over the page is filled with. It is another
+    /// surface than the page, whose blur does not reach it: nearly opaque keeps
+    /// the text readable.
+    pub(crate) fn sheet_fill(&self) -> gpui::Hsla {
+        home::sheet_fill(&self.look)
+    }
+}
+
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.wide = Self::is_wide(window);
@@ -2703,6 +2826,7 @@ impl Render for Browser {
             self.searching =
                 self.view == View::Home && self.search.focus_handle(cx).is_focused(window);
         }
+        self.advance_header(window);
         let zoom = gpui::app_zoom();
         let place = |side: i32| px(side as f32 / zoom);
         let place = Bounds::new(
@@ -2770,6 +2894,7 @@ impl Render for Browser {
                     self.pane(),
                     self.look.clone(),
                     self.sites.clone(),
+                    self.screen_top() - self.page_top(),
                 )
             }))
             // What the settings or a list push out.
@@ -2804,8 +2929,7 @@ impl Render for Browser {
                 |root| root.child(self.home(cx).opacity(home_fade)),
             )
             .children(
-                (!self.fullscreen && self.bar_shift() > -BAR as i32)
-                    .then(|| self.bar(tabs, window, cx)),
+                (!self.fullscreen && self.bar_shift() > -BAR as i32).then(|| self.bar(tabs, cx)),
             )
             .children(
                 (asks || self.dialog.value() > 0.01)

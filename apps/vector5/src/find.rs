@@ -1,7 +1,6 @@
 //! Looks something up in the page: a field in the place of the address, with
 //! how often it is there and buttons to the one before and the next.
 
-use denial_look::mobile::TOUCH;
 use denial_look_gpui::input::{Submitted, TextInput};
 use denial_look_gpui::{Icon, control_fill, control_radius, icon, say, solid};
 use gpui::{
@@ -99,7 +98,7 @@ impl Browser {
                 .id("find")
                 .flex_1()
                 .min_w_0()
-                .h(px(TOUCH))
+                .h(px(self.control()))
                 .flex()
                 .items_center()
                 .gap(px(8.))

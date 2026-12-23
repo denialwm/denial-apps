@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use denial_look_gpui::say;
-use gpui::{RenderImage, SharedString};
+use gpui::{Image, ImageFormat, RenderImage, SharedString};
 use serde_json::{Value, json};
 
 #[derive(Clone)]
@@ -23,6 +24,10 @@ pub struct Tab {
     pub title: SharedString,
     /// The address as the bar shows it.
     pub host: SharedString,
+    /// What comes after that in the address, if anything.
+    pub path: SharedString,
+    /// Its site's own icon, once the page said which.
+    pub icon: Option<Arc<Image>>,
     pub secure: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
@@ -42,6 +47,22 @@ pub struct Tab {
     pub opener: Option<i64>,
     /// What it showed last, for its card.
     pub preview: Option<Arc<RenderImage>>,
+}
+
+/// What a tab looks like in a row of them.
+#[derive(Clone, Default)]
+pub struct Face {
+    pub name: SharedString,
+    pub host: SharedString,
+    pub icon: Option<Arc<Image>>,
+    pub at_home: bool,
+    pub private: bool,
+    pub loading: bool,
+}
+
+/// A site's icon, from the PNG Firefox makes of it.
+pub fn site_icon(png: Vec<u8>) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::PNG, png))
 }
 
 /// A key no tab has had: the time, or one more where that is taken.
@@ -64,6 +85,8 @@ impl Tab {
             url: String::new(),
             title: SharedString::default(),
             host: SharedString::default(),
+            path: SharedString::default(),
+            icon: None,
             secure: false,
             can_go_back: false,
             can_go_forward: false,
@@ -82,10 +105,25 @@ impl Tab {
 
     /// It is at another address now.
     pub fn go(&mut self, url: String) {
-        let (secure, host) = shown_address(&url);
+        let (secure, host, path) = shown_address(&url);
+        if self.host != host {
+            self.icon = None;
+        }
         self.secure = secure;
         self.host = host.into();
+        self.path = path.into();
         self.url = url;
+    }
+
+    pub fn face(&self) -> Face {
+        Face {
+            name: self.name(),
+            host: self.host.clone(),
+            icon: self.icon.clone(),
+            at_home: self.at_home,
+            private: self.private,
+            loading: self.loading,
+        }
     }
 
     /// Its page's title, or where it is until the page has one.
@@ -140,12 +178,19 @@ fn parse(text: &str) -> Vec<Tab> {
     let saved: Vec<Value> = serde_json::from_str(text).unwrap_or_default();
     saved
         .iter()
-        .filter_map(|tab| Some((tab["url"].as_str()?, tab["title"].as_str()?, &tab["key"])))
+        .filter_map(|tab| {
+            let (url, title) = (tab["url"].as_str()?, tab["title"].as_str()?);
+            Some((url, title, &tab["key"], &tab["icon"]))
+        })
         .zip(1..)
-        .map(|((url, title, key), id)| {
+        .map(|((url, title, key, icon), id)| {
             let mut tab = Tab::new(id, url);
             tab.title = title.to_owned().into();
             tab.key = key.as_u64().unwrap_or(tab.key);
+            tab.icon = icon
+                .as_str()
+                .and_then(|icon| STANDARD.decode(icon).ok())
+                .map(site_icon);
             tab
         })
         .collect()
@@ -156,7 +201,10 @@ pub fn saved(tabs: &[Tab]) -> String {
     let tabs: Vec<_> = tabs
         .iter()
         .filter(|tab| !tab.at_home && !tab.url.is_empty() && !tab.private && !tab.popup)
-        .map(|tab| json!({ "url": tab.url, "title": tab.title.as_ref(), "key": tab.key }))
+        .map(|tab| {
+            let icon = tab.icon.as_ref().map(|icon| STANDARD.encode(icon.bytes()));
+            json!({ "url": tab.url, "title": tab.title.as_ref(), "key": tab.key, "icon": icon })
+        })
         .collect();
     Value::from(tabs).to_string()
 }
@@ -176,20 +224,22 @@ pub fn write(name: &str, text: &str) -> io::Result<()> {
     std::fs::rename(new, data.join(name))
 }
 
-/// Whether an address is encrypted, and its host as the bar shows it.
-fn shown_address(url: &str) -> (bool, String) {
+/// Whether an address is encrypted, its host as the bar shows it, and what
+/// comes after that.
+fn shown_address(url: &str) -> (bool, String, String) {
     let secure = url.starts_with("https://");
     let Some((_, rest)) = url.split_once("://") else {
-        return (false, url.to_owned());
+        return (false, url.to_owned(), String::new());
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (authority, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
     // What stands before an @ is no part of where the page is from.
     let host = authority.rsplit('@').next().unwrap_or_default();
     if host.is_empty() {
-        return (false, url.to_owned());
+        return (false, url.to_owned(), String::new());
     }
     let host = host.strip_prefix("www.").unwrap_or(host);
-    (secure, host.to_owned())
+    let path = if path == "/" { "" } else { path };
+    (secure, host.to_owned(), path.to_owned())
 }
 
 #[cfg(test)]
@@ -201,24 +251,28 @@ mod tests {
         let shown = shown_address;
         assert_eq!(
             shown("https://www.google.com/search?q=a"),
-            (true, "google.com".into())
+            (true, "google.com".into(), "/search?q=a".into())
         );
         assert_eq!(
             shown("http://localhost:8080"),
-            (false, "localhost:8080".into())
+            (false, "localhost:8080".into(), "".into())
         );
         assert_eq!(
             shown("https://google.com@evil.example/"),
-            (true, "evil.example".into())
+            (true, "evil.example".into(), "".into())
         );
-        assert_eq!(shown("about:config"), (false, "about:config".into()));
-        assert_eq!(shown("two words"), (false, "two words".into()));
+        assert_eq!(
+            shown("about:config"),
+            (false, "about:config".into(), "".into())
+        );
+        assert_eq!(shown("two words"), (false, "two words".into(), "".into()));
     }
 
     #[test]
     fn tabs_come_back() {
         let mut first = Tab::new(7, "https://www.a.b/c");
         first.title = "A \"b\"".into();
+        first.icon = Some(site_icon(vec![1, 2, 3]));
         let key = first.key;
         // One a page opened and never sent anywhere is not kept.
         let tabs = parse(&saved(&[first, Tab::new(-1, ""), Tab::new(9, "http://d/")]));
@@ -227,6 +281,8 @@ mod tests {
         assert_eq!((tabs[1].id, tabs[1].name()), (2, "d".into()));
         assert!(!tabs[0].live && !tabs[0].at_home);
         assert_eq!(tabs[0].key, key);
+        assert_eq!(tabs[0].icon.as_ref().unwrap().bytes(), [1, 2, 3]);
+        assert!(tabs[1].icon.is_none());
         assert_ne!(tabs[1].key, key);
         assert!(parse("broken").is_empty());
     }

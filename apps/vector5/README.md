@@ -56,7 +56,22 @@ From 760 by 600 up (`src/wide.rs`) the tabs are a strip over the address, the
 address is changed over its page, a dropdown or a right click is a menu at
 the pointer, and other questions are a dialog in the middle. Firefox's own
 keys work: Ctrl+T, Ctrl+L, Ctrl+Tab, Ctrl+1 to 9, Ctrl+Shift+T, Ctrl+F and so
-on. Pages are told of a phone, by Firefox for Android's user agent and a
+on.
+
+The strip (`src/strip.rs`) is where each tab is and where it is going: tabs
+grow in and shrink out, are dragged to another place, scroll under the wheel
+once they are as narrow as they get, and keep their width while the pointer
+closes one after another. The tab on screen and the row of the address are
+one lit shape, and it slides to the next tab. A tab has its site's icon, which
+Firefox finds (`setIcon` in `firefox/content/gbrowser.js`), and a line under
+the header moves while a page loads.
+
+On a computer nothing is made for a finger (`Browser::desk`): there is no
+button for the overview of the tabs, downloads have one instead, and what can
+be clicked lights up under the pointer (`src/hover.rs`). A tablet is as wide
+but keeps the button and the size of its controls.
+
+Pages are told of a phone, by Firefox for Android's user agent and a
 phone's layout, only on a device whose device tree says it is a phone or a
 tablet, whatever the window's size.
 

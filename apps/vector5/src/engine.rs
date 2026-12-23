@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use denial_look_gpui::Icon;
 use gpui::SharedString;
 use serde_json::{Value, json};
@@ -41,6 +42,11 @@ pub enum Event {
     Loading {
         tab: i64,
         on: bool,
+    },
+    /// The icon of a tab's site, as a PNG.
+    Icon {
+        tab: i64,
+        png: Vec<u8>,
     },
     /// The selected tab can be seen.
     Shown(i64),
@@ -596,6 +602,10 @@ fn parse(line: &str) -> Option<Event> {
             tab: tab()?,
             on: on("on")?,
         },
+        "icon" => Event::Icon {
+            tab: tab()?,
+            png: STANDARD.decode(value["png"].as_str()?).ok()?,
+        },
         "shown" => Event::Shown(tab()?),
         "scrolled" => Event::Scrolled {
             tab: tab()?,
@@ -816,6 +826,10 @@ mod tests {
             ),
             Some(Event::List(List::History, rows))
                 if rows[0].heading && rows[1].end == Some(Icon::Close)
+        ));
+        assert!(matches!(
+            parse(r#"{"event":"icon","tab":2,"png":"AQID"}"#),
+            Some(Event::Icon { tab: 2, png }) if png == [1, 2, 3]
         ));
         assert!(parse(r#"{"event":"loading","on":false}"#).is_none());
         assert!(parse("nonsense").is_none());
