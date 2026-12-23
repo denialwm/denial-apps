@@ -1263,7 +1263,15 @@ pub static GROUPS: &[Group] = &[
                             item("language.split", "Split keyboard", Kind::Toggle(true))
                                 .detail("On a wide screen, the keys part in two halves, one under each thumb")
                                 .denial("osk.split"),
-                            item("language.height", "Keyboard height", Kind::Slider(0.5)).fixed(),
+                            measured(
+                                "language.height",
+                                "Keyboard height",
+                                "osk.height",
+                                1.0,
+                                0.8,
+                                1.3,
+                                SliderUnit::Percent,
+                            ),
                         ],
                     ),
                 ]),

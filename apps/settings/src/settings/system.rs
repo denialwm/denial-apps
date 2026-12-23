@@ -242,6 +242,7 @@ impl Settings {
                     denial::put(document, "osk.keyPopup", json!(true));
                     denial::put(document, "osk.resizeApps", json!(false));
                     denial::put(document, "osk.split", json!(true));
+                    denial::put(document, "osk.height", json!(1.0));
                 }
             },
             cx,
