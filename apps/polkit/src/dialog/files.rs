@@ -850,14 +850,6 @@ impl Render for Files {
                 .button("accept", accept, true, ready)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.accept(window, cx))),
         ];
-        let buttons: Vec<Stateful<Div>> = if self.frame.phone {
-            buttons
-                .into_iter()
-                .map(|button| button.flex_1().min_w_0())
-                .collect()
-        } else {
-            buttons.into()
-        };
         content = content.child(self.frame.buttons(buttons));
         self.frame
             .canvas(0.0, content, window)

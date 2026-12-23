@@ -336,11 +336,6 @@ impl Render for Chooser {
                     .button("cancel", say("Cancel"), false, true)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
             ]
-        } else if self.frame.phone {
-            buttons
-                .into_iter()
-                .map(|button| button.flex_1().min_w_0())
-                .collect()
         } else {
             buttons.into()
         };
