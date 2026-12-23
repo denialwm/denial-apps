@@ -2,8 +2,10 @@
 //! A tab of the last time loads its page when it is first shown. An empty
 //! tab, which shows the home, is a tab like any other but is not kept.
 
+use std::fs::{DirBuilder, Permissions};
 use std::io;
-use std::path::PathBuf;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -160,6 +162,21 @@ pub fn adopt_old_data() -> io::Result<()> {
     std::fs::rename(old, data)
 }
 
+/// Makes the data directory one that only its user can enter, also one that is
+/// there already: the cookies in it are as good as the user's passwords, and
+/// Firefox leaves the mode of a directory it did not make.
+pub fn keep_data_private() -> io::Result<()> {
+    make_private(&data_directory()?)
+}
+
+fn make_private(directory: &Path) -> io::Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    std::fs::set_permissions(directory, Permissions::from_mode(0o700))
+}
+
 /// The tabs of the last time, numbered from 1.
 pub fn load() -> Vec<Tab> {
     let read = data_directory().and_then(|data| std::fs::read_to_string(data.join("tabs.json")));
@@ -266,6 +283,22 @@ mod tests {
             (false, "about:config".into(), "".into())
         );
         assert_eq!(shown("two words"), (false, "two words".into(), "".into()));
+    }
+
+    #[test]
+    fn only_the_user_enters_the_data() {
+        let root = std::env::temp_dir().join(format!("vector5-test-{}", std::process::id()));
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let (new, open) = (root.join("new"), root.join("open"));
+        std::fs::create_dir_all(&open).unwrap();
+        std::fs::set_permissions(&open, Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(open.join("tabs.json"), "[]").unwrap();
+        make_private(&new).unwrap();
+        make_private(&open).unwrap();
+        let (modes, kept) = ([mode(&new), mode(&open)], open.join("tabs.json").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(modes, [0o700, 0o700]);
+        assert!(kept);
     }
 
     #[test]

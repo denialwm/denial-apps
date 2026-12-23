@@ -76,6 +76,9 @@ fn main() {
         // Starting without it would leave it behind for good.
         return eprintln!("vector5: taking over the old Browser's data: {error}");
     }
+    if let Err(error) = tabs::keep_data_private() {
+        eprintln!("vector5: keeping others out of its data: {error}");
+    }
     application()
         .with_assets(denial_look_gpui::Assets)
         // Firefox leaves after the window: see `Browser::close`.
