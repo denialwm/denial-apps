@@ -10,12 +10,12 @@ use std::time::Duration;
 
 use denial_look::Look;
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
-    ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
-    Hitbox, HitboxBehavior, KeyBinding, LayoutId, LongPressEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollHandle, SharedString, Style,
-    Task, TextInputConfiguration, TextRun, TouchPhase, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Div, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, Hitbox, HitboxBehavior, KeyBinding, LayoutId, LongPressEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollHandle,
+    SharedString, Style, Task, TextInputConfiguration, TextRun, TouchPhase, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1279,6 +1279,22 @@ impl Render for TextInput {
             .child(TextElement { input: cx.entity() })
             .child(self.blink.clone())
     }
+}
+
+/// Makes all of `body`, the box drawn around `input`, take a press for it.
+/// The input itself is as high as its text, so a press beside the text would
+/// fall through to what is behind and take the keyboard from it.
+pub fn press_anywhere(body: Div, input: &Entity<TextInput>) -> Div {
+    let input = input.clone();
+    body.cursor(CursorStyle::IBeam)
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            // The text, or a button in the box, took it already.
+            if window.default_prevented() {
+                return;
+            }
+            window.prevent_default();
+            input.update(cx, |input, cx| input.on_mouse_down(event, window, cx));
+        })
 }
 
 impl Focusable for TextInput {

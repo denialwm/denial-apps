@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use denial_look::Appearance;
 use denial_look::words::fill;
-use denial_look_gpui::input::{Submitted, TextInput};
+use denial_look_gpui::input::{Submitted, TextInput, press_anywhere};
 use denial_look_gpui::motion::{self, Blink, Presence, Pulse, Shake};
 use denial_look_gpui::{color, say, solid};
 use gpui::{
@@ -603,7 +603,7 @@ impl Prompt {
             )
             .when(secret, |field| field.child(dots));
         self.frame
-            .toolbar(div())
+            .toolbar(press_anywhere(div(), &self.field))
             .flex_1()
             .min_w_0()
             .h(px(FIELD_HEIGHT))

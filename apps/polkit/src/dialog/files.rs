@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use denial_look_gpui::input::{Submitted, TextInput};
+use denial_look_gpui::input::{Submitted, TextInput, press_anywhere};
 use denial_look_gpui::{Icon, color, icon, say, solid};
 use gpui::{
     App, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
@@ -674,7 +674,7 @@ impl Files {
 
     fn name_field(&self) -> Div {
         self.frame
-            .toolbar(div())
+            .toolbar(press_anywhere(div(), &self.field))
             .w_full()
             .h(px(FIELD_HEIGHT))
             .flex()
