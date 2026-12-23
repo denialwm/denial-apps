@@ -536,6 +536,9 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        // A field that has the keyboard already, as a password dialog's has
+        // from the start, still brings up the on-screen one.
+        window.request_virtual_keyboard();
         self.is_selecting = true;
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), cx);
