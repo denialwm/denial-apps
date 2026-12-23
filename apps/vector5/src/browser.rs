@@ -78,6 +78,8 @@ const SUGGESTED_ICON: f32 = 20.0;
 const PICTURE_WAIT: Duration = Duration::from_millis(160);
 /// A picture this new needs no other.
 const FRESH: Duration = Duration::from_millis(1000);
+/// How long the address says that a page has its usual size again.
+const ZOOM_SAID: Duration = Duration::from_millis(1500);
 /// How long the zoom's picture stays under the page that takes its place.
 const HANDOVER: Duration = Duration::from_millis(120);
 
@@ -186,6 +188,9 @@ pub struct Browser {
     /// The current tab's card comes into sight with the next frame.
     reveal: bool,
     menu: Option<Entity<Menu>>,
+    /// The page's size was just changed: the address says it, also the usual
+    /// one.
+    pub(crate) zoom_said: Option<gpui::Task<()>>,
     /// Where Firefox blurs its page for what of ours is over it.
     panes: HashMap<&'static str, Pane>,
     me: WeakEntity<Self>,
@@ -432,6 +437,7 @@ impl Browser {
             across: 0.0,
             reveal: false,
             menu: None,
+            zoom_said: None,
             panes: HashMap::new(),
             me: cx.weak_entity(),
             pierced: false,
@@ -891,6 +897,29 @@ impl Browser {
                     tab.starred = on;
                 }
                 return;
+            }
+            Event::Zoomed {
+                tab,
+                percent,
+                asked,
+            } => {
+                let current = tab == self.current;
+                let Some(tab) = self.tab_mut(tab) else {
+                    return;
+                };
+                if tab.zoom == percent && !asked {
+                    return;
+                }
+                tab.zoom = percent;
+                if asked && current {
+                    self.zoom_said = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(ZOOM_SAID).await;
+                        let _ = this.update(cx, |view, cx| {
+                            view.zoom_said = None;
+                            cx.notify();
+                        });
+                    }));
+                }
             }
             Event::Found { tab, at, of } => self.found(tab, at, of),
             Event::Notice { id, text, button } => {
@@ -1828,8 +1857,8 @@ impl Browser {
             let radius = self.look.group_radius();
             let pane = canvas(
                 |_, _, _| {},
-                move |bounds, _, _, cx| {
-                    let zoom = gpui::app_zoom();
+                move |bounds, _, window, cx| {
+                    let zoom = window.scale_factor();
                     let at = bounds.origin - page.origin;
                     let pane = Pane {
                         x: f32::from(at.x) * zoom,
@@ -1901,7 +1930,8 @@ impl Browser {
         if self.under.is_some_and(|page| at.y >= page.origin.y) {
             if let (Some(page), Some(engine)) = (&self.page, &self.engine) {
                 let (x, y) = page.point_at(place.x.into(), place.y.into());
-                engine.press(x, y);
+                let scale = window.scale_factor() / zoom;
+                engine.press(x * scale, y * scale);
             }
             return;
         }

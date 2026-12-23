@@ -32,7 +32,7 @@
  *      {event: "searched", text} (what was loaded is no address: it was
  *      looked up), {event: "cleared"}, {event: "ask"}, {event: "unask"} (see
  *      asks.js), {event: "fullscreen"} (see fullscreen.js), and those of
- *      lists.js, suggest.js and tools.js
+ *      lists.js, suggest.js, tools.js and zoom.js
  */
 
 /* import-globals-from asks.js */

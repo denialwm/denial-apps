@@ -41,7 +41,8 @@ to `~/.local/share/vector5`.
   from Mozilla once (`firefox/policies.json`), and it can be turned off or
   removed.
 - **Zoom**: Ctrl with +, - and 0, or with the wheel. Each website keeps its own
-  (`firefox/content/zoom.js`).
+  (`firefox/content/zoom.js`). The address says it unless it is the usual one,
+  which a click on it brings back.
 - **Questions**: a dropdown's options, a page's dialogs, sign-ins,
   permissions, dates, colors, files and what a held link offers come up on a
   sheet over the page.

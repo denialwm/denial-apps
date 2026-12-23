@@ -630,7 +630,7 @@ impl Browser {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(13.))
+                            .text_size(px(14.))
                             .text_color(solid(text))
                             .child(place.face.name.clone()),
                     )
@@ -830,7 +830,34 @@ impl Browser {
                             .child(tab.path.clone()),
                     ),
             )
+            .children((tab.zoom != 100 || self.zoom_said.is_some()).then(|| self.zoomed(tab, cx)))
             .child(self.star(tab, cx))
+    }
+
+    /// How large the page is, in the address. A click makes it as it was.
+    fn zoomed(&self, tab: &Tab, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = tab.id;
+        let foreground = self.look.palette.foreground;
+        div()
+            .id("zoomed")
+            .flex_none()
+            .h(px(24.))
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .rounded(px(12.))
+            .bg(color(foreground, 0.12))
+            .text_size(px(12.5))
+            .text_color(solid(foreground))
+            .cursor_pointer()
+            .map(|pill| self.hovers(pill))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(engine) = &this.engine {
+                    engine.zoom(id, 0);
+                }
+            }))
+            .child(format!("{}%", tab.zoom))
     }
 
     /// How wide what comes up under the address is: as wide as that.

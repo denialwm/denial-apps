@@ -102,6 +102,12 @@ pub enum Event {
         tab: i64,
         on: bool,
     },
+    /// How large a tab's page is, and whether that was asked for just now.
+    Zoomed {
+        tab: i64,
+        percent: u16,
+        asked: bool,
+    },
     /// What is looked for in a tab's page is there `of` times, and the one
     /// shown is the `at`th.
     Found {
@@ -187,7 +193,7 @@ pub struct Entry {
     pub heading: bool,
 }
 
-/// Where the page is blurred, in its surface's units. See content/glass.js.
+/// Where the page is blurred, in the screen's pixels. See content/glass.js.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Pane {
     pub x: f32,
@@ -419,7 +425,8 @@ impl Engine {
         self.send(json!({ "cmd": "glass", "name": name, "pane": pane }));
     }
 
-    /// Clicks the page with the right button, at a point of its surface.
+    /// Clicks the page with the right button, at a point of it in the screen's
+    /// pixels.
     pub fn press(&self, x: f32, y: f32) {
         self.send(json!({ "cmd": "press", "x": x, "y": y }));
     }
@@ -736,6 +743,11 @@ fn parse(line: &str) -> Option<Event> {
         "starred" => Event::Starred {
             tab: tab()?,
             on: on("on")?,
+        },
+        "zoom" => Event::Zoomed {
+            tab: tab()?,
+            percent: value["percent"].as_u64()?.try_into().ok()?,
+            asked: on("asked")?,
         },
         "found" => Event::Found {
             tab: tab()?,

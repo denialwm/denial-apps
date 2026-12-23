@@ -9,7 +9,8 @@
  *
  * In: {cmd: "glass", name, pane: {x, y, width, height, radius, blur, shown}},
  *     without a pane once it is gone; {cmd: "press", x, y} (a right click there
- *     that Denial's window got)
+ *     that Denial's window got). All in the screen's pixels: Firefox rounds
+ *     how many of them one of its own is, such as 1.1 to 1.09.
  */
 
 "use strict";
@@ -30,17 +31,19 @@ function setGlass(name, pane) {
     panes.set(name, glass);
   }
   const { style } = glass;
-  style.left = `${pane.x}px`;
-  style.top = `${pane.y}px`;
-  style.width = `${pane.width}px`;
-  style.height = `${pane.height}px`;
-  style.borderRadius = `${pane.radius}px`;
-  style.backdropFilter = `blur(${pane.blur}px)`;
+  const own = pixels => `${pixels / window.devicePixelRatio}px`;
+  style.left = own(pane.x);
+  style.top = own(pane.y);
+  style.width = own(pane.width);
+  style.height = own(pane.height);
+  style.borderRadius = own(pane.radius);
+  style.backdropFilter = `blur(${own(pane.blur)})`;
   style.opacity = pane.shown;
 }
 
 /** A right click at a point of the window, as one of the pointer's own. */
 function press(x, y) {
+  const scale = window.devicePixelRatio;
   for (const [type, buttons] of [
     ["mousedown", 2],
     ["contextmenu", 2],
@@ -48,8 +51,8 @@ function press(x, y) {
   ]) {
     window.synthesizeMouseEvent(
       type,
-      x,
-      y,
+      x / scale,
+      y / scale,
       {
         button: 2,
         buttons,

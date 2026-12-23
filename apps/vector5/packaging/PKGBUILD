@@ -2,7 +2,7 @@
 # Phonewave's vector5 recipe.
 pkgname=vector5
 pkgver=0.6.0
-pkgrel=9
+pkgrel=10
 pkgdesc="Vector5, a web browser on Firefox's engine (beta)"
 arch=(x86_64)
 license=(GPL-3.0-or-later MPL-2.0)

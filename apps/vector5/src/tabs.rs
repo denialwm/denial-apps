@@ -42,6 +42,8 @@ pub struct Tab {
     pub desktop: bool,
     /// Its page is a bookmark.
     pub starred: bool,
+    /// How large its page is, in percent.
+    pub zoom: u16,
     /// Firefox has it. One of the last time, or one whose process died,
     /// has only its address.
     pub live: bool,
@@ -97,6 +99,7 @@ impl Tab {
             popup: false,
             desktop: false,
             starred: false,
+            zoom: 100,
             live: false,
             opener: None,
             preview: None,

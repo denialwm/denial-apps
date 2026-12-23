@@ -6,7 +6,9 @@
  * How large pages are: by the keys, by the wheel with Control held, and kept
  * for each website, where Firefox's own window keeps it.
  *
- * In: {cmd: "zoom", tab, value} (steps in or out, or 0 for none)
+ * In:  {cmd: "zoom", tab, value} (steps in or out, or 0 for none)
+ * Out: {event: "zoom", tab, percent, asked} (`asked`: it was changed just now,
+ *      and not found so)
  */
 
 /* import-globals-from window.js */
@@ -19,6 +21,12 @@ const ofSites = Cc["@mozilla.org/content-pref/service;1"].getService(
   Ci.nsIContentPrefService2
 );
 
+function setZoom(browser, zoomed, asked = false) {
+  browser.fullZoom = zoomed;
+  const percent = Math.round(zoomed * 100);
+  control.send({ event: "zoom", tab: tabOf(browser), percent, asked });
+}
+
 /** Makes a page larger or smaller, by one of Firefox's own steps. */
 function zoom(browser, by) {
   if (!browser) {
@@ -30,7 +38,7 @@ function zoom(browser, by) {
       ? ZOOMS.find(step => step > now + 0.01)
       : ZOOMS.findLast(step => step < now - 0.01);
   const zoomed = by ? (next ?? now) : 1;
-  browser.fullZoom = zoomed;
+  setZoom(browser, zoomed, true);
   if (!hasZoom(browser)) {
     return;
   }
@@ -50,7 +58,7 @@ function zoom(browser, by) {
       other.loadContext.usePrivateBrowsing == context.usePrivateBrowsing &&
       ofSites.extractDomain(other.currentURI.spec) == site
     ) {
-      other.fullZoom = zoomed;
+      setZoom(other, zoomed);
     }
   }
 }
@@ -68,14 +76,14 @@ function hasZoom(browser) {
 /** Gives the page a tab has come to the size its website was left at. */
 function restoreZoom(browser) {
   if (!hasZoom(browser)) {
-    browser.fullZoom = 1;
+    setZoom(browser, 1);
     return;
   }
   const { spec } = browser.currentURI;
   const context = browser.loadContext;
   const known = ofSites.getCachedByDomainAndName(spec, ZOOM, context);
   if (known) {
-    browser.fullZoom = known.value ?? 1;
+    setZoom(browser, known.value ?? 1);
     return;
   }
   let zoomed = 1;
@@ -85,7 +93,7 @@ function restoreZoom(browser) {
     },
     handleCompletion() {
       if (browser.isConnected && browser.currentURI.spec == spec) {
-        browser.fullZoom = zoomed;
+        setZoom(browser, zoomed);
       }
     },
     handleError: console.error,
