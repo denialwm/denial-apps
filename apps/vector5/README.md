@@ -54,6 +54,7 @@ to `~/.local/share/vector5`.
   Then up to two past searches. The arrow keys go through them and Enter opens
   the one they are on. Each has a button that forgets it, which for a website
   takes all of its pages out of the history and asks first.
+  In a wide window they are on frosted glass.
 - **Search history**: off until it is turned on in the settings. While it is
   on, `searches.json` keeps what was looked up, never the addresses. Turning
   it off deletes the file.

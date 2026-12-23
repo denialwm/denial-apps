@@ -304,12 +304,13 @@ impl Browser {
         motion::drive(window, moving);
     }
 
-    /// What the row of tabs is on: darker than the rest of the bar.
+    /// What the row of tabs is on: in dark the window's own backing, as deep as
+    /// the theme has it, and glass where something scrolls behind it.
     fn ground(&self, over_content: bool) -> Hsla {
         let palette = &self.look.palette;
         match self.look.appearance {
-            Appearance::Dark if over_content => color(palette.glass, 0.62),
-            Appearance::Dark => color(palette.glass, 0.4),
+            Appearance::Dark if over_content => color(palette.glass, palette.group_floor),
+            Appearance::Dark => gpui::transparent_black(),
             // The light backing lets much of the desktop through: names on it
             // are read over a dark wallpaper too.
             Appearance::Light => color(lerp_rgb(palette.glass, palette.foreground, 0.14), 0.72),

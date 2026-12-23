@@ -402,7 +402,7 @@ impl Browser {
         // nothing behind this sheet to blur.
         face = match through {
             Some(page) if place == Place::Bottom && self.look.window_alpha < 1.0 => {
-                self.frosted(face, page)
+                self.frosted(face, page, px(0.))
             }
             _ => {
                 if through.is_some() {

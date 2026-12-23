@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use denial_look::floating;
 use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
 use denial_look::motion as look_motion;
 use denial_look::{
@@ -1203,7 +1204,7 @@ impl Browser {
                 {
                     slide.picture = view.whole.as_ref().map(|(_, whole)| whole.clone());
                 }
-                if view.tray.is_some() || view.sheet.is_some() {
+                if view.over_page_glass() {
                     view.make_frost(cx);
                 }
                 if view.opening_tabs {
@@ -1707,7 +1708,12 @@ impl Browser {
         -((BAR * away * gpui::app_zoom()).round() as i32)
     }
 
-    /// Blurs the newest picture of the current page, for the sheet over it.
+    /// Whether something of glass is over the page, or may be.
+    fn over_page_glass(&self) -> bool {
+        self.tray.is_some() || self.sheet.is_some() || self.over_page()
+    }
+
+    /// Blurs the newest picture of the current page, for what is over it.
     fn make_frost(&mut self, cx: &mut Context<Self>) {
         let fresh = self.came.is_some_and(|came| came.elapsed() < FRESH);
         let Some((_, whole)) = self.whole.as_ref().filter(|(tab, _)| *tab == self.current) else {
@@ -1725,7 +1731,7 @@ impl Browser {
             let _ = this.update(cx, |view, cx| {
                 if let Some(picture) = made
                     && view.frost.is_none()
-                    && (view.tray.is_some() || view.sheet.is_some())
+                    && view.over_page_glass()
                 {
                     let came = view.look.tween(FROST);
                     view.frost = Some(Frost { picture, came });
@@ -1736,10 +1742,23 @@ impl Browser {
         .detach();
     }
 
-    /// Makes `face`, a sheet at the window's bottom, of frosted glass over the
+    /// Makes `face`, which has nothing in it yet, of frosted glass over the
     /// page at `place`, which is another surface that no blur of ours reaches:
-    /// a blurred picture of it is in the sheet, right over what it is of.
-    pub(crate) fn frosted(&self, mut face: Div, place: Bounds<gpui::Pixels>) -> Div {
+    /// a blurred picture of it is in the face, right over what it is of. Its
+    /// lower corners are as round as `below` says.
+    pub(crate) fn frosted(
+        &self,
+        mut face: Div,
+        place: Bounds<gpui::Pixels>,
+        below: gpui::Pixels,
+    ) -> Div {
+        let round = px(self.look.group_radius());
+        let corners = gpui::Corners {
+            top_left: round,
+            top_right: round,
+            bottom_left: below,
+            bottom_right: below,
+        };
         face.style().backdrop_blur = None;
         let shown = self
             .frost
@@ -1747,11 +1766,6 @@ impl Browser {
             .map_or(0.0, |frost| frost.came.progress(Instant::now()));
         let palette = &self.look.palette;
         let tint = color(palette.glass, lerp(UNFROSTED, palette.island_floor, shown));
-        let corners = gpui::Corners {
-            top_left: px(self.look.group_radius()),
-            top_right: px(self.look.group_radius()),
-            ..Default::default()
-        };
         let frost = self.frost.as_ref().map(|frost| {
             let picture = frost.picture.clone();
             let size = picture.size(0);
@@ -1777,9 +1791,28 @@ impl Browser {
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded_t(px(self.look.group_radius()))
+                    .rounded_t(round)
+                    .rounded_b(below)
                     .bg(tint),
             )
+    }
+
+    /// What the suggestions of a wide window are on: frosted glass over the
+    /// page or the home.
+    fn suggested_face(&self) -> Div {
+        let face = island(&self.look);
+        if self.look.window_alpha >= 1.0 {
+            return face.bg(self.sheet_fill());
+        }
+        if self.over_page() {
+            let page = Bounds::new(
+                gpui::point(px(0.), px(self.page_top())),
+                gpui::size(px(self.across), px(0.)),
+            );
+            return self.frosted(face, page, px(self.look.group_radius()));
+        }
+        // The window's backing is under it already.
+        face.backdrop_blur(px(floating::BACKDROP_BLUR))
     }
 
     /// Goes to a screen. The page rests under the home and the settings.
@@ -1866,6 +1899,7 @@ impl Browser {
             .unwrap_or_default();
         self.editing = true;
         self.go(View::Home, cx);
+        self.make_frost(cx);
         let given = self.given.clone();
         self.search.update(cx, |search, cx| {
             search.set_text(given, cx);
@@ -2463,8 +2497,7 @@ impl Browser {
                     || self.sheet.as_ref().is_some_and(asks),
             );
         }
-        if self.sheet.is_none()
-            && self.tray.is_none()
+        if !self.over_page_glass()
             && let Some(frost) = self.frost.take()
         {
             self.release_image(Some(frost.picture), Some(window), cx);
@@ -2640,8 +2673,8 @@ impl Browser {
     }
 
     /// The visited websites and the past searches that go with what is typed,
-    /// each with a button that forgets it.
-    fn suggested(&self, cx: &mut Context<Self>) -> Div {
+    /// on `face`, each with a button that forgets it.
+    fn suggested(&self, face: Div, cx: &mut Context<Self>) -> Div {
         let secondary = solid(self.look.palette.secondary);
         let mut rows = Vec::with_capacity(self.visited.len() + self.recent.len());
         for site in &self.visited {
@@ -2693,8 +2726,7 @@ impl Browser {
                 cx,
             ));
         }
-        island(&self.look)
-            .w_full()
+        face.w_full()
             // The search keeps the keyboard while one is forgotten.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .p(px(8.))
@@ -2763,7 +2795,15 @@ impl Browser {
     fn over(&self, cx: &mut Context<Self>) -> Div {
         div()
             .size_full()
-            .bg(self.page_dim())
+            .relative()
+            .child(
+                // The bar keeps its color.
+                div()
+                    .absolute()
+                    .inset_0()
+                    .top(px(self.page_top()))
+                    .bg(self.page_dim()),
+            )
             .child(self.under_typed(cx))
     }
 
@@ -2794,7 +2834,9 @@ impl Browser {
     /// What is suggested under the address of a wide window, over whatever is
     /// there.
     fn under_typed(&self, cx: &mut Context<Self>) -> Div {
-        let suggested = self.suggesting().then(|| self.suggested(cx));
+        let suggested = self
+            .suggesting()
+            .then(|| self.suggested(self.suggested_face(), cx));
         let typed = self.typed.value().clamp(0.0, 1.0);
         div()
             .size_full()
@@ -2810,8 +2852,6 @@ impl Browser {
             )
             .children(suggested.map(|suggested| {
                 suggested
-                    // No blur of ours reaches the page under it.
-                    .bg(self.sheet_fill())
                     .opacity(typed)
                     .max_w(px(self.under_address()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2886,7 +2926,7 @@ impl Browser {
                     }))
                     // Under the address, or the keyboard would be over them.
                     .child(if self.suggesting() {
-                        self.suggested(cx)
+                        self.suggested(island(&self.look), cx)
                     } else {
                         shortcuts.when(zoomed, |island| island.invisible())
                     }),
