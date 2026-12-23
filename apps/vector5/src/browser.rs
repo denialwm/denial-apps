@@ -25,7 +25,7 @@ use denial_look::{
     Appearance, HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Spring, Tween, decelerate,
     lerp, springs,
 };
-use denial_look_gpui::input::{self, Submitted, TextInput};
+use denial_look_gpui::input::{self, Submitted, TextInput, press_anywhere};
 use denial_look_gpui::{
     Icon, backing, color, control_fill, control_radius, glass_group, icon, island, modal_island,
     say, solid,
@@ -2766,13 +2766,11 @@ impl Browser {
                 row.child(self.back_button(cx))
                     .when(desk, |row| row.child(div().flex_1()))
                     .children(search.map(|search| {
-                        let focus = search.focus_handle(cx);
-                        field
+                        press_anywhere(field, &search)
                             .id("list-search")
                             .when(desk, |field| {
                                 self.hovers(field.flex_basis(px(self.under_address())))
                             })
-                            .on_click(move |_, window, cx| window.focus(&focus, cx))
                             .child(icon(Icon::Search, px(18.), secondary))
                             .child(div().flex_1().min_w_0().child(search))
                     }))
@@ -2781,18 +2779,15 @@ impl Browser {
                         row.child(div().flex_1().min_w(px(self.control())))
                     })
             }
-            (View::Home | View::Page, _) => {
-                let search = self.search.focus_handle(cx);
-                row.child(
-                    field
+            (View::Home | View::Page, _) => row
+                .child(
+                    press_anywhere(field, &self.search)
                         .id("search")
-                        .on_click(move |_, window, cx| window.focus(&search, cx))
                         .child(icon(Icon::Search, px(ICON), secondary))
                         .child(div().flex_1().min_w_0().child(self.search.clone())),
                 )
                 .child(self.tabs_button(cx))
-                .child(self.menu_button(cx))
-            }
+                .child(self.menu_button(cx)),
         };
         let row = row.opacity(faded.clamp(0.0, 1.0));
         // Only blur behind the bar when scrolling content or the tab grid can

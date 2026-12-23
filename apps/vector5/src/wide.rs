@@ -6,11 +6,12 @@ use std::time::Instant;
 
 use denial_look::mobile::{GROUP_HEIGHT, TOUCH};
 use denial_look::{Appearance, INSET, Tween, ease_out_cubic, floating, lerp, lerp_rgb};
+use denial_look_gpui::input::press_anywhere;
 use denial_look_gpui::{Icon, color, icon, motion, solid};
 use gpui::{
-    Action, App, Bounds, BoxShadow, Context, Div, Focusable, FontWeight, Hsla, IntoElement,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder,
-    Pixels, ScrollEvent, SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
+    Action, App, Bounds, BoxShadow, Context, Div, FontWeight, Hsla, IntoElement, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels,
+    ScrollEvent, SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
 };
 
 use crate::browser::{Browser, View};
@@ -792,9 +793,7 @@ impl Browser {
             .cursor_text()
             .map(|field| self.hovers(field));
         if !page {
-            let search = self.search.focus_handle(cx);
-            return field
-                .on_click(move |_, window, cx| window.focus(&search, cx))
+            return press_anywhere(field, &self.search)
                 .child(icon(Icon::Search, px(17.), secondary))
                 .child(div().flex_1().min_w_0().child(self.search.clone()));
         }

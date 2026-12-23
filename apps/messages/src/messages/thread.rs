@@ -457,7 +457,7 @@ impl Messages {
         });
         let palette = &self.look.palette;
         let composer = self.composer.clone();
-        let mut field = glass_island(&self.look)
+        let mut field = input::press_anywhere(glass_island(&self.look), &self.composer)
             .id("composer")
             .flex_1()
             .min_w_0()

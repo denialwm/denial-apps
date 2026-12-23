@@ -9,6 +9,7 @@ use std::time::Instant;
 use denial_contacts::{dialable, same_number};
 use denial_look::mobile::{AVATAR, CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
 use denial_look::{INSET, floating};
+use denial_look_gpui::input::press_anywhere;
 use denial_look_gpui::{
     Icon, chip, color, control_fill, control_radius, glass_group, icon, island, shadow, solid,
 };
@@ -261,6 +262,8 @@ impl Calls {
                 cx,
                 |this, window, cx| this.end_search(window, cx),
             )
+            // A press on it is not one on the field around it.
+            .block_mouse_except_scroll()
         });
         let end_pad = if clear.is_some() { 4. } else { 16. };
         let mut bar = glass_group(&self.look)
@@ -280,13 +283,11 @@ impl Calls {
             .child(div().flex_1().min_w_0().child(self.search.clone()))
             .children(clear);
         if live {
-            bar = bar
-                .cursor_text()
-                .on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.dismiss(cx);
-                    window.focus(&this.search.focus_handle(cx), cx);
-                }));
+            bar = press_anywhere(bar, &self.search).on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.dismiss(cx);
+                window.focus(&this.search.focus_handle(cx), cx);
+            }));
         }
         bar
     }

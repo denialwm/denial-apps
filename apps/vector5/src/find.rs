@@ -1,7 +1,7 @@
 //! Looks something up in the page: a field in the place of the address, with
 //! how often it is there and buttons to the one before and the next.
 
-use denial_look_gpui::input::{Submitted, TextInput};
+use denial_look_gpui::input::{Submitted, TextInput, press_anywhere};
 use denial_look_gpui::{Icon, control_fill, control_radius, icon, say, solid};
 use gpui::{
     Context, Div, Entity, Focusable, SharedString, Subscription, Window, div, prelude::*, px,
@@ -79,7 +79,6 @@ impl Browser {
     /// The bar while something is looked for.
     pub(crate) fn find_bar(&self, find: &Find, row: Div, cx: &mut Context<Self>) -> Div {
         let secondary = solid(self.look.palette.secondary);
-        let focus = find.field.focus_handle(cx);
         let count: Option<SharedString> = find
             .found
             .filter(|_| !find.text.is_empty())
@@ -94,7 +93,7 @@ impl Browser {
             }),
         )
         .child(
-            div()
+            press_anywhere(div(), &find.field)
                 .id("find")
                 .flex_1()
                 .min_w_0()
@@ -105,7 +104,6 @@ impl Browser {
                 .px(px(11.))
                 .rounded(control_radius(&self.look))
                 .bg(control_fill(&self.look))
-                .on_click(move |_, window, cx| window.focus(&focus, cx))
                 .child(div().flex_1().min_w_0().child(find.field.clone()))
                 .children(
                     count.map(|count| div().text_size(px(13.)).text_color(secondary).child(count)),

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use denial_look::Look;
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Div, ElementId,
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hitbox, HitboxBehavior, KeyBinding, LayoutId, LongPressEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollHandle,
@@ -1284,11 +1284,15 @@ impl Render for TextInput {
 /// Makes all of `body`, the box drawn around `input`, take a press for it.
 /// The input itself is as high as its text, so a press beside the text would
 /// fall through to what is behind and take the keyboard from it.
-pub fn press_anywhere(body: Div, input: &Entity<TextInput>) -> Div {
+/// A button in the box blocks the mouse, or its press would be one here too.
+pub fn press_anywhere<E>(body: E, input: &Entity<TextInput>) -> E
+where
+    E: InteractiveElement + Styled,
+{
     let input = input.clone();
     body.cursor(CursorStyle::IBeam)
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-            // The text, or a button in the box, took it already.
+            // The text took it already.
             if window.default_prevented() {
                 return;
             }

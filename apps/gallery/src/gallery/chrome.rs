@@ -9,6 +9,7 @@ use std::time::Instant;
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TAB_BAR, TOUCH};
 use denial_look::words::tr;
 use denial_look::{INSET, decelerate, floating, lerp_rgb, motion};
+use denial_look_gpui::input::press_anywhere;
 use denial_look_gpui::{
     Icon, bar_fill, color, control_fill, control_radius, glass_group, icon, island, solid,
 };
@@ -86,7 +87,7 @@ impl Gallery {
             .items_center()
             .gap(px(6.))
             .child(
-                div()
+                press_anywhere(div(), &self.search)
                     .flex_1()
                     .min_w_0()
                     .h(px(42.))
@@ -699,7 +700,7 @@ impl Gallery {
                 .gap(px(4.))
                 .px(px(4.))
                 .child(
-                    div()
+                    press_anywhere(div(), &self.search)
                         .flex_1()
                         .min_w_0()
                         .h(px(TOUCH))

@@ -9,6 +9,7 @@ use denial_look::floating;
 use denial_look::mobile::{CONTENT_EDGE, GESTURE_INSET, GROUP_HEIGHT, TAB_BAR, TOUCH};
 use denial_look::words::{fill, tr};
 use denial_look::{HOVER_FILL, INSET, PRESSED_FILL, decelerate, lerp_rgb};
+use denial_look_gpui::input::press_anywhere;
 use denial_look_gpui::{
     Icon, bar_fill, chip, color, control_fill, control_radius, glass_group, icon, solid,
 };
@@ -368,7 +369,7 @@ impl Files {
 
     fn path_box(&self, cx: &mut Context<Self>) -> Div {
         let look = &self.look;
-        div()
+        press_anywhere(div(), &self.path_input)
             .h(px(40.))
             .w_full()
             .rounded(control_radius(look))
@@ -382,22 +383,26 @@ impl Files {
             .pr(px(4.))
             .child(icon(Icon::Folder, px(16.), solid(look.accent_text)))
             .child(div().flex_1().min_w_0().child(self.path_input.clone()))
-            .child(button(
-                look,
-                "cancel-path",
-                Face::Icon(Icon::Close),
-                Fill::Clear,
-                true,
-                true,
-                cx,
-                |this, window, cx| this.cancel_edit_path(window, cx),
-            ))
+            .child(
+                button(
+                    look,
+                    "cancel-path",
+                    Face::Icon(Icon::Close),
+                    Fill::Clear,
+                    true,
+                    true,
+                    cx,
+                    |this, window, cx| this.cancel_edit_path(window, cx),
+                )
+                // A press on it is not one on the field around it.
+                .block_mouse_except_scroll(),
+            )
     }
 
     fn search_box(&self, compact: bool, now: Instant, cx: &mut Context<Self>) -> Div {
         let look = &self.look;
         let height = if compact { 40.0 } else { TOUCH };
-        div()
+        press_anywhere(div(), &self.search_input)
             .h(px(height))
             .w_full()
             .rounded(control_radius(look))
@@ -410,16 +415,20 @@ impl Files {
             .child(icon(Icon::Search, px(18.), secondary(look)))
             .child(div().flex_1().min_w_0().child(self.search_input.clone()))
             .children(self.loading_spinner(now))
-            .child(button(
-                look,
-                "close-search",
-                Face::Icon(Icon::Close),
-                Fill::Clear,
-                compact,
-                true,
-                cx,
-                |this, window, cx| this.stop_search(window, cx),
-            ))
+            .child(
+                button(
+                    look,
+                    "close-search",
+                    Face::Icon(Icon::Close),
+                    Fill::Clear,
+                    compact,
+                    true,
+                    cx,
+                    |this, window, cx| this.stop_search(window, cx),
+                )
+                // A press on it is not one on the field around it.
+                .block_mouse_except_scroll(),
+            )
     }
 
     /// Mobile top floating glass group under the status bar.

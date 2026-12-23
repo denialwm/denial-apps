@@ -21,7 +21,7 @@ use gpui::{
 use super::parts::{CHIP_ICON, Face, Fill, ICON, place};
 use super::{Back, Candidate, Found, Held, Layer, Link, Messages, Overlay, Screen};
 use crate::data;
-use denial_look_gpui::input::TextInput;
+use denial_look_gpui::input::{TextInput, press_anywhere};
 
 /// A row's padding from its island's edge.
 const ROW_PAD: f32 = 16.0;
@@ -752,7 +752,7 @@ impl Messages {
 
     /// A text field in the top group: `lead`, a glyph or a label, before it.
     fn field(&self, lead: impl IntoElement, input: &Entity<TextInput>) -> Div {
-        div()
+        press_anywhere(div(), input)
             .flex_1()
             .min_w_0()
             .h(px(TOUCH))
