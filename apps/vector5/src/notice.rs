@@ -32,6 +32,8 @@ pub enum Act {
     Firefox(i64),
     /// Brings back the tab that was closed.
     Undo,
+    /// Brings back the shortcut that was removed.
+    Shortcut,
     Nothing,
 }
 

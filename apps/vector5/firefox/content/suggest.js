@@ -3,28 +3,30 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /**
- * The pages of the history that go with what is typed in the address.
+ * The visited websites that go with what is typed in the address, and the icons
+ * of the home's shortcuts.
  *
- * In:  {cmd: "suggest", text}, {cmd: "forget", text} (takes the page at the
- *      address `text` out of the history)
- * Out: {event: "suggested", text, pages: [{url, title, address, host, png}]}
+ * In:  {cmd: "suggest", text}, {cmd: "forget", text} (asks whether to take the
+ *      website at the host `text` out of the history), {cmd: "siteIcon", text}
+ * Out: {event: "suggested", text, sites: [{url, title, host, png}]},
+ *      {event: "siteIcon", url, png, inset}
  */
 
+/* import-globals-from asks.js */
 /* import-globals-from gbrowser.js */
 /* import-globals-from lists.js */
 /* import-globals-from window.js */
 
 "use strict";
 
-/** How many pages are sent. */
-const PAGES = 4;
-/** How many are looked at for them: some are left out. */
-const LOOKED_AT = 60;
-/** How many of the typed words count. */
-const WORDS = 6;
+/** How many websites are sent. */
+const SITES = 4;
+/** How many are looked at for them: with www and without is one. */
+const LOOKED_AT = 20;
 
-/** What is typed and not looked up yet. */
+/** What is typed and not looked up yet, and what was last. */
 let toSuggest = null;
+let suggestedFor = "";
 let suggesting = false;
 
 /** Answers the newest of what is typed while an answer is worked out. */
@@ -36,73 +38,67 @@ async function suggest(text) {
   suggesting = true;
   try {
     while (toSuggest !== null) {
-      const typed = toSuggest;
+      suggestedFor = toSuggest;
       toSuggest = null;
-      control.send({ event: "suggested", text: typed, pages: await pagesWith(typed) });
+      const sites = await sitesFrom(suggestedFor);
+      control.send({ event: "suggested", text: suggestedFor, sites });
     }
   } finally {
     suggesting = false;
   }
 }
 
+/** A host without what only says that it is a website, or a phone's. */
+const plainHost = host => host.replace(/^m\./, "").replace(/^www\./, "");
+
 /**
- * Those whose site's name starts with what is typed come first, a site's own
- * first page before its others, and then the last visited.
+ * The websites whose name starts with what is typed, the most visited first.
+ * It is their first page that is suggested, never one further in: those are a
+ * sign-in of last week, or what was searched for.
  */
-async function pagesWith(typed) {
-  const words = shortAddress(typed.trim().toLowerCase())
-    .replace(/^www\./, "")
-    .split(/\s+/)
-    .slice(0, WORDS);
-  if (!words[0]) {
+async function sitesFrom(typed) {
+  const start = plainHost(shortAddress(typed.trim().toLowerCase()));
+  if (!start) {
     return [];
   }
   const db = await PlacesUtils.promiseDBConnection();
   const found = await db.executeCached(
-    `WITH pages AS (
-       SELECT url, IFNULL(title, "") AS title, last_visit_date AS visited,
-              substr(url, instr(url, "://") + 3) AS address
-       FROM moz_places
-       WHERE last_visit_date NOT NULL AND hidden = 0 AND url GLOB "http*"
-     ), named AS (
-       SELECT url, title, visited,
-              CASE WHEN address GLOB "www.*" THEN substr(address, 5)
-                   ELSE address END AS address
-       FROM pages
-     )
-     SELECT url, title FROM named
-     WHERE ${words
-       .map((_, at) => `(instr(lower(title), :w${at}) OR instr(lower(address), :w${at}))`)
-       .join(" AND ")}
-     ORDER BY instr(lower(address), :w0) = 1 DESC,
-              instr(lower(address), :w0) = 1
-                AND instr(address, "/") = length(address) DESC,
-              visited DESC
+    `SELECT o.prefix || o.host || "/" AS first, o.host, SUM(p.visit_count) AS visits,
+            MAX(p.last_visit_date) AS visited, p.url,
+            (SELECT title FROM moz_places f
+             WHERE f.url_hash = hash(o.prefix || o.host || "/")
+               AND f.url = o.prefix || o.host || "/")
+     FROM moz_origins o JOIN moz_places p ON p.origin_id = o.id
+     WHERE o.prefix IN ("https://", "http://")
+       AND p.last_visit_date NOT NULL AND p.hidden = 0
+       AND (instr(o.host, :start) = 1 OR instr(o.host, "www." || :start) = 1
+            OR instr(o.host, "m." || :start) = 1)
+     GROUP BY o.id
+     ORDER BY visits DESC, visited DESC
      LIMIT ${LOOKED_AT}`,
-    Object.fromEntries(words.map((word, at) => [`w${at}`, word]))
+    { start }
   );
-  await SearchService.init();
-  const pages = new Map();
+  const sites = new Map();
   for (const row of found) {
-    const [url, title] = [0, 1].map(at => row.getResultByIndex(at));
-    const address = shortAddress(url);
-    // What was searched for is kept only where the person wants that, and
-    // not here.
-    if (pages.has(address) || SearchService.parseSubmissionURL(url).engine) {
-      continue;
-    }
-    pages.set(address, {
-      url,
-      title: title.slice(0, 200),
-      address: address.slice(0, 200),
-      host: hostOf(url).replace(/^www\./, ""),
-    });
-    if (pages.size == PAGES) {
-      break;
+    const [first, host, last, title] = [0, 1, 4, 5].map(at => row.getResultByIndex(at));
+    const name = plainHost(host);
+    const site = sites.get(name);
+    if (!site) {
+      sites.set(name, { url: first, last, title: title ?? "" });
+    } else {
+      site.title ||= title ?? "";
+      if (site.url.startsWith("http:") && first.startsWith("https:")) {
+        site.url = first;
+      }
     }
   }
   return Promise.all(
-    pages.values().map(async page => ({ ...page, png: await iconAt(page.url) }))
+    [...sites].slice(0, SITES).map(async ([host, { url, last, title }]) => ({
+      url,
+      host,
+      title: title.slice(0, 200),
+      png: (await iconAt(url)) ?? (await iconAt(last)),
+    }))
   );
 }
 
@@ -127,5 +123,91 @@ async function iconAt(url) {
   } catch (error) {
     console.error(error);
     return null;
+  }
+}
+
+async function forget(host) {
+  const { button } =
+    (await ask(null, {
+      title: "Forget this website?",
+      text: host,
+      buttons: ["Forget", null],
+    }).answer) ?? {};
+  if (button !== 0) {
+    return;
+  }
+  const db = await PlacesUtils.promiseDBConnection();
+  const found = await db.executeCached(
+    `SELECT p.url FROM moz_origins o JOIN moz_places p ON p.origin_id = o.id
+     WHERE o.host IN (:host, "www." || :host, "m." || :host)
+       AND p.last_visit_date NOT NULL`,
+    { host }
+  );
+  const pages = found.map(row => row.getResultByIndex(0));
+  if (pages.length) {
+    await PlacesUtils.history.remove(pages);
+  }
+  await suggest(suggestedFor);
+}
+
+/** The side of a shortcut's icon, on a dense screen. */
+const TILE = 144;
+/** How long a site has to answer. */
+const SITE_WITHIN = 10000;
+
+/**
+ * Finds the icon of the website at an address: what it has for a phone's home
+ * screen, which fills a tile, or else its largest other one.
+ */
+async function sendSiteIcon(url) {
+  const get = async at => {
+    const answer = await fetch(at, {
+      credentials: "omit",
+      signal: AbortSignal.timeout(SITE_WITHIN),
+    });
+    if (!answer.ok) {
+      throw new Error(`${at}: ${answer.status}`);
+    }
+    return answer;
+  };
+  let icons = [];
+  let base = url;
+  try {
+    const page = await get(url);
+    base = page.url;
+    const links = new DOMParser()
+      .parseFromString(await page.text(), "text/html")
+      .querySelectorAll("link[rel][href]");
+    icons = [...links]
+      .map(link => {
+        const rel = link.getAttribute("rel").toLowerCase().split(/\s+/);
+        const side = parseInt(link.getAttribute("sizes")) || 0;
+        const vector = link.getAttribute("type") == "image/svg+xml";
+        const worth = rel.some(one => one.startsWith("apple-touch-icon"))
+          ? 10000 + side
+          : rel.includes("icon") && (vector ? 1000 : side || 1);
+        return { worth, at: URL.parse(link.getAttribute("href"), base)?.href };
+      })
+      .filter(({ worth, at }) => worth && /^(https?|data):/.test(at))
+      .sort((a, b) => b.worth - a.worth);
+  } catch (error) {
+    console.error(error);
+  }
+  icons.push({ at: new URL("/apple-touch-icon.png", base).href });
+  icons.push({ at: new URL("/favicon.ico", base).href });
+  for (const { at } of icons) {
+    try {
+      const bytes = await (await get(at)).blob();
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(bytes);
+      });
+      control.send({ event: "siteIcon", url, ...(await pictureOf(data, TILE)) });
+      return;
+    } catch (error) {
+      console.error(error);
+    }
   }
 }

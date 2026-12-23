@@ -68,7 +68,14 @@ pub enum Event {
     Settings(Settings),
     /// What was typed is no address: this was searched for.
     Searched(String),
-    /// The pages of the history that go with this text.
+    /// The icon found for a site, and whether it is a shape and not a whole
+    /// tile.
+    SiteIcon {
+        url: String,
+        png: Vec<u8>,
+        inset: bool,
+    },
+    /// The visited websites that go with this text.
     Suggested(String, Vec<Visited>),
     /// The browsing data is deleted.
     Cleared,
@@ -180,15 +187,13 @@ pub struct Entry {
     pub heading: bool,
 }
 
-/// A page of the history. See content/suggest.js.
+/// A website of the history. See content/suggest.js.
 #[derive(Clone)]
 pub struct Visited {
     pub url: SharedString,
-    /// Its title, or its address where it has none.
+    /// Its first page's title, if that is known.
     pub title: SharedString,
-    /// Its address, short, unless that is the title already.
-    pub address: Option<SharedString>,
-    /// Its site.
+    /// Its name and its icon.
     pub face: Face,
 }
 
@@ -415,15 +420,20 @@ impl Engine {
         self.send(json!({ "cmd": "list", "list": list.map(List::name), "text": text }));
     }
 
-    /// Asks for the pages of the history that go with `text`:
+    /// Asks for the visited websites that go with `text`:
     /// `Event::Suggested`.
     pub fn suggest(&self, text: &str) {
         self.send(json!({ "cmd": "suggest", "text": text }));
     }
 
-    /// Takes a page out of the history.
-    pub fn forget(&self, url: &str) {
-        self.send(json!({ "cmd": "forget", "text": url }));
+    /// Asks whether to take a website out of the history.
+    pub fn forget(&self, host: &str) {
+        self.send(json!({ "cmd": "forget", "text": host }));
+    }
+
+    /// Has a site's icon looked for: `Event::SiteIcon`.
+    pub fn site_icon(&self, url: &str) {
+        self.send(json!({ "cmd": "siteIcon", "text": url }));
     }
 
     /// A tap on a row of the list, or on what is at its end.
@@ -660,12 +670,17 @@ fn parse(line: &str) -> Option<Event> {
         "searched" => Event::Searched(text("text")?),
         "suggested" => Event::Suggested(
             text("text")?,
-            value["pages"]
+            value["sites"]
                 .as_array()?
                 .iter()
                 .map(parse_visited)
                 .collect(),
         ),
+        "siteIcon" => Event::SiteIcon {
+            url: text("url")?,
+            png: STANDARD.decode(value["png"].as_str()?).ok()?,
+            inset: on("inset")?,
+        },
         "cleared" => Event::Cleared,
         "ask" => Event::Ask(Box::new(parse_ask(&value)?)),
         "fullscreen" => Event::Fullscreen(on("on")?),
@@ -707,22 +722,15 @@ fn shared(value: &Value) -> SharedString {
     value.as_str().unwrap_or_default().to_owned().into()
 }
 
-fn parse_visited(page: &Value) -> Visited {
-    let (title, address) = (shared(&page["title"]), shared(&page["address"]));
-    let (title, address) = if title.is_empty() {
-        (address, None)
-    } else {
-        (title, Some(address))
-    };
-    let png = page["png"]
+fn parse_visited(site: &Value) -> Visited {
+    let png = site["png"]
         .as_str()
         .and_then(|png| STANDARD.decode(png).ok());
     Visited {
-        url: shared(&page["url"]),
-        title,
-        address,
+        url: shared(&site["url"]),
+        title: shared(&site["title"]),
         face: Face {
-            host: shared(&page["host"]),
+            host: shared(&site["host"]),
             icon: png.map(site_icon),
             ..Face::default()
         },

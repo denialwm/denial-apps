@@ -17,6 +17,7 @@ use crate::browser::{Browser, View};
 use crate::engine::List;
 use crate::hover::{Glow, spinner};
 use crate::menu::Choice;
+use crate::sites;
 use crate::strip::Place;
 use crate::tabs::{Face, Tab};
 
@@ -702,11 +703,11 @@ impl Browser {
         if let Some(own) = &face.icon {
             return tile.child(img(own.clone()).size(px(side)).rounded(radius));
         }
-        if let Some(site) = self.sites.iter().find(|site| site.is_at(&face.host)) {
+        if let Some(site) = sites::icon_at(&self.sites, &face.host) {
             let inner = if site.inset { side * 0.73 } else { side };
             return tile
                 .bg(gpui::white())
-                .child(img(site.icon.clone()).size(px(inner)).rounded(radius));
+                .child(img(site.image).size(px(inner)).rounded(radius));
         }
         let letter: String = face.host.chars().take(1).collect();
         tile.bg(color(self.look.palette.foreground, 0.16))

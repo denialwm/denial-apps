@@ -12,7 +12,8 @@ use gpui::{
     px, size,
 };
 
-use crate::home::{self, Site};
+use crate::home;
+use crate::sites::Site;
 
 /// Where the card's picture is, as the grid laid it out in this frame.
 pub type CardPlace = Rc<Cell<Option<Bounds<Pixels>>>>;

@@ -24,17 +24,18 @@ use denial_look::motion as look_motion;
 use denial_look::{
     HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Spring, Tween, decelerate, lerp, springs,
 };
-use denial_look_gpui::input::{Submitted, TextInput};
+use denial_look_gpui::input::{self, Submitted, TextInput};
 use denial_look_gpui::{
     Icon, backing, color, control_fill, control_radius, glass_group, icon, island, say, solid,
 };
 use denial_look_gpui::{grid_rows, list_state, motion};
 use futures_lite::future;
 use gpui::{
-    AnyView, AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, Context, Div, Entity,
-    FocusHandle, Focusable, Font, FontWeight, ListState, MouseButton, RenderImage, ScrollHandle,
-    SharedString, Stateful, StyleRefinement, Subscription, Task, TouchDragEvent, TouchPhase,
-    WeakEntity, Window, actions, canvas, div, prelude::*, px,
+    AnyView, AnyWindowHandle, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Div,
+    DragMoveEvent, Entity, FocusHandle, Focusable, Font, FontWeight, HitboxBehavior, ListState,
+    LongPressEvent, MouseButton, RenderImage, ScrollHandle, SharedString, Stateful,
+    StyleRefinement, Subscription, Task, TouchDragEvent, TouchPhase, WeakEntity, Window, actions,
+    canvas, div, prelude::*, px,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
@@ -42,7 +43,7 @@ use crate::default;
 use crate::engine::{Ask, Engine, Event, How, List, Settings, Sockets, Visited};
 use crate::find::Find;
 use crate::hero::{self, CardPlace, Hero};
-use crate::home::{self, COLUMN, Site, sites};
+use crate::home::{self, COLUMN, DeskTile, Dragged, Grid};
 use crate::hover;
 use crate::lists::Listed;
 use crate::menu::{self, Choice, Menu};
@@ -51,7 +52,9 @@ use crate::page::{Page, Rect};
 use crate::preview;
 use crate::searches::{self, Searches};
 use crate::sheet::Sheet;
+use crate::shortcuts::{Own, Saving};
 use crate::shuffle::{self, Shuffle, Slot};
+use crate::sites::{self, Site, SiteIcon};
 use crate::slide::Slide;
 use crate::strip::Strip;
 use crate::tabs::{self, Tab};
@@ -64,7 +67,7 @@ actions!(browser, [Back, Escape]);
 const ICON: f32 = 22.0;
 
 /// How many of the past searches show while something is typed, under the
-/// visited pages (content/suggest.js says how many of those).
+/// visited websites (content/suggest.js says how many of those).
 const RECENT: usize = 2;
 /// Their icons.
 const SUGGESTED_ICON: f32 = 20.0;
@@ -133,9 +136,23 @@ pub struct Browser {
     looked_up: String,
     /// Those of the searches that go with it.
     recent: Vec<SharedString>,
-    /// The pages of the history that do.
+    /// The visited websites that do.
     visited: Vec<Visited>,
+    /// The address was typed in as a question came up.
+    pub(crate) typing: bool,
+    /// Which of all these the arrow keys are on.
+    picked: Option<usize>,
+    /// The shortcuts on the home.
     pub(crate) sites: Rc<[Site]>,
+    pub(crate) saving_sites: Saving,
+    /// The one that was removed last, and where it was.
+    pub(crate) removed: Option<(usize, Site)>,
+    /// The one the pointer drags.
+    dragged: u64,
+    /// What we ask ourselves, where that comes up, and how often we did.
+    pub(crate) own: Option<Own>,
+    pub(crate) own_at: Option<gpui::Point<gpui::Pixels>>,
+    pub(crate) own_asks: i64,
     pub(crate) view: View,
     pub(crate) tabs: Vec<Tab>,
     /// The tab on screen; there is always one.
@@ -287,7 +304,10 @@ impl Browser {
                 &search,
                 window,
                 |this, search, _: &Submitted, window, cx| {
-                    let text = search.read(cx).text().trim().to_owned();
+                    let text = match this.picked.and_then(|at| this.suggested_at(at)) {
+                        Some(picked) => picked.to_string(),
+                        None => search.read(cx).text().trim().to_owned(),
+                    };
                     if !text.is_empty() {
                         this.open(&text, window, cx);
                     }
@@ -373,7 +393,15 @@ impl Browser {
             looked_up: String::new(),
             recent: Vec::new(),
             visited: Vec::new(),
-            sites: sites(),
+            typing: false,
+            picked: None,
+            sites: sites::load(),
+            saving_sites: None,
+            removed: None,
+            dragged: 0,
+            own: None,
+            own_at: None,
+            own_asks: 0,
             view: View::Home,
             current,
             wait: Wait::Nothing,
@@ -580,6 +608,7 @@ impl Browser {
     pub fn close(&mut self, cx: &mut App) {
         self.saving = Task::ready(());
         tabs::save(&tabs::saved(&self.tabs));
+        self.save_shortcuts_now();
         let engine = self.engine.take();
         let mut page = self.page.take();
         if let Some(page) = &mut page {
@@ -712,7 +741,10 @@ impl Browser {
                 let Some(at) = self.tab_mut(tab) else {
                     return;
                 };
-                at.icon = Some(tabs::site_icon(png));
+                let host = at.host.clone();
+                at.icon = Some(tabs::site_icon(png.clone()));
+                let icon = SiteIcon::new(png, true);
+                self.take_site_icon(|site| site.is_at(&host), icon, cx);
                 self.save_soon(cx);
             }
             Event::Shown(tab) => {
@@ -777,11 +809,15 @@ impl Browser {
                 }
                 return;
             }
-            Event::Suggested(text, pages) => {
+            Event::SiteIcon { url, png, inset } => {
+                let icon = SiteIcon::new(png, inset);
+                return self.take_site_icon(|site| site.url == url, icon, cx);
+            }
+            Event::Suggested(text, sites) => {
                 if self.looked_up != text {
                     return;
                 }
-                self.visited = pages;
+                self.visited = sites;
             }
             Event::Cleared => self.clearing = Clearing::Done,
             Event::Ask(ask) => match self.asks.iter_mut().find(|other| other.id == ask.id) {
@@ -1313,7 +1349,7 @@ impl Browser {
     }
 
     /// Says something at the bottom for a few seconds.
-    fn say_notice(
+    pub(crate) fn say_notice(
         &mut self,
         text: SharedString,
         button: Option<(SharedString, Act)>,
@@ -1369,6 +1405,7 @@ impl Browser {
                 }
             }
             Act::Undo => self.reopen(window, cx),
+            Act::Shortcut => self.restore_shortcut(cx),
             Act::Nothing => {}
         }
         self.close_notice(cx);
@@ -1847,6 +1884,7 @@ impl Browser {
             return;
         }
         self.looked_up = typed.to_owned();
+        self.picked = None;
         if self.looked_up.is_empty() {
             self.visited.clear();
         } else if let Some(engine) = &self.engine {
@@ -1867,6 +1905,32 @@ impl Browser {
             self.recent = next;
             cx.notify();
         }
+    }
+
+    /// What the suggestion at `index` opens.
+    fn suggested_at(&self, index: usize) -> Option<SharedString> {
+        match self.visited.get(index) {
+            Some(site) => Some(site.url.clone()),
+            None => self.recent.get(index - self.visited.len()).cloned(),
+        }
+    }
+
+    /// The arrow keys go through the suggestions, and between the last and the
+    /// first through what is typed.
+    fn step_suggested(&mut self, down: bool, cx: &mut Context<Self>) {
+        if !self.suggesting() || self.sheet.is_some() {
+            return;
+        }
+        let count = self.visited.len() + self.recent.len();
+        self.picked = match self.picked {
+            None if down => Some(0),
+            None => Some(count - 1),
+            Some(at) if down => Some(at + 1).filter(|at| *at < count),
+            Some(at) => at.checked_sub(1),
+        };
+        // The text's own use of the key.
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// Denial's Back gesture and Escape: out of the menu, the dialog, the
@@ -2370,9 +2434,15 @@ impl Browser {
             && let Some(ask) = wanted.cloned()
         {
             let look = self.look.clone();
+            // The question has the keyboard, and then the address again.
+            self.typing = self.search.focus_handle(cx).is_focused(window);
+            if self.typing {
+                window.focus(&self.focus_handle, cx);
+            }
             let mut sheet = Sheet::new(ask, &look, window, cx);
             if self.wide {
-                sheet.wide(&look, self.pointed(window));
+                let own = self.own_at.take();
+                sheet.wide(&look, own.unwrap_or_else(|| self.pointed(window)));
             }
             self.sheet = Some(sheet);
             self.make_frost(cx);
@@ -2569,46 +2639,43 @@ impl Browser {
         self.searching && !(self.visited.is_empty() && self.recent.is_empty())
     }
 
-    /// The visited pages and the past searches that go with what is typed,
+    /// The visited websites and the past searches that go with what is typed,
     /// each with a button that forgets it.
     fn suggested(&self, cx: &mut Context<Self>) -> Div {
         let secondary = solid(self.look.palette.secondary);
         let mut rows = Vec::with_capacity(self.visited.len() + self.recent.len());
-        for page in &self.visited {
-            let gone = page.url.clone();
-            rows.push(
-                self.suggestion(
-                    rows.len(),
-                    self.face(&page.face, SUGGESTED_ICON),
+        for site in &self.visited {
+            let host = site.face.host.clone();
+            let text = div()
+                .flex()
+                .gap(px(10.))
+                .child(
                     div()
-                        .flex()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .max_w_full()
-                                .truncate()
-                                .child(page.title.clone()),
-                        )
-                        .children(page.address.clone().map(|address| {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(secondary)
-                                .child(address)
-                        })),
-                    page.url.clone(),
-                    move |this, cx| {
-                        if let Some(engine) = &this.engine {
-                            engine.forget(&gone);
-                        }
-                        this.visited.retain(|page| page.url != gone);
-                        cx.notify();
-                    },
-                    cx,
-                ),
-            );
+                        .flex_none()
+                        .max_w_full()
+                        .truncate()
+                        .child(host.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(secondary)
+                        .child(site.title.clone()),
+                );
+            rows.push(self.suggestion(
+                rows.len(),
+                self.face(&site.face, SUGGESTED_ICON),
+                text,
+                site.url.clone(),
+                move |this, _| {
+                    if let Some(engine) = &this.engine {
+                        engine.forget(&host);
+                    }
+                },
+                cx,
+            ));
         }
         for search in &self.recent {
             let gone = search.clone();
@@ -2647,7 +2714,9 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> Div {
         let radius = control_radius(&self.look);
-        let pressed = color(self.look.palette.foreground, PRESSED_FILL);
+        let foreground = self.look.palette.foreground;
+        let pressed = color(foreground, PRESSED_FILL);
+        let picked = self.picked == Some(index);
         let secondary = solid(self.look.palette.secondary);
         // A pointer needs less room than a finger.
         let height = if self.desk() { self.control() } else { TOUCH };
@@ -2666,6 +2735,7 @@ impl Browser {
                     .px(px(8.))
                     .rounded(radius)
                     .cursor_pointer()
+                    .when(picked, |row| row.bg(color(foreground, hover::HOVER)))
                     .map(|row| self.hovers(row))
                     .active(move |style| style.bg(pressed))
                     .on_click(cx.listener(move |this, _, window, cx| this.open(&open, window, cx)))
@@ -2695,6 +2765,30 @@ impl Browser {
             .size_full()
             .bg(self.page_dim())
             .child(self.under_typed(cx))
+    }
+
+    /// Brings a shortcut's menu up for a finger that rests on what this is in.
+    fn held(&self, key: u64, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let browser = cx.entity().downgrade();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+                    if phase.bubble()
+                        && event.phase == TouchPhase::Started
+                        && hitbox.is_hovered(window)
+                    {
+                        // Claims the touch, which ends in no tap.
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        let at = event.start_position;
+                        let _ = browser.update(cx, |view, cx| view.ask_shortcut(key, at, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// What is suggested under the address of a wide window, over whatever is
@@ -2733,13 +2827,27 @@ impl Browser {
         }
         let radius = control_radius(&self.look);
         let pressed = color(self.look.palette.foreground, PRESSED_FILL);
-        let suggestions = home::suggestions(&self.look, &self.sites, 1.0, 1.0, |tile, index| {
-            let url = self.sites[index].url;
-            tile.id(("site", index))
+        let shortcuts = home::shortcuts(&self.look, &self.sites, 1.0, 1.0, |tile, index| {
+            let site = self.sites.get(index).cloned();
+            let key = site.as_ref().map_or(0, |site| site.key);
+            tile.id(("site", key))
+                .relative()
+                .min_w_0()
                 .rounded(radius)
                 .cursor_pointer()
                 .active(move |style| style.bg(pressed))
-                .on_click(cx.listener(move |this, _, window, cx| this.open(url, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| match &site {
+                    Some(site) => this.open(&site.url, window, cx),
+                    None => this.edit_shortcut(None, cx),
+                }))
+                .when(key > 0, |tile| {
+                    tile.on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        if event.is_right_click() {
+                            this.ask_shortcut(key, event.position(), cx);
+                        }
+                    }))
+                    .child(self.held(key, cx))
+                })
                 .into_any_element()
         });
         let zoomed = self.hero.as_ref().is_some_and(|hero| hero.home);
@@ -2776,8 +2884,12 @@ impl Browser {
                                 "Private tab. Its history, searches and sign-ins are not kept",
                             )))
                     }))
-                    .child(suggestions.when(zoomed, |island| island.invisible()))
-                    .when(self.suggesting(), |home| home.child(self.suggested(cx))),
+                    // Under the address, or the keyboard would be over them.
+                    .child(if self.suggesting() {
+                        self.suggested(cx)
+                    } else {
+                        shortcuts.when(zoomed, |island| island.invisible())
+                    }),
             )
     }
 }
@@ -2791,16 +2903,51 @@ impl Browser {
             let (delay, millis) = home::arrival(index);
             decelerate(self.arrived.segment(delay, millis).progress(now))
         };
-        let tiles = (0..self.sites.len()).map(|index| {
-            let url = self.sites[index].url;
-            home::DeskTile::new(
-                self.look.clone(),
-                self.sites.clone(),
+        let count = home::places(&self.sites);
+        let grid = Grid::new(count, self.across - 2.0 * CONTENT_EDGE);
+        let browser = cx.entity().downgrade();
+        let tiles = (0..count).map(|index| {
+            let site = self.sites.get(index).cloned();
+            let key = site.as_ref().map(|site| site.key);
+            let url = site.as_ref().map(|site| site.url.clone());
+            let (opens, asks) = (browser.clone(), browser.clone());
+            DeskTile {
+                look: self.look.clone(),
+                site,
                 index,
-                come(index + 1),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.open(url, window, cx)))
+                grid,
+                come: come(index + 1),
+                held: key == Some(self.dragged) && cx.has_active_drag(),
+                opens: Rc::new(move |_, window, cx| {
+                    let _ = opens.update(cx, |this, cx| match &url {
+                        Some(url) => this.open(url, window, cx),
+                        None => this.edit_shortcut(None, cx),
+                    });
+                }),
+                asks: Rc::new(move |at, _, cx| {
+                    let _ = asks.update(cx, |this, cx| this.ask_shortcut(key.unwrap_or(0), at, cx));
+                }),
+            }
         });
+        // They are at the places the grid says, so that they can slide.
+        let tiles = div()
+            .mt(px(34.))
+            .flex_none()
+            .relative()
+            .w(px(grid.width()))
+            .h(px(grid.height()))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<Dragged>, _, cx| {
+                    let key = event.drag(cx).0;
+                    let at = event.event.position - event.bounds.origin;
+                    if this.dragged != key {
+                        this.dragged = key;
+                        cx.notify();
+                    }
+                    this.move_shortcut(key, grid.at(at.x.into(), at.y.into()), cx);
+                }),
+            )
+            .children(tiles);
         let note = self
             .failure
             .clone()
@@ -2830,15 +2977,7 @@ impl Browser {
                     .opacity(first)
                     .child(note)
             }))
-            .child(
-                div()
-                    .mt(px(34.))
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap(px(6.))
-                    .children(tiles),
-            )
+            .child(tiles)
             .child(div().flex_grow(3.0))
             .when(zoomed, |page| page.invisible());
         div()
@@ -2935,6 +3074,12 @@ impl Render for Browser {
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::key))
             .on_key_down(cx.listener(Self::sheet_key))
+            .capture_action(cx.listener(|this, _: &input::Down, _, cx| {
+                this.step_suggested(true, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &input::Up, _, cx| {
+                this.step_suggested(false, cx);
+            }))
             .relative()
             .size_full()
             .map(|root| {
@@ -3071,26 +3216,5 @@ impl Render for ContentScreen {
                 View::Home | View::Page | View::Tabs => div().into_any_element(),
             })
             .unwrap_or_else(|_| div().into_any_element())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::home::sites;
-
-    #[test]
-    fn a_tab_has_its_sites_icon() {
-        let at = |host| {
-            let sites = sites();
-            sites
-                .iter()
-                .find(|site| site.is_at(host))
-                .map(|site| site.name)
-        };
-        assert_eq!(at("google.com"), Some("Google"));
-        assert_eq!(at("m.youtube.com"), Some("YouTube"));
-        assert_eq!(at("youtube.com"), Some("YouTube"));
-        assert_eq!(at("notgoogle.com"), None);
-        assert_eq!(at(""), None);
     }
 }

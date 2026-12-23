@@ -140,18 +140,25 @@ const ICON = 64;
 
 /** A site's icon as a PNG in base64, whatever the site has. */
 async function pngOf(url) {
+  return (await pictureOf(url, ICON)).png;
+}
+
+/** That, and whether it is a shape of its own: its corners are empty. */
+async function pictureOf(url, side) {
   const image = new Image();
   image.src = url;
   await image.decode();
   // Scaled before it is drawn: an SVG that states no size is drawn at half its
   // width otherwise.
   const icon = await createImageBitmap(image, {
-    resizeWidth: ICON,
-    resizeHeight: ICON,
+    resizeWidth: side,
+    resizeHeight: side,
   });
-  const canvas = new OffscreenCanvas(ICON, ICON);
-  canvas.getContext("2d").drawImage(icon, 0, 0);
-  return (await (await canvas.convertToBlob()).bytes()).toBase64();
+  const canvas = new OffscreenCanvas(side, side);
+  const context = canvas.getContext("2d");
+  context.drawImage(icon, 0, 0);
+  const png = (await (await canvas.convertToBlob()).bytes()).toBase64();
+  return { png, inset: context.getImageData(0, 0, 1, 1).data[3] < 250 };
 }
 
 async function sendIcon(tab, url) {

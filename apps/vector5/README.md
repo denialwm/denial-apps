@@ -7,9 +7,17 @@ else. Until 2026-12-22 it was called Browser: the package `vector5` replaces
 `denial-app-browser`, and its first start moves `~/.local/share/denial-browser`
 to `~/.local/share/vector5`.
 
-- **Home**: a search bar and the suggestions. It is ours, drawn with GPUI to
+- **Home**: a search bar and the shortcuts. It is ours, drawn with GPUI to
   Islands (denial/docs/MOBILE_APP_MATERIALS.md), and shows at once while
   Firefox starts behind it.
+- **Shortcuts** (`src/shortcuts.rs`): up to 16 sites. The last tile adds one. A
+  right click, or a finger that rests on one, brings up a menu to edit or
+  remove it, which can be undone. A pointer drags one to another place; a
+  finger moves it from that menu. They are kept in `shortcuts.json`
+  (`src/sites.rs`) from the first change on. A new one gets the icon its
+  website has for a phone's home screen, or else its largest other one
+  (`sendSiteIcon` in `firefox/content/suggest.js`), and the first letter of
+  its name until then.
 - **Page**: the address in the same bar, and Firefox's page from there down
   to the window's edge. A tap on the address goes back to the search field
   with the address in it, selected, so typing replaces it. On a phone the bar
@@ -40,10 +48,12 @@ to `~/.local/share/vector5`.
   pages, and clearing the browsing data. Firefox keeps them; the screen asks
   it and shows what it answers.
 - **Typing an address**: what goes with it shows under it, and nothing before
-  something is typed. First the pages of the history, up to four
-  (`firefox/content/suggest.js`): those whose site's name starts with it, then
-  the last visited. A search's page of results is never one of them. Then up
-  to two past searches. Each has a button that forgets it.
+  something is typed. First the visited websites whose name starts with it, up
+  to four, the most visited first (`firefox/content/suggest.js`). Each opens
+  the website's first page: the pages further in are for the history's list.
+  Then up to two past searches. The arrow keys go through them and Enter opens
+  the one they are on. Each has a button that forgets it, which for a website
+  takes all of its pages out of the history and asks first.
 - **Search history**: off until it is turned on in the settings. While it is
   on, `searches.json` keeps what was looked up, never the addresses. Turning
   it off deletes the file.
@@ -151,6 +161,6 @@ issue, to be tried on a phone first.
 To try a change to `firefox/`, unpack a release beside the built program and
 assemble it: the browser runs the `firefox/firefox` next to it.
 
-The suggestions' icons in `sites/` are those Firefox carries for its own top
+The first shortcuts' icons in `sites/` are those Firefox carries for its own top
 sites (`browser/components/topsites/content/tippytop`); they are their
 owners' trademarks.

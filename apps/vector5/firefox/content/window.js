@@ -244,7 +244,10 @@ async function command(message) {
       await suggest(text);
       break;
     case "forget":
-      await PlacesUtils.history.remove(text);
+      await forget(text);
+      break;
+    case "siteIcon":
+      await sendSiteIcon(text);
       break;
     case "row":
       await rowTapped(message.id, message.action);

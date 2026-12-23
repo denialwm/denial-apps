@@ -16,7 +16,7 @@ use gpui::{
     Pixels, Point, Stateful, Subscription, Window, anchored, div, list, prelude::*, px,
 };
 
-use crate::browser::{Browser, UNFROSTED};
+use crate::browser::{Browser, UNFROSTED, View};
 use crate::engine::{Answer, Ask};
 use crate::hover::HOVER;
 use crate::menu;
@@ -84,8 +84,10 @@ impl Sheet {
                 )
             })
             .collect();
-        // Two that are filled are there to look over, not to type in.
-        let filled = ask.fields.len() > 1 && ask.fields.iter().all(|one| !one.value.is_empty());
+        // Two that Firefox filled are there to look over, not to type in.
+        let filled = ask.id > 0
+            && ask.fields.len() > 1
+            && ask.fields.iter().all(|one| !one.value.is_empty());
         if let Some(first) = fields.first()
             && !filled
         {
@@ -258,10 +260,18 @@ impl Browser {
         };
         let id = sheet.ask.id;
         self.asks.retain(|ask| ask.id != id);
-        if let Some(engine) = &self.engine {
+        if std::mem::take(&mut self.typing) {
+            window.focus(&self.search.focus_handle(cx), cx);
+        } else if self.view == View::Home {
+            self.focus(window, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+        if id < 0 {
+            self.own_answered(answer, window, cx);
+        } else if let Some(engine) = &self.engine {
             engine.answer(id, answer);
         }
-        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
