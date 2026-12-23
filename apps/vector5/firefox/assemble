@@ -143,6 +143,14 @@ def write_omni(archive, files, preloaded):
         out.write(eocd)
 
 
+def put(name, folder):
+    """Copies a file of ours for everyone to read. The browser runs as its
+    user and Firefox says nothing of settings it cannot read, and a checkout's
+    files can be their owner's alone, as they are on the package builder."""
+    file = Path(shutil.copyfile(ours / name, folder / name))
+    file.chmod(0o644)
+
+
 archive = firefox / "browser/omni.ja"
 files, preloaded = read(archive)
 files["chrome.manifest"] += MANIFEST
@@ -155,12 +163,12 @@ write_omni(archive, files, preloaded)
 
 settings = firefox / "browser/defaults/preferences"
 settings.mkdir(parents=True)
-shutil.copy(ours / "denial.js", settings)
+put("denial.js", settings)
 if arch == "aarch64":
-    shutil.copy(ours / "denial-video.js", settings)
+    put("denial-video.js", settings)
 shutil.rmtree(firefox / "distribution")
 (firefox / "distribution").mkdir()
-shutil.copy(ours / "policies.json", firefox / "distribution")
+put("policies.json", firefox / "distribution")
 
 for name in ["icons", "browser/chrome"]:
     shutil.rmtree(firefox / name)
