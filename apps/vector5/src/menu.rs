@@ -1,24 +1,18 @@
-//! The three-dot menu of a wide window: a popup window over the whole browser,
-//! with the menu under the button. On a phone it is a sheet (`tray`).
-//! Firefox's page lies over our window, and only a popup lies over the page.
+//! The three-dot menu of a wide window, under the button. On a phone it is a
+//! sheet (`tray`).
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use denial_look::mobile::TOUCH;
 use denial_look::{INSET, Look, PRESSED_FILL, Tween, ease_out_cubic};
-use denial_look_gpui::{Icon, color, control_radius, icon, motion, say, shadow, solid};
+use denial_look_gpui::{Icon, color, control_radius, icon, modal_island, motion, say, solid};
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Font, MouseButton, SharedString, Stateful, WeakEntity,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point,
-    popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
-    prelude::*,
-    px, size,
+    Context, Font, MouseButton, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px,
 };
 
 use crate::browser::Browser;
 use crate::engine::List;
-use crate::home::sheet_fill;
 use crate::hover::glows;
 
 /// How long it takes to appear, and how far it drops meanwhile.
@@ -94,7 +88,6 @@ pub struct Menu {
     pub look: Rc<Look>,
     pub font: Font,
     pub browser: WeakEntity<Browser>,
-    pub parent: AnyWindowHandle,
     /// Side by side at the top: each choice and whether it does anything now.
     pub buttons: Vec<(Choice, bool)>,
     /// Under them, in groups with a line between.
@@ -108,62 +101,23 @@ pub struct Menu {
     pub goes: Option<Tween>,
 }
 
-/// Has the menu in `window` fade, and then takes the window away.
-pub fn leave(window: AnyWindowHandle, cx: &mut App) {
-    let wait = window.downcast::<Menu>().and_then(|menu| {
-        menu.update(cx, |menu, _, cx| {
-            menu.goes = Some(menu.look.tween(GOES));
-            cx.notify();
-            menu.look.duration_scale
-        })
-        .ok()
-    });
-    let wait = Duration::from_millis((GOES as f32 * wait.unwrap_or(0.0)) as u64);
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(wait).await;
-        let _ = window.update(cx, |_, window, _| window.remove_window());
-    })
-    .detach();
-}
-
-/// The window the menu is in: as large as the browser's, and over it.
-pub fn window_options(parent: &Window) -> WindowOptions {
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-            point(px(0.), px(0.)),
-            parent.viewport_size(),
-        ))),
-        window_background: WindowBackgroundAppearance::Transparent,
-        titlebar: None,
-        focus: false,
-        kind: WindowKind::AnchoredPopup(PopupOptions {
-            parent: parent.window_handle(),
-            anchor_rect: Bounds::new(point(px(0.), px(0.)), size(px(1.), px(1.))),
-            anchor: PopupAnchor::TopLeft,
-            gravity: PopupGravity::BottomRight,
-            constraint_adjustment: PopupConstraintAdjustment::empty(),
-            offset: point(px(0.), px(0.)),
-            grab: false,
-        }),
-        ..Default::default()
-    }
-}
-
 impl Menu {
-    /// Closes the menu, and does what was chosen if anything was.
-    fn close(&self, choice: Option<Choice>, cx: &mut App) {
-        let browser = self.browser.clone();
-        let _ = self.parent.update(cx, |_, window, cx| {
-            let _ = browser.update(cx, |browser, cx| {
-                browser.close_menu(cx);
-                if let Some(choice) = choice {
-                    browser.choose(choice, window, cx);
-                }
-            });
-        });
+    /// Has it fade.
+    pub fn leave(&mut self) {
+        if self.goes.is_none() {
+            self.goes = Some(self.look.tween(GOES));
+        }
     }
 
-    fn button(&self, choice: Choice, on: bool, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    pub fn leaving(&self) -> bool {
+        self.goes.is_some()
+    }
+
+    pub fn gone(&self) -> bool {
+        self.goes.is_some_and(|goes| !goes.running(Instant::now()))
+    }
+
+    fn button(&self, choice: Choice, on: bool) -> Stateful<gpui::Div> {
         let (label, glyph) = choice.face();
         let foreground = color(self.look.palette.foreground, if on { 1.0 } else { 0.35 });
         let button = div()
@@ -174,14 +128,14 @@ impl Menu {
             .justify_center()
             .rounded(control_radius(&self.look));
         let button = if on {
-            self.chooses(button, choice, cx)
+            self.chooses(button, choice)
         } else {
             button
         };
         button.child(icon(glyph, px(20.), foreground))
     }
 
-    fn row(&self, choice: Choice, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    fn row(&self, choice: Choice) -> Stateful<gpui::Div> {
         let (label, glyph) = choice.face();
         let foreground = solid(self.look.palette.foreground);
         let secondary = solid(self.look.palette.secondary);
@@ -198,7 +152,7 @@ impl Menu {
             .text_color(foreground)
             .when(self.desk, |row| row.text_size(px(14.)));
         let keys = choice.keys().filter(|_| self.desk);
-        self.chooses(row, choice, cx)
+        self.chooses(row, choice)
             .child(icon(glyph, px(side), foreground))
             .child(div().flex_1().child(say(label)))
             .children(keys.map(|keys| {
@@ -210,13 +164,9 @@ impl Menu {
             }))
     }
 
-    fn chooses(
-        &self,
-        element: Stateful<gpui::Div>,
-        choice: Choice,
-        cx: &mut Context<Self>,
-    ) -> Stateful<gpui::Div> {
+    fn chooses(&self, element: Stateful<gpui::Div>, choice: Choice) -> Stateful<gpui::Div> {
         let foreground = self.look.palette.foreground;
+        let browser = self.browser.clone();
         element
             .cursor_pointer()
             .map(|element| {
@@ -227,11 +177,15 @@ impl Menu {
                 }
             })
             .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
-            .on_click(cx.listener(move |_, _, window, cx| {
-                cx.defer_in(window, move |this: &mut Self, _, cx| {
-                    this.close(Some(choice), cx)
+            .on_click(move |_, window, cx| {
+                let _ = browser.update(cx, |browser, cx| {
+                    // One that fades takes no other choice.
+                    if browser.menu_up(cx) {
+                        browser.close_menu(cx);
+                        browser.choose(choice, window, cx);
+                    }
                 });
-            }))
+            })
     }
 }
 
@@ -256,45 +210,39 @@ impl Render for Menu {
                 );
             }
             for choice in group {
-                rows.push(self.row(choice, cx).into_any_element());
+                rows.push(self.row(choice).into_any_element());
             }
         }
         let buttons: Vec<_> = self
             .buttons
             .clone()
             .into_iter()
-            .map(|(choice, on)| self.button(choice, on, cx))
+            .map(|(choice, on)| self.button(choice, on))
             .collect();
         let top = self.top - DROP * (1.0 - shown);
+        let browser = self.browser.clone();
+        let face = modal_island(&self.look);
+        let face = match browser.upgrade() {
+            Some(browser) => browser.read(cx).glass(face),
+            None => face,
+        };
         div()
             .size_full()
             .font(self.font.clone())
             .text_size(px(15.))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, window, cx| {
-                    cx.defer_in(window, |this: &mut Self, _, cx| this.close(None, cx));
-                }),
-            )
+            .occlude()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let _ = browser.update(cx, |browser, cx| browser.close_menu(cx));
+            })
             .child(
-                div()
-                    .absolute()
+                face.absolute()
                     .top(px(top))
                     .right(px(INSET))
                     .min_w(px(if self.desk { 272. } else { 196. }))
                     .p(px(6.))
                     .flex()
                     .flex_col()
-                    .occlude()
                     .opacity(shown * (1.0 - left))
-                    .rounded(px(self.look.group_radius()))
-                    .bg(sheet_fill(&self.look))
-                    .border(px(denial_look::floating::EDGE_WIDTH))
-                    .border_color(color(
-                        self.look.palette.foreground,
-                        self.look.palette.edge_alpha,
-                    ))
-                    .shadow(shadow(&self.look))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(!buttons.is_empty(), |menu| {
                         menu.child(div().flex().justify_between().gap(px(4.)).children(buttons))

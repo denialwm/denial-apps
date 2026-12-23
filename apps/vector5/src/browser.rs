@@ -6,9 +6,8 @@
 //! The tabs and the settings are screens of ours too (`tabs_view`,
 //! `settings_view`): Firefox's page lies over the window, and it is hidden
 //! while they show, and while they slide in and out (`slide`) a picture of it
-//! moves in its place. While a sheet is up (`sheet`), or the menu (`tray`), the
-//! page lies under the window. A wide window's menu is a popup window, which
-//! does come up over it (`menu`).
+//! moves in its place. While a sheet is up (`sheet`), or the menu (`tray`, and
+//! `menu` in a wide window), the page lies under the window.
 //!
 //! On a phone the bar goes up out of sight as a page is scrolled on, and comes
 //! back as it is scrolled back (`Browser::advance_bar`).
@@ -23,7 +22,8 @@ use denial_look::floating;
 use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
 use denial_look::motion as look_motion;
 use denial_look::{
-    HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Spring, Tween, decelerate, lerp, springs,
+    Appearance, HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Spring, Tween, decelerate,
+    lerp, springs,
 };
 use denial_look_gpui::input::{self, Submitted, TextInput};
 use denial_look_gpui::{
@@ -87,6 +87,8 @@ const GROWS_WITHIN: Duration = Duration::from_millis(120);
 /// How opaque a sheet over the page is while there is nothing blurred to show
 /// through it, and how long that takes to come.
 pub(crate) const UNFROSTED: f32 = 0.97;
+/// The same of a menu or a dialog over what is in our own window.
+const SMOKE: f32 = 0.5;
 const FROST: u64 = 140;
 
 /// How long Firefox may take to leave.
@@ -182,7 +184,9 @@ pub struct Browser {
     pub(crate) across: f32,
     /// The current tab's card comes into sight with the next frame.
     reveal: bool,
-    menu: Option<AnyWindowHandle>,
+    menu: Option<Entity<Menu>>,
+    /// Where the page is while it lies under the window.
+    under: Option<Bounds<gpui::Pixels>>,
     /// The same on a phone.
     pub(crate) tray: Option<Tray>,
     frost: Option<Frost>,
@@ -420,6 +424,7 @@ impl Browser {
             across: 0.0,
             reveal: false,
             menu: None,
+            under: None,
             notice: None,
             notice_goes: Task::ready(()),
             closed: Vec::new(),
@@ -1710,7 +1715,7 @@ impl Browser {
 
     /// Whether something of glass is over the page, or may be.
     fn over_page_glass(&self) -> bool {
-        self.tray.is_some() || self.sheet.is_some() || self.over_page()
+        self.tray.is_some() || self.menu.is_some() || self.sheet.is_some() || self.over_page()
     }
 
     /// Blurs the newest picture of the current page, for what is over it.
@@ -1804,15 +1809,31 @@ impl Browser {
         if self.look.window_alpha >= 1.0 {
             return face.bg(self.sheet_fill());
         }
-        if self.over_page() {
-            let page = Bounds::new(
-                gpui::point(px(0.), px(self.page_top())),
-                gpui::size(px(self.across), px(0.)),
-            );
+        if let Some(page) = self.under {
             return self.frosted(face, page, px(self.look.group_radius()));
         }
         // The window's backing is under it already.
         face.backdrop_blur(px(floating::BACKDROP_BLUR))
+    }
+
+    /// Makes `face`, a wide window's menu or dialog, of frosted glass over
+    /// whatever it is over.
+    pub(crate) fn glass(&self, mut face: Div) -> Div {
+        if self.look.window_alpha >= 1.0 {
+            face.style().backdrop_blur = None;
+            return face.bg(self.sheet_fill());
+        }
+        if let Some(page) = self.under {
+            return self.frosted(face, page, px(self.look.group_radius()));
+        }
+        match self.look.appearance {
+            // The home's white tiles may be under it: they are spread wide and
+            // darkened for the text to be read over them.
+            Appearance::Dark => face
+                .backdrop_blur(px(2.0 * floating::BACKDROP_BLUR))
+                .bg(self.sheet_fill().alpha(SMOKE)),
+            Appearance::Light => face,
+        }
     }
 
     /// Goes to a screen. The page rests under the home and the settings.
@@ -1971,7 +1992,7 @@ impl Browser {
     /// settings or the tabs; the page before; the tab that opened this one;
     /// the tab's home; then the window closes.
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.is_some() {
+        if self.menu_up(cx) {
             return self.close_menu(cx);
         }
         if self.tray.as_ref().is_some_and(|tray| !tray.leaving()) {
@@ -2007,10 +2028,8 @@ impl Browser {
     /// Escape: out of whatever is up, but it is no way back: a page has uses
     /// of its own for it.
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        let up = self.menu.is_some()
-            || self.tray.is_some()
-            || self.sheet.is_some()
-            || self.find.is_some();
+        let up =
+            self.menu_up(cx) || self.tray.is_some() || self.sheet.is_some() || self.find.is_some();
         let stays = match self.view {
             View::Page => true,
             View::Home => !self.editing,
@@ -2120,27 +2139,18 @@ impl Browser {
             look: self.look.clone(),
             font: self.font.clone(),
             browser: cx.entity().downgrade(),
-            parent: Window::window_handle(window),
             buttons,
             choices,
-            top: self.page_top() - 4.0,
+            top: self.page_top() + 2.0,
             desk: self.desk(),
             goes: None,
             appeared: self.look.tween(menu::APPEAR),
         };
-        let opened = cx.open_window(menu::window_options(window), move |_, cx| cx.new(|_| menu));
-        cx.spawn(async move |this, cx| {
-            let opened = match opened.await {
-                Ok(opened) => opened,
-                Err(error) => return eprintln!("vector5: the menu: {error}"),
-            };
-            let kept = this.update(cx, |view, _| view.menu.replace(opened.into()));
-            // Two taps in a row opened two.
-            if let Ok(Some(other)) = kept {
-                let _ = other.update(cx, |_, window, _| window.remove_window());
-            }
-        })
-        .detach();
+        self.menu = Some(cx.new(|_| menu));
+        self.close_notice(cx);
+        self.ask_picture();
+        self.make_frost(cx);
+        cx.notify();
     }
 
     fn open_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2207,9 +2217,17 @@ impl Browser {
 
     pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.close_tray(cx);
-        if let Some(menu) = self.menu.take() {
-            cx.defer(move |cx| menu::leave(menu, cx));
+        if let Some(menu) = &self.menu {
+            menu.update(cx, |menu, _| menu.leave());
+            cx.notify();
         }
+    }
+
+    /// Whether the menu of a wide window is up, and not on its way out.
+    pub(crate) fn menu_up(&self, cx: &App) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|menu| !menu.read(cx).leaving())
     }
 
     pub(crate) fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
@@ -2485,15 +2503,16 @@ impl Browser {
             // One frame more than it moves takes it away.
             motion::drive(window, sheet.moving() || sheet.leaving());
         }
-        let over_page = self.over_page();
+        let (covered, over_page) = (self.over_page_glass(), self.over_page());
         if let Some(page) = &mut self.page {
-            page.cover(self.sheet.is_some() || self.tray.is_some() || over_page);
+            page.cover(covered);
             // A field that loses the keyboard gives up its question.
             let asks = |sheet: &Sheet| !sheet.ask.in_field;
             page.type_here(
                 over_page
                     || self.find.is_some()
                     || self.tray.is_some()
+                    || self.menu.is_some()
                     || self.sheet.as_ref().is_some_and(asks),
             );
         }
@@ -3040,6 +3059,10 @@ impl Render for Browser {
         self.wide = Self::is_wide(window);
         self.across = window.viewport_size().width.into();
         self.advance_tray(window);
+        if self.menu.as_ref().is_some_and(|menu| menu.read(cx).gone()) {
+            self.menu = None;
+        }
+        motion::drive(window, self.menu.is_some() && !self.menu_up(cx));
         self.advance_sheet(window, cx);
         self.advance_bar(window);
         self.advance_slide(window, cx);
@@ -3064,8 +3087,7 @@ impl Render for Browser {
             page.place(rect);
         }
         // Where the page is under the window, it shows through it.
-        let through = (self.sheet.is_some() || self.tray.is_some() || self.over_page())
-            && self.page.as_ref().is_some_and(Page::shown);
+        let through = self.over_page_glass() && self.page.as_ref().is_some_and(Page::shown);
         let columns = Self::columns(window);
         if self.columns != columns {
             self.columns = columns;
@@ -3091,6 +3113,7 @@ impl Render for Browser {
             gpui::point(place(rect.x), place(rect.y + self.bar_shift())),
             gpui::size(place(rect.width), place(rect.height)),
         );
+        self.under = through.then_some(place);
         // How much of the tabs shows: all, none, or as the zoom has it.
         let tabs = match &self.hero {
             Some(hero) => hero.at().clamp(0.0, 1.0),
@@ -3203,9 +3226,9 @@ impl Render for Browser {
                 let over = through && self.look.window_alpha < 1.0;
                 self.tray_element(tray, over.then_some(place), window, cx)
             }))
+            .children((self.menu.clone()).map(|menu| div().absolute().inset_0().child(menu)))
             .children(self.sheet.as_ref().map(|sheet| {
-                let place = through.then_some(place);
-                self.sheet_element(sheet, self.keyboard.height(), place, window, cx)
+                self.sheet_element(sheet, self.keyboard.height(), self.under, window, cx)
             }))
     }
 }

@@ -1,5 +1,5 @@
 //! What just happened, said at the bottom for a few seconds, with a button to
-//! do something about it. It is a popup window, as the menu is: Firefox's
+//! do something about it. It is a popup window, since Firefox's
 //! page lies over ours.
 
 use std::rc::Rc;

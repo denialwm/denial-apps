@@ -114,10 +114,9 @@ touches, keys and text input go straight through and nothing is copied. Only
 Firefox's window is answered there: it becomes a subsurface of ours, under
 the bar. That surface lies over ours, so the page is hidden while the home,
 the tabs or the settings show. A sheet (`src/sheet.rs`) or the menu
-(`src/tray.rs`) has the page lie under our window instead, and since no blur of
+(`src/tray.rs`, and `src/menu.rs` in a wide window) has the page lie under our window instead, and since no blur of
 ours reaches another surface, its frost is a small blurred picture of the page,
-painted right over what it is of. A wide window's menu is a popup window
-(`src/menu.rs`).
+painted right over what it is of.
 The zoom to and from a card (`src/hero.rs`) moves a picture of the page that
 Firefox draws as the finger comes down on the tabs button (`src/preview.rs`);
 the page and its picture change places under each other, a frame apart, so

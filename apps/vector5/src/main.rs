@@ -143,7 +143,7 @@ fn main() {
                 }
             })
             .detach();
-            // The menu is a window too. From here on the browser is quitting.
+            // A notice is a window too. From here on the browser is quitting.
             cx.on_window_closed(move |cx, _| {
                 if cx.windows().is_empty() {
                     quitting.close();

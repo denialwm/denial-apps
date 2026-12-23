@@ -404,16 +404,13 @@ impl Browser {
             Some(page) if place == Place::Bottom && self.look.window_alpha < 1.0 => {
                 self.frosted(face, page, px(0.))
             }
+            _ if place != Place::Bottom => self.glass(face),
             _ => {
                 if through.is_some() {
                     face.style().backdrop_blur = None;
                 }
                 // Nearly opaque keeps the text readable.
-                face.bg(if self.desk() {
-                    self.sheet_fill()
-                } else {
-                    color(self.look.palette.glass, UNFROSTED)
-                })
+                face.bg(color(self.look.palette.glass, UNFROSTED))
             }
         };
         let face = face

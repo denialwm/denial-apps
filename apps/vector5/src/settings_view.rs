@@ -280,6 +280,7 @@ impl Browser {
             .p(px(24.))
             .child(
                 modal_island(&self.look)
+                    .map(|face| if self.wide { self.glass(face) } else { face })
                     .relative()
                     .top(px((1.0 - up) * motion::IN_RISE))
                     .opacity(up)
