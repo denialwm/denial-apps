@@ -4,6 +4,7 @@ mod engine;
 mod find;
 mod hero;
 mod home;
+mod hover;
 mod instance;
 mod lists;
 mod menu;
@@ -14,8 +15,12 @@ mod preview;
 mod searches;
 mod settings_view;
 mod sheet;
+mod shortcuts;
 mod shuffle;
+mod sites;
 mod slide;
+mod smooth;
+mod strip;
 mod tabs;
 mod tabs_view;
 mod tray;
@@ -73,6 +78,9 @@ fn main() {
     if let Err(error) = tabs::adopt_old_data() {
         // Starting without it would leave it behind for good.
         return eprintln!("vector5: taking over the old Browser's data: {error}");
+    }
+    if let Err(error) = tabs::keep_data_private() {
+        eprintln!("vector5: keeping others out of its data: {error}");
     }
     application()
         .with_assets(denial_look_gpui::Assets)
@@ -141,7 +149,7 @@ fn main() {
                 }
             })
             .detach();
-            // The menu is a window too. From here on the browser is quitting.
+            // A notice is a window too. From here on the browser is quitting.
             cx.on_window_closed(move |cx, _| {
                 if cx.windows().is_empty() {
                     quitting.close();

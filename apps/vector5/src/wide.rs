@@ -2,33 +2,85 @@
 //! side over the address, the buttons beside it, what a page asks at the
 //! pointer, and the keys of a computer.
 
-use denial_look::mobile::TOUCH;
-use denial_look::{HOVER_FILL, INSET, PRESSED_FILL};
-use denial_look_gpui::{Icon, color, control_fill, icon, solid};
+use std::time::Instant;
+
+use denial_look::mobile::{GROUP_HEIGHT, TOUCH};
+use denial_look::{Appearance, INSET, Tween, ease_out_cubic, floating, lerp, lerp_rgb};
+use denial_look_gpui::{Icon, color, icon, motion, solid};
 use gpui::{
-    Action, App, Context, Div, IntoElement, KeyBinding, MouseButton, Stateful, Window, div,
-    prelude::*, px,
+    Action, App, Bounds, BoxShadow, Context, Div, Focusable, FontWeight, Hsla, IntoElement,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder,
+    Pixels, ScrollEvent, SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
 };
 
 use crate::browser::{Browser, View};
 use crate::engine::List;
+use crate::hover::{Glow, spinner};
 use crate::menu::Choice;
-use crate::tabs::Tab;
+use crate::sites;
+use crate::smooth::smooth;
+use crate::strip::Place;
+use crate::tabs::{Face, Tab};
 
 /// The smallest window with these. A phone on its side is too low for them.
 const WIDE: f32 = 760.0;
 const HIGH: f32 = 600.0;
-/// The row of tabs.
-pub(crate) const STRIP: f32 = 42.0;
-const TAB: f32 = 34.0;
-/// A tab is no wider, and no narrower: those that do not fit are in the
-/// overview.
-const WIDEST: f32 = 220.0;
-const NARROWEST: f32 = 44.0;
-/// One this wide has its name and its cross.
-const NAMED: f32 = 96.0;
+/// The row of tabs, and a tab, which stands on the row's lower end.
+const STRIP: f32 = 44.0;
+const TAB: f32 = 37.0;
+/// The tabs' distance from the window's edge.
+const EDGE: f32 = 12.0;
+/// The button for one more tab, and the room around it.
+const NEW: f32 = 30.0;
+const NEW_GAP: f32 = 7.0;
+/// A tab's cross, with the room at its end.
+const CROSS: f32 = 24.0;
+const CROSS_ZONE: f32 = CROSS + 8.0;
+/// A tab's icon.
+const FACE: f32 = 18.0;
+/// The roundest corners a tab has.
+const ROUNDEST: f32 = 11.0;
+/// The row of the address and its buttons, for a pointer and for a finger, and
+/// how large a pointer's buttons are.
+const TOOLBAR: f32 = 50.0;
+const CONTROL: f32 = 36.0;
+/// The address is no wider, and so much wider while it is typed in.
+const FIELD: f32 = 720.0;
+const TYPED: f32 = 72.0;
+/// How dark a page is while its address is changed over it.
+const DIM: f32 = 0.32;
 /// A list of rows is no wider, so that a row's ends stay near each other.
 const COLUMN: f32 = 760.0;
+
+/// How long the line of a page that loads takes to its last stand, how far
+/// that is, and how long it takes to go once the page is there.
+const LOADS: u64 = 9000;
+const NEARLY: f32 = 0.9;
+const LOADED: u64 = 420;
+
+/// The line under the address while a page loads. Firefox does not say how far
+/// it is: the line gets slower and waits before its end.
+pub struct Load {
+    tab: i64,
+    began: Tween,
+    /// Where it was as the page was there, and the way from there.
+    ends: Option<(f32, Tween)>,
+}
+
+impl Load {
+    /// How far it is, and how clear.
+    fn at(&self, now: Instant) -> (f32, f32) {
+        let on = NEARLY * (1.0 - (1.0 - self.began.progress(now)).powi(7));
+        match &self.ends {
+            None => (on, 1.0),
+            Some((from, ends)) => {
+                let t = ends.progress(now);
+                let to = ease_out_cubic((t * 2.0).min(1.0));
+                (lerp(*from, 1.0, to), 1.0 - (t * 2.0 - 1.0).max(0.0))
+            }
+        }
+    }
+}
 
 /// What a key does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,9 +159,27 @@ impl Browser {
         size.width >= px(WIDE) && size.height >= px(HIGH)
     }
 
-    /// How much higher the bar is for the tabs in it.
-    pub(crate) fn strip(&self) -> f32 {
-        if self.wide { STRIP } else { 0.0 }
+    /// A computer's window with room for these: what is in it is for a pointer.
+    pub(crate) fn desk(&self) -> bool {
+        self.wide && !self.phone
+    }
+
+    /// How large a button in the bar is.
+    pub(crate) fn control(&self) -> f32 {
+        if self.desk() { CONTROL } else { TOUCH }
+    }
+
+    fn toolbar(&self) -> f32 {
+        if self.desk() { TOOLBAR } else { GROUP_HEIGHT }
+    }
+
+    /// How high the bar is, with the gap over a phone's.
+    pub(crate) fn bar_height(&self) -> f32 {
+        if self.wide {
+            STRIP + self.toolbar()
+        } else {
+            INSET + GROUP_HEIGHT
+        }
     }
 
     /// Puts a list of rows in the middle of a wide window.
@@ -177,100 +247,627 @@ impl Browser {
         self.select(id, window, cx);
     }
 
-    /// The tabs side by side, and a button for one more.
-    pub(crate) fn tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let across = f32::from(window.viewport_size().width) - 2.0 * INSET - 2.0 * TAB;
-        let fit = (across / NARROWEST).max(1.0) as usize;
-        let count = self.tabs.len();
-        let current = self.tabs.iter().position(|tab| tab.id == self.current);
-        // Those around the current one, if not all fit.
-        let first = current
-            .unwrap_or(0)
-            .saturating_sub(fit / 2)
-            .min(count.saturating_sub(fit));
-        let shown = &self.tabs[first..count.min(first + fit)];
-        let named = across / shown.len().max(1) as f32 >= NAMED;
-        let tabs: Vec<_> = shown
-            .iter()
-            .map(|tab| self.strip_tab(tab, named, cx))
-            .collect();
-        div()
-            .h(px(STRIP))
-            .flex()
-            .items_end()
-            .gap(px(2.))
-            .px(px(4.))
-            .children(tabs)
-            .child(
-                self.button("strip-new", Icon::Plus, cx, |this, window, cx| {
-                    this.hero = None;
-                    this.new_tab(false, window, cx)
-                })
-                .size(px(TAB)),
-            )
+    /// Moves what moves in the bar on to this frame.
+    pub(crate) fn advance_header(&mut self, window: &mut Window) {
+        if !self.wide {
+            self.load = None;
+            return;
+        }
+        let now = Instant::now();
+        let room = self.across - 2.0 * EDGE - NEW - NEW_GAP;
+        let look = &self.look;
+        let mut moving = self
+            .strip
+            .advance(&self.tabs, self.current, room, look, now);
+
+        let typed = if self.view == View::Home && self.searching {
+            1.0
+        } else {
+            0.0
+        };
+        if self.typed.target() != typed {
+            self.typed.set_target(typed, now);
+        }
+        self.typed.advance(now);
+        moving |= !self.typed.at_rest();
+
+        let loading = self
+            .current_tab()
+            .is_some_and(|tab| tab.loading && !tab.at_home);
+        let same = self
+            .load
+            .as_ref()
+            .is_some_and(|load| load.tab == self.current);
+        match &mut self.load {
+            Some(load) if same => {
+                if loading && load.ends.is_some() {
+                    self.load = None;
+                } else if !loading && load.ends.is_none() {
+                    load.ends = Some((load.at(now).0, self.look.tween(LOADED)));
+                }
+            }
+            _ => self.load = None,
+        }
+        if loading && self.load.is_none() {
+            self.load = Some(Load {
+                tab: self.current,
+                began: self.look.tween(LOADS),
+                ends: None,
+            });
+        }
+        if let Some(load) = &self.load {
+            match &load.ends {
+                None => moving |= load.began.running(now),
+                Some((_, ends)) if ends.running(now) => moving = true,
+                Some(_) => self.load = None,
+            }
+        }
+        motion::drive(window, moving);
     }
 
-    fn strip_tab(&self, tab: &Tab, named: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let id = tab.id;
+    /// What the row of tabs is on: in dark the window's own backing, as deep as
+    /// the theme has it, and glass where something scrolls behind it.
+    fn ground(&self, over_content: bool) -> Hsla {
+        let palette = &self.look.palette;
+        match self.look.appearance {
+            Appearance::Dark if over_content => color(palette.glass, palette.group_floor),
+            Appearance::Dark => gpui::transparent_black(),
+            // The light backing lets much of the desktop through: names on it
+            // are read over a dark wallpaper too.
+            Appearance::Light => color(lerp_rgb(palette.glass, palette.foreground, 0.14), 0.72),
+        }
+    }
+
+    /// The row of the address and the tab on screen, which is part of it: a
+    /// little light on the backing, of no color of its own.
+    fn lit(&self) -> Hsla {
+        let palette = &self.look.palette;
+        match self.look.appearance {
+            Appearance::Dark => color(palette.foreground, 0.13),
+            Appearance::Light => color(palette.raised, 0.86),
+        }
+    }
+
+    /// What the address is in.
+    fn well(&self) -> Hsla {
+        let palette = &self.look.palette;
+        match self.look.appearance {
+            Appearance::Dark => color(palette.glass, 0.42 + 0.2 * self.typed.value()),
+            Appearance::Light => color(palette.foreground, 0.08 - 0.05 * self.typed.value()),
+        }
+    }
+
+    fn tab_radius(&self) -> f32 {
+        f32::from(self.control_radius()).min(ROUNDEST)
+    }
+
+    /// The bar of a wide window, from edge to edge: the tabs, and `row` under
+    /// them.
+    pub(crate) fn header(&self, row: Div, over_content: bool, cx: &mut Context<Self>) -> Div {
+        let top = self.status_top;
+        let (lit, round) = (self.lit(), self.tab_radius());
+        // As much of it as is not scrolled out of the row.
+        let light = self.strip.light().and_then(|(left, across)| {
+            let left = left - self.strip.scrolled();
+            let (from, to) = (left.max(0.0), (left + across).min(self.strip.room()));
+            (to - from > 2.0 * round).then_some((from + EDGE, to + EDGE))
+        });
+        let shape = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let scale = window.scale_factor();
+                let line = f32::from(bounds.top()) + top + STRIP;
+                let line = (line * scale).round() / scale;
+                match lit_shape(bounds, light, line, round) {
+                    Ok(path) => window.paint_path(path, lit),
+                    Err(error) => eprintln!("vector5: the bar: {error}"),
+                }
+            },
+        );
+        let ground = div()
+            .absolute()
+            .inset_0()
+            .bg(self.ground(over_content))
+            .when(over_content, |ground| {
+                ground.backdrop_blur(px(floating::BACKDROP_BLUR))
+            });
+        div()
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(top + self.bar_height()))
+            .child(ground)
+            .child(shape.absolute().inset_0())
+            .child(self.tab_strip(cx))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(self.toolbar()))
+                    .child(row),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(color(self.look.palette.foreground, 0.09)),
+            )
+            .children(self.load_line())
+    }
+
+    fn load_line(&self) -> Option<Div> {
+        let shown = self.view == View::Page || self.view == View::Home;
+        let (at, clear) = self.load.as_ref().filter(|_| shown)?.at(Instant::now());
+        let accent = self.look.accent_text;
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .h(px(3.))
+                .w(gpui::relative(at))
+                .rounded_r(px(2.))
+                .opacity(clear)
+                .bg(gpui::linear_gradient(
+                    90.,
+                    gpui::linear_color_stop(color(accent, 0.5), 0.),
+                    gpui::linear_color_stop(solid(accent), 1.),
+                )),
+        )
+    }
+
+    /// The tabs side by side, and a button for one more.
+    fn tab_strip(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let strip = &self.strip;
+        let dragged = strip.dragged();
+        let is_dragged = |place: &&Place| dragged == Some(place.id);
+        // The one that is dragged is over the others.
+        let there = strip.places.iter().filter(|place| !is_dragged(place));
+        let there = there.chain(strip.places.iter().filter(is_dragged));
+        let mut tabs: Vec<_> = strip
+            .leaving
+            .iter()
+            .map(|place| self.strip_tab(place, false, cx))
+            .collect();
+        tabs.extend(there.map(|place| self.strip_tab(place, true, cx)));
+        div()
+            .id("tabs")
+            .absolute()
+            .top(px(self.status_top))
+            .left_0()
+            .right_0()
+            .h(px(STRIP))
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                if !on && this.strip.let_go() {
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                let delta = event.delta.pixel_delta(px(40.));
+                let by = if delta.x.abs() > delta.y.abs() {
+                    delta.x
+                } else {
+                    delta.y
+                };
+                this.strip.scroll_by(-f32::from(by));
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if event.click_count == 2 {
+                        this.open_new_tab(window, cx);
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(EDGE))
+                    .bottom_0()
+                    .w(px(strip.room()))
+                    .h(px(TAB))
+                    .overflow_hidden()
+                    .children(tabs),
+            )
+            .child(
+                self.press("strip-new", cx, |this, window, cx| {
+                    this.open_new_tab(window, cx)
+                })
+                .size(px(NEW))
+                .absolute()
+                .left(px(EDGE + strip.end() + NEW_GAP))
+                .bottom(px((TAB - NEW) / 2.0))
+                .child(icon(
+                    Icon::Plus,
+                    px(18.),
+                    solid(self.look.palette.foreground),
+                )),
+            )
+            .children(strip.dragging().then(|| Self::watch_drag(cx)))
+    }
+
+    fn open_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.strip.let_go();
+        self.hero = None;
+        self.new_tab(false, window, cx);
+    }
+
+    /// Follows the pointer that holds a tab wherever it goes.
+    fn watch_drag(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let browser = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let dropping = browser.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ = browser.update(cx, |this, cx| this.drag_tab(event, cx));
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ = dropping.update(cx, |this, cx| {
+                            this.strip.drop();
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    fn drag_tab(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.strip.drop();
+        } else if let Some((id, to)) = self.strip.drag(f32::from(event.position.x) - EDGE)
+            && let Some(from) = self.tabs.iter().position(|tab| tab.id == id)
+            && from != to
+        {
+            let tab = self.tabs.remove(from);
+            self.tabs.insert(to, tab);
+            self.save_soon(cx);
+        }
+        cx.notify();
+    }
+
+    fn strip_tab(&self, place: &Place, there: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = place.id;
+        let (left, across) = (place.left(), place.width());
+        let (lit_left, lit_across) = self.strip.light().unwrap_or((f32::MIN, 0.0));
+        // How much of it the light is under.
+        let over = (left + across).min(lit_left + lit_across) - left.max(lit_left);
+        let near = (over / across.max(1.0)).clamp(0.0, 1.0);
+        // The line between it and the next is not where the light is.
+        let end = left + across;
+        // What a dragged tab is over does not show through it.
+        let covered = match self.strip.dragged() {
+            Some(dragged) if dragged != id => (1.0 - 2.5 * near).max(0.0),
+            _ => 1.0,
+        };
+        let off = (lit_left - end).max(end - lit_left - lit_across);
+        let line = 0.2 * ((off - 2.0) / 14.0).clamp(0.0, 1.0);
+        let palette = &self.look.palette;
+        let text = lerp_rgb(palette.secondary, palette.foreground, near);
+        let desk = self.desk();
         let current = self.current == id;
-        let foreground = self.look.palette.foreground;
-        let secondary = solid(self.look.palette.secondary);
+        let mut corners = gpui::CornersRefinement::default();
+        let round = gpui::AbsoluteLength::from(px((self.tab_radius() - 2.0).max(3.0)));
+        for corner in [
+            &mut corners.top_left,
+            &mut corners.top_right,
+            &mut corners.bottom_left,
+            &mut corners.bottom_right,
+        ] {
+            *corner = Some(round);
+        }
+        let glow = Glow::new(self.look.clone(), corners);
+        let cross = self
+            .press(("strip-close", id as u64), cx, move |this, window, cx| {
+                this.strip.hold();
+                this.close_tab(id, window, cx)
+            })
+            .size(px(CROSS))
+            .rounded_full()
+            .child(icon(Icon::Close, px(14.), solid(text)));
+        // On a finger's screen all have it: nothing hovers there.
+        let cross = if near > 0.5 || !desk {
+            cross
+        } else {
+            cross
+                .invisible()
+                .group_hover("strip-tab", |style| style.visible())
+        };
         div()
             .id(("strip", id as u64))
-            .flex_1()
-            .min_w_0()
-            .max_w(px(WIDEST))
-            .h(px(TAB))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .pl(px(8.))
+            .group("strip-tab")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(left - self.strip.scrolled()))
+            .w(px(across))
             .overflow_hidden()
-            .rounded(self.control_radius())
-            .cursor_pointer()
-            .map(|face| {
-                if current {
-                    face.bg(control_fill(&self.look))
-                } else {
-                    face.text_color(secondary)
-                        .hover(move |style| style.bg(color(foreground, HOVER_FILL)))
-                }
+            .opacity((across / 90.0).min(1.0) * covered)
+            .when(desk && !current, |tab| {
+                tab.child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .bottom(px(5.))
+                        .left(px(3.))
+                        .right(px(3.))
+                        .child(glow),
+                )
             })
-            .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.switch(id, window, cx)))
-            .child(if tab.loading {
+            .child(
                 div()
-                    .size(px(22.))
-                    .flex_none()
+                    .absolute()
+                    .inset_0()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .child(icon(Icon::Progress, px(16.), secondary))
-            } else {
-                self.tab_tile(tab)
-            })
-            .when(named, |face| {
-                face.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(13.))
-                        .child(tab.name()),
-                )
-                .child(
-                    self.press(("strip-close", id as u64), cx, move |this, window, cx| {
-                        this.close_tab(id, window, cx)
+                    .gap(px(9.))
+                    .pl(px(12.))
+                    .pr(px(CROSS_ZONE - CROSS))
+                    .child(if place.face.loading {
+                        div()
+                            .flex_none()
+                            .size(px(FACE))
+                            .child(spinner(px(FACE), solid(self.look.accent_text)))
+                    } else {
+                        self.face(&place.face, FACE)
                     })
-                    .size(px(26.))
-                    .mr(px(4.))
-                    .child(icon(Icon::Close, px(14.), secondary)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .text_color(solid(text))
+                            .child(place.face.name.clone()),
+                    )
+                    .child(cross),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top(px(10.))
+                    .bottom(px(11.))
+                    .w(px(1.))
+                    .bg(color(palette.foreground, line)),
+            )
+            .when(there, |tab| {
+                tab.on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| {
+                        this.strip.hold();
+                        this.close_tab(id, window, cx)
+                    }),
                 )
+                .map(|tab| {
+                    if !desk {
+                        // A finger that goes on scrolls.
+                        return tab.on_click(
+                            cx.listener(move |this, _, window, cx| this.switch(id, window, cx)),
+                        );
+                    }
+                    tab.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            let x = f32::from(event.position.x) - EDGE;
+                            if x + this.strip.scrolled() > end - CROSS_ZONE {
+                                return;
+                            }
+                            this.switch(id, window, cx);
+                            this.strip.take(id, x);
+                            cx.notify();
+                        }),
+                    )
+                })
             })
+    }
+
+    /// A tab's icon: its site's, or the first letter of one without.
+    pub(crate) fn face(&self, face: &Face, side: f32) -> Div {
+        let radius = self.control_radius().min(px(side / 3.0));
+        let tile = div()
+            .flex_none()
+            .size(px(side))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius);
+        if face.at_home || face.private {
+            let glyph = if face.private {
+                Icon::Private
+            } else {
+                Icon::Home
+            };
+            return tile.child(icon(
+                glyph,
+                px((side - 4.0).max(16.0)),
+                solid(self.look.palette.secondary),
+            ));
+        }
+        if let Some(own) = &face.icon {
+            return tile.child(smooth(own, side, radius));
+        }
+        if let Some(site) = sites::icon_at(&self.sites, &face.host) {
+            let inner = if site.inset { side * 0.73 } else { side };
+            return tile
+                .bg(gpui::white())
+                .child(smooth(&site.image, inner, radius));
+        }
+        let letter: String = face.host.chars().take(1).collect();
+        tile.bg(color(self.look.palette.foreground, 0.16))
+            .text_size(px(side * 0.55))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(SharedString::from(letter.to_uppercase()))
+    }
+
+    /// The buttons, and the address in the middle between them.
+    pub(crate) fn address_row(&self, view: View, tab: &Tab, cx: &mut Context<Self>) -> Div {
+        let desk = self.desk();
+        let gap = 4.0;
+        let side = 3.0 * self.control() + 2.0 * gap;
+        let end = div()
+            .flex_none()
+            .flex()
+            .justify_end()
+            .gap(px(gap))
+            .when(desk, |end| {
+                end.w(px(side)).child(self.button(
+                    "downloads",
+                    Icon::Update,
+                    cx,
+                    |this, window, cx| this.choose(Choice::List(List::Downloads), window, cx),
+                ))
+            })
+            .when(!desk, |end| end.child(self.tabs_button(cx)))
+            .child(self.menu_button(cx));
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(8.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(side))
+                    .flex()
+                    .gap(px(gap))
+                    .children(self.page_buttons(view, cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .justify_center()
+                    .child(self.address(view, tab, cx)),
+            )
+            .child(end)
+    }
+
+    fn address(&self, view: View, tab: &Tab, cx: &mut Context<Self>) -> Stateful<Div> {
+        let typed = self.typed.value().clamp(0.0, 1.0);
+        let palette = &self.look.palette;
+        let secondary = solid(palette.secondary);
+        let edge = lerp_rgb(palette.foreground, self.look.accent_text, typed);
+        let page = view == View::Page;
+        let field = div()
+            .id("address")
+            .w_full()
+            .when(self.desk(), |field| field.max_w(px(FIELD + TYPED * typed)))
+            .h(px(self.control()))
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .pl(px(12.))
+            .pr(px(4.))
+            .rounded(self.control_radius())
+            .bg(self.well())
+            .border_1()
+            .border_color(color(edge, lerp(0.13, 0.95, typed)))
+            .when(typed > 0.0, |field| {
+                field.shadow(vec![BoxShadow {
+                    color: color(self.look.accent_text, 0.24 * typed),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(3.0 * typed),
+                    inset: false,
+                }])
+            })
+            .cursor_text()
+            .map(|field| self.hovers(field));
+        if !page {
+            let search = self.search.focus_handle(cx);
+            return field
+                .on_click(move |_, window, cx| window.focus(&search, cx))
+                .child(icon(Icon::Search, px(17.), secondary))
+                .child(div().flex_1().min_w_0().child(self.search.clone()));
+        }
+        let kind = if tab.private {
+            Icon::Private
+        } else if tab.secure {
+            Icon::Lock
+        } else {
+            Icon::Language
+        };
+        field
+            .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)))
+            .child(icon(kind, px(16.), secondary))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .text_size(px(14.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w_full()
+                            .truncate()
+                            .child(tab.host.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(secondary)
+                            .child(tab.path.clone()),
+                    ),
+            )
+            .children((tab.zoom != 100 || self.zoom_said.is_some()).then(|| self.zoomed(tab, cx)))
+            .child(self.star(tab, cx))
+    }
+
+    /// How large the page is, in the address. A click makes it as it was.
+    fn zoomed(&self, tab: &Tab, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = tab.id;
+        let foreground = self.look.palette.foreground;
+        div()
+            .id("zoomed")
+            .flex_none()
+            .h(px(24.))
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .rounded(px(12.))
+            .bg(color(foreground, 0.12))
+            .text_size(px(12.5))
+            .text_color(solid(foreground))
+            .cursor_pointer()
+            .map(|pill| self.hovers(pill))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(engine) = &this.engine {
+                    engine.zoom(id, 0);
+                }
+            }))
+            .child(format!("{}%", tab.zoom))
+    }
+
+    /// How wide what comes up under the address is: as wide as that.
+    pub(crate) fn under_address(&self) -> f32 {
+        FIELD + TYPED
+    }
+
+    /// What lies on the page while its address is changed.
+    pub(crate) fn page_dim(&self) -> Hsla {
+        color(0x000000, DIM * self.typed.value().clamp(0.0, 1.0))
     }
 
     /// Back, forward and reload, beside the address.
@@ -312,14 +909,14 @@ impl Browser {
                 div()
                     .id(id)
                     .flex_none()
-                    .size(px(TOUCH))
+                    .size(px(self.control()))
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(icon(
                         glyph,
                         px(20.),
-                        color(self.look.palette.foreground, 0.35),
+                        color(self.look.palette.foreground, 0.3),
                     ))
             }
         })
@@ -336,7 +933,62 @@ impl Browser {
         self.press("star", cx, |this, window, cx| {
             this.choose(Choice::Star, window, cx)
         })
-        .size(px(30.))
-        .child(icon(glyph, px(18.), tint))
+        .size(px(28.))
+        .child(icon(glyph, px(17.), tint))
+    }
+}
+
+/// The row under `line`, and the tab on it from one end of `light` to the
+/// other, in one shape: the tab's lower corners bend out into the row.
+fn lit_shape(
+    bounds: Bounds<Pixels>,
+    light: Option<(f32, f32)>,
+    line: f32,
+    round: f32,
+) -> gpui::Result<Path> {
+    let at = |x: f32, y: f32| point(px(x), px(y));
+    let (left, right) = (bounds.left().into(), bounds.right().into());
+    let bottom = bounds.bottom().into();
+    let mut path = PathBuilder::fill();
+    path.move_to(at(left, bottom));
+    path.line_to(at(left, line));
+    if let Some((from, to)) = light {
+        let (from, to, roof) = (left + from, left + to, line - TAB);
+        path.line_to(at(from - round, line));
+        path.curve_to(at(from, line - round), at(from, line));
+        path.line_to(at(from, roof + round));
+        path.curve_to(at(from + round, roof), at(from, roof));
+        path.line_to(at(to - round, roof));
+        path.curve_to(at(to, roof + round), at(to, roof));
+        path.line_to(at(to, line - round));
+        path.curve_to(at(to + round, line), at(to, line));
+    }
+    path.line_to(at(right, line));
+    path.line_to(at(right, bottom));
+    path.close();
+    path.build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use denial_look::Look;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[test]
+    fn the_line_waits_for_the_page_and_then_goes() {
+        let look = Look::from_settings(&json!({}));
+        let now = Instant::now();
+        let mut load = Load {
+            tab: 1,
+            began: look.tween(LOADS),
+            ends: None,
+        };
+        let (soon, _) = load.at(now + Duration::from_millis(500));
+        let (later, _) = load.at(now + Duration::from_secs(60));
+        assert!(0.0 < soon && soon < later && later <= NEARLY);
+        load.ends = Some((soon, look.tween(LOADED)));
+        assert_eq!(load.at(now + Duration::from_secs(1)), (1.0, 0.0));
     }
 }

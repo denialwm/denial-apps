@@ -15,3 +15,9 @@
 .tabs > browser:not(.shown) {
   -moz-subtree-hidden-only-visually: 1;
 }
+
+/* See glass.js. */
+.glass {
+  position: fixed;
+  pointer-events: none;
+}

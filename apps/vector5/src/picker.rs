@@ -240,7 +240,7 @@ impl Browser {
                             .text_color(solid(self.look.on_accent))
                     })
                     .when(allowed, |cell| {
-                        cell.cursor_pointer()
+                        self.hovers(cell.cursor_pointer())
                             .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pick(|picker| picker.day = at, cx)
@@ -293,6 +293,7 @@ impl Browser {
                                 cell.bg(solid(this.look.accent))
                                     .text_color(solid(this.look.on_accent))
                             })
+                            .map(|cell| this.hovers(cell))
                             .child(format!("{at:02}"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pick(
@@ -326,6 +327,7 @@ impl Browser {
                     .rounded(radius.min(px(10.)))
                     .bg(solid(value))
                     .cursor_pointer()
+                    .map(|cell| self.hovers(cell))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pick(|picker| picker.color = value, cx)
                     }))

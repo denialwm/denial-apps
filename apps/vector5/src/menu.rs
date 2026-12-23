@@ -1,27 +1,27 @@
-//! The three-dot menu of a wide window: a popup window over the whole browser,
-//! with the menu under the button. On a phone it is a sheet (`tray`). Firefox's page lies over our window, and only a popup
-//! lies over the page.
+//! The three-dot menu of a wide window, under the button. On a phone it is a
+//! sheet (`tray`).
 
 use std::rc::Rc;
 use std::time::Instant;
 
-use denial_look::mobile::{GROUP_HEIGHT, TOUCH};
-use denial_look::{HOVER_FILL, INSET, Look, PRESSED_FILL, Tween, ease_out_cubic};
-use denial_look_gpui::{Icon, color, control_radius, icon, motion, say, shadow, solid};
+use denial_look::mobile::TOUCH;
+use denial_look::{INSET, Look, PRESSED_FILL, Tween, ease_out_cubic};
+use denial_look_gpui::{Icon, color, control_radius, icon, modal_island, motion, say, solid};
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Font, MouseButton, SharedString, Stateful, WeakEntity,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point,
-    popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
-    prelude::*,
-    px, size,
+    Context, Font, MouseButton, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px,
 };
 
 use crate::browser::Browser;
 use crate::engine::List;
+use crate::hover::glows;
 
 /// How long it takes to appear, and how far it drops meanwhile.
 pub const APPEAR: u64 = 140;
 const DROP: f32 = 8.0;
+/// How long it takes to go.
+const GOES: u64 = 100;
+/// A row for a pointer.
+const ROW: f32 = 36.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -66,62 +66,58 @@ impl Choice {
             Choice::Settings => ("Settings", Icon::Settings),
         }
     }
+
+    /// Its keys, as a menu shows them (`wide::bind_keys`).
+    fn keys(self) -> Option<&'static str> {
+        Some(match self {
+            Choice::NewTab => "Ctrl+T",
+            Choice::PrivateTab => "Ctrl+Shift+P",
+            Choice::Reopen => "Ctrl+Shift+T",
+            Choice::List(List::Bookmarks) => "Ctrl+Shift+O",
+            Choice::List(List::History) => "Ctrl+H",
+            Choice::List(List::Downloads) => "Ctrl+J",
+            Choice::List(List::Extensions) => "Ctrl+Shift+A",
+            Choice::Find => "Ctrl+F",
+            Choice::Settings => "Ctrl+,",
+            _ => return None,
+        })
+    }
 }
 
 pub struct Menu {
     pub look: Rc<Look>,
     pub font: Font,
     pub browser: WeakEntity<Browser>,
-    pub parent: AnyWindowHandle,
     /// Side by side at the top: each choice and whether it does anything now.
     pub buttons: Vec<(Choice, bool)>,
-    /// Under them.
-    pub choices: Vec<Choice>,
-    /// What the button's row is under.
+    /// Under them, in groups with a line between.
+    pub choices: Vec<Vec<Choice>>,
+    /// Where it starts, under the button.
     pub top: f32,
-    /// There is a pointer to show.
-    pub wide: bool,
+    /// It is for a pointer and a keyboard, not for a finger.
+    pub desk: bool,
     pub appeared: Tween,
-}
-
-/// The window the menu is in: as large as the browser's, and over it.
-pub fn window_options(parent: &Window) -> WindowOptions {
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-            point(px(0.), px(0.)),
-            parent.viewport_size(),
-        ))),
-        window_background: WindowBackgroundAppearance::Transparent,
-        titlebar: None,
-        focus: false,
-        kind: WindowKind::AnchoredPopup(PopupOptions {
-            parent: parent.window_handle(),
-            anchor_rect: Bounds::new(point(px(0.), px(0.)), size(px(1.), px(1.))),
-            anchor: PopupAnchor::TopLeft,
-            gravity: PopupGravity::BottomRight,
-            constraint_adjustment: PopupConstraintAdjustment::empty(),
-            offset: point(px(0.), px(0.)),
-            grab: false,
-        }),
-        ..Default::default()
-    }
+    /// It is on its way out.
+    pub goes: Option<Tween>,
 }
 
 impl Menu {
-    /// Closes the menu, and does what was chosen if anything was.
-    fn close(&self, choice: Option<Choice>, cx: &mut App) {
-        let browser = self.browser.clone();
-        let _ = self.parent.update(cx, |_, window, cx| {
-            let _ = browser.update(cx, |browser, cx| {
-                browser.close_menu(cx);
-                if let Some(choice) = choice {
-                    browser.choose(choice, window, cx);
-                }
-            });
-        });
+    /// Has it fade.
+    pub fn leave(&mut self) {
+        if self.goes.is_none() {
+            self.goes = Some(self.look.tween(GOES));
+        }
     }
 
-    fn button(&self, choice: Choice, on: bool, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    pub fn leaving(&self) -> bool {
+        self.goes.is_some()
+    }
+
+    pub fn gone(&self) -> bool {
+        self.goes.is_some_and(|goes| !goes.running(Instant::now()))
+    }
+
+    fn button(&self, choice: Choice, on: bool) -> Stateful<gpui::Div> {
         let (label, glyph) = choice.face();
         let foreground = color(self.look.palette.foreground, if on { 1.0 } else { 0.35 });
         let button = div()
@@ -130,51 +126,66 @@ impl Menu {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(control_radius(&self.look))
-            .child(icon(glyph, px(20.), foreground));
-        if on {
-            self.chooses(button, choice, cx)
+            .rounded(control_radius(&self.look));
+        let button = if on {
+            self.chooses(button, choice)
         } else {
             button
-        }
+        };
+        button.child(icon(glyph, px(20.), foreground))
     }
 
-    fn row(&self, choice: Choice, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    fn row(&self, choice: Choice) -> Stateful<gpui::Div> {
         let (label, glyph) = choice.face();
         let foreground = solid(self.look.palette.foreground);
+        let secondary = solid(self.look.palette.secondary);
+        let (height, side) = if self.desk { (ROW, 18.) } else { (TOUCH, 20.) };
         let row = div()
             .id(SharedString::from(label))
-            .h(px(TOUCH))
+            .h(px(height))
             .flex()
             .items_center()
             .gap(px(14.))
-            .pl(px(14.))
-            .pr(px(20.))
+            .pl(px(12.))
+            .pr(px(if self.desk { 12. } else { 20. }))
             .rounded(control_radius(&self.look))
             .text_color(foreground)
-            .child(icon(glyph, px(20.), foreground))
-            .child(div().flex_1().child(say(label)));
-        self.chooses(row, choice, cx)
+            .when(self.desk, |row| row.text_size(px(14.)));
+        let keys = choice.keys().filter(|_| self.desk);
+        self.chooses(row, choice)
+            .child(icon(glyph, px(side), foreground))
+            .child(div().flex_1().child(say(label)))
+            .children(keys.map(|keys| {
+                div()
+                    .pl(px(24.))
+                    .text_size(px(12.))
+                    .text_color(secondary)
+                    .child(keys)
+            }))
     }
 
-    fn chooses(
-        &self,
-        element: Stateful<gpui::Div>,
-        choice: Choice,
-        cx: &mut Context<Self>,
-    ) -> Stateful<gpui::Div> {
+    fn chooses(&self, element: Stateful<gpui::Div>, choice: Choice) -> Stateful<gpui::Div> {
         let foreground = self.look.palette.foreground;
+        let browser = self.browser.clone();
         element
             .cursor_pointer()
-            .when(self.wide, |element| {
-                element.hover(move |style| style.bg(color(foreground, HOVER_FILL)))
+            .map(|element| {
+                if self.desk {
+                    glows(element, &self.look)
+                } else {
+                    element
+                }
             })
             .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
-            .on_click(cx.listener(move |_, _, window, cx| {
-                cx.defer_in(window, move |this: &mut Self, _, cx| {
-                    this.close(Some(choice), cx)
+            .on_click(move |_, window, cx| {
+                let _ = browser.update(cx, |browser, cx| {
+                    // One that fades takes no other choice.
+                    if browser.menu_up(cx) {
+                        browser.close_menu(cx);
+                        browser.choose(choice, window, cx);
+                    }
                 });
-            }))
+            })
     }
 }
 
@@ -182,54 +193,67 @@ impl Render for Menu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
         let shown = ease_out_cubic(self.appeared.progress(now));
-        motion::drive(window, self.appeared.running(now));
-        let rows: Vec<_> = self
-            .choices
-            .clone()
-            .into_iter()
-            .map(|choice| self.row(choice, cx))
-            .collect();
+        let left = self.goes.map_or(0.0, |goes| goes.progress(now));
+        let going = self.goes.is_some_and(|goes| goes.running(now));
+        motion::drive(window, self.appeared.running(now) || going);
+        let mut rows = Vec::new();
+        for (index, group) in self.choices.clone().into_iter().enumerate() {
+            if index > 0 {
+                let line = color(self.look.palette.foreground, 0.1);
+                rows.push(
+                    div()
+                        .h(px(1.))
+                        .my(px(5.))
+                        .mx(px(8.))
+                        .bg(line)
+                        .into_any_element(),
+                );
+            }
+            for choice in group {
+                rows.push(self.row(choice).into_any_element());
+            }
+        }
         let buttons: Vec<_> = self
             .buttons
             .clone()
             .into_iter()
-            .map(|(choice, on)| self.button(choice, on, cx))
+            .map(|(choice, on)| self.button(choice, on))
             .collect();
-        let edge = (GROUP_HEIGHT - TOUCH) / 2.0;
+        let top = self.top - DROP * (1.0 - shown);
+        let browser = self.browser.clone();
+        let other = browser.clone();
+        let face = modal_island(&self.look);
+        let face = match browser.upgrade() {
+            Some(browser) => browser.read(cx).glass(face, "menu", shown * (1.0 - left)),
+            None => face,
+        };
         div()
             .size_full()
             .font(self.font.clone())
             .text_size(px(15.))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, window, cx| {
-                    cx.defer_in(window, |this: &mut Self, _, cx| this.close(None, cx));
-                }),
-            )
+            .occlude()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let _ = browser.update(cx, |browser, cx| browser.close_menu(cx));
+            })
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                let _ = other.update(cx, |browser, cx| {
+                    browser.click_under(event.position, window, cx);
+                });
+            })
             .child(
-                div()
-                    .absolute()
-                    // Its corner is the button's.
-                    .top(px(self.top + INSET + edge - DROP * (1.0 - shown)))
-                    .right(px(INSET + edge))
-                    .min_w(px(196.))
+                face.absolute()
+                    .top(px(top))
+                    .right(px(INSET))
+                    .min_w(px(if self.desk { 272. } else { 196. }))
                     .p(px(6.))
                     .flex()
                     .flex_col()
-                    .occlude()
-                    .opacity(shown)
-                    .rounded(px(self.look.group_radius()))
-                    // The page under it is another surface, which no blur of
-                    // ours reaches: nearly opaque keeps the text readable.
-                    .bg(color(self.look.palette.glass, 0.97))
-                    .border(px(denial_look::floating::EDGE_WIDTH))
-                    .border_color(color(
-                        self.look.palette.foreground,
-                        self.look.palette.edge_alpha,
-                    ))
-                    .shadow(shadow(&self.look))
+                    .opacity(shown * (1.0 - left))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(div().flex().justify_between().gap(px(4.)).children(buttons))
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .when(!buttons.is_empty(), |menu| {
+                        menu.child(div().flex().justify_between().gap(px(4.)).children(buttons))
+                    })
                     .children(rows),
             )
     }

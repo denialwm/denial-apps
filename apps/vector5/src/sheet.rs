@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use denial_look::mobile::{TOUCH, bottom_inset};
-use denial_look::{HOVER_FILL, INSET, Look, PRESSED_FILL, Tween, decelerate, motion};
+use denial_look::{INSET, Look, PRESSED_FILL, Tween, decelerate, motion};
 use denial_look_gpui::input::{Submitted, TextInput};
 use denial_look_gpui::{
     Icon, color, control_fill, control_radius, icon, list_state, modal_island, modal_layer,
@@ -13,11 +13,13 @@ use denial_look_gpui::{
 };
 use gpui::{
     AnyElement, Bounds, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, ListState,
-    Pixels, Point, Stateful, Subscription, Window, anchored, div, list, prelude::*, px,
+    MouseButton, MouseDownEvent, Pixels, Point, Stateful, Subscription, Window, anchored, div,
+    list, prelude::*, px,
 };
 
-use crate::browser::{Browser, UNFROSTED};
+use crate::browser::{Browser, UNFROSTED, View};
 use crate::engine::{Answer, Ask};
+use crate::hover::HOVER;
 use crate::menu;
 use crate::picker::Picker;
 
@@ -83,8 +85,10 @@ impl Sheet {
                 )
             })
             .collect();
-        // Two that are filled are there to look over, not to type in.
-        let filled = ask.fields.len() > 1 && ask.fields.iter().all(|one| !one.value.is_empty());
+        // Two that Firefox filled are there to look over, not to type in.
+        let filled = ask.id > 0
+            && ask.fields.len() > 1
+            && ask.fields.iter().all(|one| !one.value.is_empty());
         if let Some(first) = fields.first()
             && !filled
         {
@@ -257,10 +261,18 @@ impl Browser {
         };
         let id = sheet.ask.id;
         self.asks.retain(|ask| ask.id != id);
-        if let Some(engine) = &self.engine {
+        if std::mem::take(&mut self.typing) {
+            window.focus(&self.search.focus_handle(cx), cx);
+        } else if self.view == View::Home {
+            self.focus(window, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+        if id < 0 {
+            self.own_answered(answer, window, cx);
+        } else if let Some(engine) = &self.engine {
             engine.answer(id, answer);
         }
-        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -393,6 +405,7 @@ impl Browser {
             Some(page) if place == Place::Bottom && self.look.window_alpha < 1.0 => {
                 self.frosted(face, page)
             }
+            _ if place != Place::Bottom => self.glass(face, "sheet", up),
             _ => {
                 if through.is_some() {
                     face.style().backdrop_blur = None;
@@ -409,6 +422,7 @@ impl Browser {
             .gap(px(8.))
             .when(ask.is_plain(), |face| face.pt(px(8.)))
             .on_click(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .when(!ask.is_plain(), |face| face.child(body))
             .children(
                 sheet
@@ -427,7 +441,15 @@ impl Browser {
             .id("asked")
             .flex()
             .flex_col()
-            .on_click(cx.listener(|this, _, window, cx| this.answer(None, None, window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.answer(None, None, window, cx)))
+            .when(matches!(place, Place::At(_)), |layer| {
+                layer.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        this.click_under(event.position, window, cx);
+                    }),
+                )
+            });
         match place {
             Place::Bottom => layer.justify_end().child(
                 face.relative()
@@ -480,6 +502,7 @@ impl Browser {
             .text_color(text)
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
+            .map(|button| self.hovers(button))
             .active(|style| style.opacity(0.8))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -536,9 +559,7 @@ impl Browser {
                     return row.opacity(0.4);
                 }
                 self.hovers(row.cursor_pointer())
-                    .when(sheet.at == Some(at), |row| {
-                        row.bg(color(foreground, HOVER_FILL))
-                    })
+                    .when(sheet.at == Some(at), |row| row.bg(color(foreground, HOVER)))
                     .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
