@@ -17,7 +17,7 @@ use crate::denial::{self, Appearance, Output};
 const BRIGHTNESS: &str = "display.brightness";
 /// Seconds the idle screen may stay on; None for always.
 /// How much larger than the screen's scale apps are drawn.
-const APP_SIZES: [f64; 7] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+const APP_SIZES: [f64; 8] = [1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 const APPEARANCES: [Appearance; 3] = [
     Appearance::Dark,
     Appearance::Light,
