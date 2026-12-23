@@ -356,12 +356,16 @@ impl Frame {
         let look = &self.look;
         let material = self.material;
         let viewport = window.viewport_size();
+        // A phone's sheet leaves its width to Denial, always: until Denial
+        // first answers the window is one pixel wide, and GPUI keeps a
+        // width the app asked for.
+        let width = if self.phone { px(0.) } else { viewport.width };
         // Fit the window to the card, once the card is laid out.
         let fit = canvas(
             move |bounds, window, _| {
                 let height = bounds.size.height.ceil();
                 if (height - viewport.height).abs() > px(0.5) && height > px(0.) {
-                    window.resize(size(viewport.width, height));
+                    window.resize(size(width, height));
                 }
             },
             |_, _, _, _| {},
