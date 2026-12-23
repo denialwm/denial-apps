@@ -1,0 +1,31 @@
+# Vector5 for this computer: `makepkg -si` here. The phones' package is
+# Phonewave's vector5 recipe.
+pkgname=vector5
+pkgver=0.6.0
+pkgrel=1
+pkgdesc="Vector5, a web browser on Firefox's engine (beta)"
+arch=(x86_64)
+license=(GPL-3.0-or-later MPL-2.0)
+# Its name before it had one.
+conflicts=(denial-app-browser)
+replaces=(denial-app-browser)
+options=(!strip !debug !lto)
+depends=(glibc gcc-libs libxkbcommon wayland vulkan-icd-loader fontconfig
+         gtk3 dbus alsa-lib ffmpeg)
+optdepends=('xdg-utils: being the default browser')
+makedepends=(cargo python)
+. "$startdir/../firefox/RELEASE"
+source=("firefox-$version-$CARCH.tar.xz::https://archive.mozilla.org/pub/firefox/releases/$version/linux-$CARCH/en-US/firefox-$version.tar.xz")
+sha256sums=("$sha256_x86_64")
+
+build() {
+  cargo build --release --locked --manifest-path "$startdir/../../../Cargo.toml" -p vector5
+}
+
+package() {
+  local target
+  target=$(cargo metadata --no-deps --format-version 1 \
+    --manifest-path "$startdir/../../../Cargo.toml" |
+    python -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+  "$startdir/install" "$pkgdir" "$target/release/vector5" "$srcdir/firefox" "$CARCH"
+}

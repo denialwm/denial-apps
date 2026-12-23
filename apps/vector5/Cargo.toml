@@ -1,0 +1,26 @@
+[package]
+name = "vector5"
+version = "0.6.0"
+edition = "2024"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel = "2.5"
+denial-look = { path = "../../libraries/denial-look" }
+denial-look-gpui = { path = "../../libraries/denial-look-gpui" }
+futures-lite = "2.6"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+raw-window-handle = "0.6"
+rustix = { version = "1", features = ["event", "fs", "mm", "process"] }
+serde_json = "1"
+# The client side is the libwayland GPUI already loads, so that both share its
+# connection to Denial; the server side, for Firefox, is Rust.
+wayland-backend = { version = "0.3.15", features = ["client_system", "dlopen"] }
+wayland-client = "0.31.11"
+wayland-protocols = { version = "0.32.9", features = ["client", "staging", "unstable"] }
+zbus = "5.19"
+# The local denialwm/gpui checkout, as Messages builds against; see
+# apps/messages/Cargo.toml for what it carries beyond upstream GPUI.
+gpui = { path = "../../../gpui/crates/gpui" }
+gpui_platform = { path = "../../../gpui/crates/gpui_platform", features = ["wayland"] }

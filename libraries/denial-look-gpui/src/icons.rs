@@ -107,9 +107,14 @@ pub enum Icon {
     EyeOff,
     ExternalLink,
     Move,
+    Private,
+    Extension,
+    MoreVertical,
+    ChevronUp,
+    ChevronDown,
 }
 
-const ALL: [Icon; 100] = [
+const ALL: [Icon; 105] = [
     Icon::Accessibility,
     Icon::Airplane,
     Icon::Alert,
@@ -210,6 +215,11 @@ const ALL: [Icon; 100] = [
     Icon::EyeOff,
     Icon::ExternalLink,
     Icon::Move,
+    Icon::Private,
+    Icon::Extension,
+    Icon::MoreVertical,
+    Icon::ChevronUp,
+    Icon::ChevronDown,
 ];
 
 impl Icon {
@@ -315,6 +325,11 @@ impl Icon {
             Icon::EyeOff => "eye-off",
             Icon::ExternalLink => "external-link",
             Icon::Move => "move",
+            Icon::Private => "private",
+            Icon::Extension => "extension",
+            Icon::MoreVertical => "more-vertical",
+            Icon::ChevronUp => "chevron-up",
+            Icon::ChevronDown => "chevron-down",
         }
     }
 
@@ -508,6 +523,12 @@ impl Icon {
             Icon::FolderFilled => {
                 r#"<path fill="black" d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/>"#
             }
+            Icon::Private => {
+                r#"<path d="M3 11h18M6 11l1.6-6h8.8L18 11"/><circle cx="7" cy="16.5" r="2.8"/><circle cx="17" cy="16.5" r="2.8"/><path d="M9.8 16c1.4-.8 3-.8 4.4 0"/>"#
+            }
+            Icon::Extension => {
+                r#"<path d="M9.5 6.5a2.3 2.3 0 0 1 4.6 0H18v4.2a2.3 2.3 0 0 1 0 4.6V20h-4.4a2.3 2.3 0 0 0-4.6 0H5v-4.7a2.3 2.3 0 0 0 0-4.6V6.5z"/>"#
+            }
             Icon::Home => r#"<path d="M4 10.5L12 4l8 6.5V20h-5v-6H9v6H4z"/>"#,
             Icon::ArrowUp => r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#,
             Icon::FolderPlus => {
@@ -545,6 +566,11 @@ impl Icon {
             Icon::Move => {
                 r#"<path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/><path d="M9 14h6M12.5 11.5L15 14l-2.5 2.5"/>"#
             }
+            Icon::MoreVertical => {
+                r#"<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>"#
+            }
+            Icon::ChevronUp => r#"<path d="M5 15l7-7 7 7"/>"#,
+            Icon::ChevronDown => r#"<path d="M5 9l7 7 7-7"/>"#,
         }
     }
 

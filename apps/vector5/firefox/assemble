@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""assemble FIREFOX ARCH: turns FIREFOX, the folder of Mozilla's own Firefox
+release for ARCH (aarch64 or x86_64), into the one the browser runs.
+Nothing in it is compiled: our window and its settings go in, and what only
+Mozilla's own Firefox needs goes out.
+"""
+import re
+import shutil
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+ours = Path(__file__).resolve().parent
+firefox, arch = Path(sys.argv[1]), sys.argv[2]
+
+MANIFEST = b"""
+content denial chrome/denial/
+category webextension-scripts denial chrome://denial/content/ext-denial.js
+"""
+# Mozilla's names are for Mozilla's own.
+BRAND = {
+    "localization/en-US/branding/brand.ftl":
+        rb"(?m)^(-brand-[a-z-]+ =|-vendor-short-name =|trademarkInfo =).*",
+    "chrome/en-US/locale/branding/brand.properties":
+        rb"(?m)^(brand[A-Za-z]+=).*",
+}
+# Fixed DOS date matching Mozilla's optimizejars.py (2010-01-01 00:00:00).
+DOS_DATE = ((2010 - 1980) << 9) | (1 << 5) | 1
+
+
+def read(archive):
+    """The files of one of Firefox's archives, in the order it reads them,
+    and the names of entries inside its startup preload window. Its index is
+    at the front, where zipfile does not find it."""
+    data = archive.read_bytes()
+    preload = struct.unpack_from("<I", data, 0)[0]
+    _, _, _, count, _, cd_off = struct.unpack_from("<HHHHII", data, data.rindex(b"PK\5\6") + 4)
+    has_preload = cd_off == 4 and 4 < preload < len(data)
+    files = {}
+    preloaded = set()
+    at = cd_off
+    for _ in range(count):
+        head = struct.unpack_from("<IHHHHHHIIIHHHHHII", data, at)
+        assert head[0] == 0x02014B50 and head[4] == 0, "not an archive of stored files"
+        size, start = head[8], head[16]
+        name = data[at + 46 : at + 46 + head[10]].decode()
+        at += 46 + sum(head[10:13])
+        begin = start + 30 + sum(struct.unpack_from("<HH", data, start + 26))
+        files[name] = data[begin : begin + size]
+        if has_preload and start < preload:
+            preloaded.add(name)
+    return files, preloaded
+
+
+def write_omni(archive, files, preloaded):
+    """Writes `omni.ja` in Mozilla's optimized layout: 4-byte preload size,
+    central directory at offset 4, leading EOCD, preloaded startup entries,
+    remaining entries, and trailing EOCD. Gecko readaheads the leading
+    preload window in one sequential read instead of seeking across 55 MB."""
+    front = [
+        (name, data)
+        for name, data in files.items()
+        if name in preloaded or name == "chrome.manifest" or name.startswith("chrome/denial/")
+    ]
+    rest = [
+        (name, data)
+        for name, data in files.items()
+        if not (name in preloaded or name == "chrome.manifest" or name.startswith("chrome/denial/"))
+    ]
+    ordered = front + rest
+    encoded = [(name.encode(), data) for name, data in ordered]
+    cd_size = sum(46 + len(name) for name, _ in encoded)
+    offset = 4 + cd_size + 22
+    cd_parts = []
+    local_parts = []
+    preload_end = offset
+    for index, (name, data) in enumerate(encoded):
+        size = len(data)
+        crc = zlib.crc32(data) & 0xFFFFFFFF
+        cd_parts.append(
+            struct.pack(
+                "<IHHHHHHIIIHHHHHII",
+                0x02014B50,
+                (3 << 8) | 20,
+                10,
+                0,
+                0,
+                0,
+                DOS_DATE,
+                crc,
+                size,
+                size,
+                len(name),
+                0,
+                0,
+                0,
+                0,
+                0o100644 << 16,
+                offset,
+            )
+            + name
+        )
+        local_parts.append(
+            struct.pack(
+                "<IHHHHHIIIHH",
+                0x04034B50,
+                10,
+                0,
+                0,
+                0,
+                DOS_DATE,
+                crc,
+                size,
+                size,
+                len(name),
+                0,
+            )
+            + name
+            + data
+        )
+        offset += 30 + len(name) + size
+        if index + 1 == len(front):
+            preload_end = offset
+    eocd = struct.pack(
+        "<IHHHHIIH",
+        0x06054B50,
+        0,
+        0,
+        len(encoded),
+        len(encoded),
+        cd_size,
+        4,
+        0,
+    )
+    with archive.open("wb") as out:
+        out.write(struct.pack("<I", preload_end))
+        for part in cd_parts:
+            out.write(part)
+        out.write(eocd)
+        for part in local_parts:
+            out.write(part)
+        out.write(eocd)
+
+
+archive = firefox / "browser/omni.ja"
+files, preloaded = read(archive)
+files["chrome.manifest"] += MANIFEST
+for name, pattern in BRAND.items():
+    files[name], found = re.subn(pattern, rb"\1Vector5", files[name])
+    assert found, name
+for file in sorted((ours / "content").iterdir()):
+    files[f"chrome/denial/{file.name}"] = file.read_bytes()
+write_omni(archive, files, preloaded)
+
+settings = firefox / "browser/defaults/preferences"
+settings.mkdir(parents=True)
+shutil.copy(ours / "denial.js", settings)
+if arch == "aarch64":
+    shutil.copy(ours / "denial-video.js", settings)
+shutil.rmtree(firefox / "distribution")
+(firefox / "distribution").mkdir()
+shutil.copy(ours / "policies.json", firefox / "distribution")
+
+for name in ["icons", "browser/chrome"]:
+    shutil.rmtree(firefox / name)
+for name in [
+    "crashhelper", "crashreporter", "pingsender", "updater", "updater.ini",
+    "update-settings.ini", "precomplete", "removed-files",
+]:
+    (firefox / name).unlink()
+for file in firefox.glob("*.sig"):
+    file.unlink()

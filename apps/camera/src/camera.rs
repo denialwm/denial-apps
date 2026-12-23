@@ -327,7 +327,7 @@ impl Camera {
                     if let Ok(old) = Arc::try_unwrap(old)
                         && let Some(frame) = old.into_frames().into_iter().next()
                     {
-                        let _ = self.recycle.try_send(frame.into_buffer().into_raw());
+                        let _ = self.recycle.try_send(frame.image.into_bytes());
                     }
                 }
                 self.state = State::Live;

@@ -1,0 +1,137 @@
+# Vector5
+
+A web browser for phones and computers: our own window over Firefox's engine.
+
+**This is a beta.** Expect bugs, and keep nothing in it that you have nowhere
+else. Until 2026-12-22 it was called Browser: the package `vector5` replaces
+`denial-app-browser`, and its first start moves `~/.local/share/denial-browser`
+to `~/.local/share/vector5`.
+
+- **Home**: a search bar and the suggestions. It is ours, drawn with GPUI to
+  Islands (denial/docs/MOBILE_APP_MATERIALS.md), and shows at once while
+  Firefox starts behind it.
+- **Page**: the address in the same bar, and Firefox's page from there down
+  to the window's edge. A tap on the address goes back to the search field
+  with the address in it, selected, so typing replaces it. On a phone the bar
+  goes up out of sight as the page is scrolled on, which gets its room, and
+  comes back as it is scrolled back or another page loads.
+- **Tabs**: a card each with a picture of its page, from the button with
+  their number. The page shrinks into its card and grows out of it. A new
+  tab is empty and shows the home; what a page opens in a new tab or window
+  gets a tab. All but the empty ones are kept in
+  `~/.local/share/vector5/tabs.json` while the browser is closed,
+  their pictures in `previews/` beside it, and one of the last time loads
+  when it is first shown. When one is closed or comes back the others move to
+  their new places.
+- **Menu**: a sheet of frosted glass from the three dots, that a finger drags
+  down again: the page's name, a star, share, back, forward, reload or stop,
+  find in page, new tab, private tab, the lists below, settings, desktop site
+  and the tab that was closed last. In a wide window it is a menu under the
+  button.
+- **Lists**: bookmarks, history, downloads, passwords and extensions, each
+  with a search. The first extension offered is uBlock Origin.
+- **Questions**: a dropdown's options, a page's dialogs, sign-ins,
+  permissions, dates, colors, files and what a held link offers come up on a
+  sheet over the page.
+- **Private tabs**: a tab whose history, cookies and searches go with it.
+- **Links**: other apps' open here once it is the default browser, and links
+  for other apps go to them.
+- **Settings**: the search engine, strict tracking protection, only secure
+  pages, and clearing the browsing data. Firefox keeps them; the screen asks
+  it and shows what it answers.
+- **Search history**: off until it is turned on in the settings. While it is
+  on, `searches.json` keeps what was looked up, never the addresses, and the
+  newest that go with what is typed show under the suggestions while the
+  search has the keyboard. Turning it off deletes the file.
+- **Selecting**: a finger that rests on a word selects it, in a page or in
+  the address. Denial sees the primary selection and shows its own pill over
+  it: copy, and in a field also cut, paste and select all.
+- Back goes to the page before, then to the tab that opened this one, then
+  to the tab's home, then closes the window. Forward goes back from the home
+  to the page.
+
+## In a wide window
+
+From 760 by 600 up (`src/wide.rs`) the tabs are a strip over the address, the
+address is changed over its page, a dropdown or a right click is a menu at
+the pointer, and other questions are a dialog in the middle. Firefox's own
+keys work: Ctrl+T, Ctrl+L, Ctrl+Tab, Ctrl+1 to 9, Ctrl+Shift+T, Ctrl+F and so
+on. Pages are told of a phone, by Firefox for Android's user agent and a
+phone's layout, only on a device whose device tree says it is a phone or a
+tablet, whatever the window's size.
+
+## How it works
+
+Firefox is Mozilla's own release, not compiled here and with no code of it
+changed. `firefox/assemble` puts our files into it, in a second:
+
+- `content/`: our window, `chrome://denial/content/window.xhtml`, which
+  Firefox opens with its `--chrome` flag. It is only web pages, one shown at a
+  time, takes "load this" and says "I am at this address" over a socket
+  (`src/engine.rs` is the other end). It uses Firefox's internal scripts, so a
+  new Firefox can break it: `firefox/check` starts one without a screen and
+  has the window do a few things.
+- `denial.js`: settings, such as Firefox for Android's touch scrolling, and
+  `denial-video.js` for phones: videos in H.264, HEVC, VP9 and AV1 go to the
+  phone's own decoder (V4L2), through the system's FFmpeg.
+- `policies.json`: no updates, telemetry or studies of its own.
+
+Mozilla's names and its crash reporter and updater go out.
+
+`src/page.rs` is the display Firefox connects to. It passes what Firefox asks
+for on to Denial over GPUI's own connection, object for object, so buffers,
+touches, keys and text input go straight through and nothing is copied. Only
+Firefox's window is answered there: it becomes a subsurface of ours, under
+the bar. That surface lies over ours, so the page is hidden while the home,
+the tabs or the settings show. A sheet (`src/sheet.rs`) or the menu
+(`src/tray.rs`) has the page lie under our window instead, and since no blur of
+ours reaches another surface, its frost is a small blurred picture of the page,
+painted right over what it is of. A wide window's menu is a popup window
+(`src/menu.rs`).
+The zoom to and from a card (`src/hero.rs`) moves a picture of the page that
+Firefox draws as the finger comes down on the tabs button (`src/preview.rs`);
+the page and its picture change places under each other, a frame apart, so
+nothing blinks. The settings and the lists push such a picture out the same way
+as they come in from the side (`src/slide.rs`).
+
+A phone's page says once a drag which way it is scrolled
+(`firefox/content/DenialChild.sys.mjs`). For the bar to go, the page first gets
+the bar's height more, below the window's edge, and once Firefox drew that the
+page and the bar move up together in our own frames; the way back is the
+reverse. So a page is laid out once each way, and never while it moves.
+
+Where Firefox waits for an answer of Denial's,
+such as which GPU to draw with, the answer goes on before Firefox's sync is
+answered: without that it draws on the CPU.
+
+The keyboard comes up for a finger on a field, never for a tab being shown
+again: showing a tab takes the focus out of its page.
+
+As the window closes the display stays until Firefox has written its profile
+down and left (`Browser::close`), since Firefox crashes without one. A browser
+opened in that moment waits for it.
+
+Not there yet: DRM videos on phones, picture in picture, and sync with other
+devices.
+
+## Build
+
+The phones' package is Phonewave's `vector5` recipe
+(`image/pack vector5`). For this computer:
+
+```sh
+cd packaging && makepkg -si
+```
+
+Both download the Firefox that `firefox/RELEASE` names. `firefox/update`
+moves it to Mozilla's newest after assembling and checking it, and the
+`update-firefox` workflow runs that every six hours: a fix of the same major
+version is committed and published by itself, a new major version gets an
+issue, to be tried on a phone first.
+
+To try a change to `firefox/`, unpack a release beside the built program and
+assemble it: the browser runs the `firefox/firefox` next to it.
+
+The suggestions' icons in `sites/` are those Firefox carries for its own top
+sites (`browser/components/topsites/content/tippytop`); they are their
+owners' trademarks.

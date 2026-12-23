@@ -25,6 +25,7 @@ profile changes.
 | Name | Purpose |
 |---|---|
 | [`messages`](apps/messages) | SMS app, on Phonewave's dmail, and its notifier |
+| [`vector5`](apps/vector5) | Vector5, a web browser for phones and computers, in beta: our own window over Mozilla's Firefox |
 | [`calls`](apps/calls) | Phone and contacts app, on Phonewave's dmail |
 | [`camera`](apps/camera) | Camera app: our own raw pipeline, burst photos, front and back cameras |
 | [`clock`](apps/clock) | Desktop and mobile clock app: alarms (with `s2idle` hardware RTC wake), world clock, timers and stopwatch |
@@ -97,6 +98,8 @@ Calls are recolored: every hex color with HSL saturation of at least 0.25
 (except Yaru's `#ff0000` guides) has its hue turned by +75° with lightness times
 0.58 for Messages (to green), and by +115° with lightness times 0.84 for
 Calls (to blue).
+
+Vector5's is its own logo, `apps/vector5/icon.svg`, rendered the same way.
 
 On the phone, an app's `.desktop` file goes in `~/.local/share/applications`
 and its icon in `~/.local/share/icons/hicolor/512x512/apps`; the `Icon=` key
