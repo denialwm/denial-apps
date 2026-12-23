@@ -369,6 +369,11 @@ function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
       control.send({ event: "gone", tab });
     }
   });
+  browser.addEventListener("XULFrameLoaderCreated", () => {
+    if (shown === tab) {
+      browser.preserveLayers(true);
+    }
+  });
   browser.docShellIsActive = false;
   browser.denialTab.say("TabOpen");
   return browser;
@@ -455,7 +460,8 @@ function show(tab) {
     const selected = other === tab;
     browser.classList.toggle("shown", selected);
     browser.setAttribute("primary", selected);
-    browser.docShellIsActive = selected;
+    browser.preserveLayers(selected);
+    browser.docShellIsActive = selected && !document.hidden;
   }
   const browser = tabs.get(tab);
   privatePlace?.then(frame => {
@@ -684,6 +690,19 @@ ChromeUtils.registerWindowActor("Denial", {
   allFrames: true,
   messageManagerGroups: ["browsers"],
   safeForUntrustedWebProcess: true,
+});
+
+// Keep the shown tab's compositor layers while the window is occluded or
+// minimized (as Firefox's Tabbrowser.on_visibilitychange does), so restoring
+// the window does not composite a blank chrome frame before the content
+// process repaints.
+document.addEventListener("visibilitychange", () => {
+  const browser = tabs.get(shown);
+  if (browser) {
+    const inactive = document.hidden;
+    browser.preserveLayers(true);
+    browser.docShellIsActive = !inactive;
+  }
 });
 
 window.addEventListener(
