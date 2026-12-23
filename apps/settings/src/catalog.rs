@@ -1241,7 +1241,7 @@ pub static GROUPS: &[Group] = &[
                     section(
                         "Keyboard",
                         &[
-                            item("language.layout", "Keyboard layout", Kind::Opens)
+                            item("language.layout", "Keyboard layouts", Kind::Opens)
                                 .from(Source::Own),
                             item("language.suggestions", "Suggestion languages", Kind::Opens)
                                 .from(Source::Own),

@@ -1684,7 +1684,12 @@ pub static CHINESE: &[(&str, &str)] = &[
         "Up to 8 suggestion languages can be active at once",
         "最多可同时启用 8 种联想词语言",
     ),
-    ("Keyboard layout", "键盘布局"),
+    ("Keyboard layouts", "键盘布局"),
+    (
+        "Up to 4 keyboard layouts can be on at once",
+        "最多可同时启用 4 种键盘布局",
+    ),
+    ("The keyboard needs at least one layout", "键盘至少需要一种布局"),
     ("Search layouts", "搜索布局"),
     ("Could not change the keyboard layout: {why}", "无法更改键盘布局：{why}"),
     ("Clock style", "时钟样式"),

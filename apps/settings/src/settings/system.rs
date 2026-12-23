@@ -353,9 +353,12 @@ impl Settings {
                 Some(crate::push::format_status(self.push.as_ref()).into())
             }
             "language.layout" => {
-                let (layout, variant) =
-                    language::active_keyboard_layout(self.kept("keyboard.layouts"));
-                Some(language::keyboard_layout_name(&layout, &variant).into())
+                let names: Vec<_> =
+                    language::selected_keyboard_layouts(self.kept("keyboard.layouts"))
+                        .iter()
+                        .map(|(layout, variant)| language::keyboard_layout_name(layout, variant))
+                        .collect();
+                Some(names.join(", ").into())
             }
             "language.suggestions" => {
                 let selected =
@@ -855,25 +858,38 @@ impl Settings {
         );
     }
 
-    /// Searchable list of keyboard layouts; picking one makes it the active
-    /// XKB layout for both the on-screen keyboard and physical keyboards.
+    /// Searchable list of keyboard layouts, turned on or off independently,
+    /// for both the on-screen keyboard and physical keyboards. Those the
+    /// list does not know, set by hand, come first.
     pub(super) fn keyboard_layouts_screen(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
         let typed = self.layout_field.read(cx).text().to_owned();
-        let (current_layout, current_variant) =
-            language::active_keyboard_layout(self.kept("keyboard.layouts"));
-        let mut choices: Vec<language::KeyboardLayoutChoice> = language::KEYBOARD_LAYOUTS
-            .iter()
-            .copied()
-            .filter(|choice| language::keyboard_layout_matches(choice, &typed))
-            .collect();
-        if typed.trim().is_empty()
-            && let Some(pos) = choices.iter().position(|choice| {
-                choice.layout == current_layout && choice.variant == current_variant
-            })
-        {
-            let active = choices.remove(pos);
-            choices.insert(0, active);
+        let selected = language::selected_keyboard_layouts(self.kept("keyboard.layouts"));
+        let known = |layout: &str, variant: &str| {
+            language::KEYBOARD_LAYOUTS
+                .iter()
+                .any(|choice| choice.layout == layout && choice.variant == variant)
+        };
+        let mut choices: Vec<(String, String, Option<SharedString>)> = Vec::new();
+        if typed.trim().is_empty() {
+            choices.extend(
+                selected
+                    .iter()
+                    .filter(|(layout, variant)| !known(layout, variant))
+                    .map(|(layout, variant)| (layout.clone(), variant.clone(), None)),
+            );
         }
+        choices.extend(
+            language::KEYBOARD_LAYOUTS
+                .iter()
+                .filter(|choice| language::keyboard_layout_matches(choice, &typed))
+                .map(|choice| {
+                    (
+                        choice.layout.to_owned(),
+                        choice.variant.to_owned(),
+                        Some(choice.detail.into()),
+                    )
+                }),
+        );
         let field = div()
             .id("layout-field")
             .flex()
@@ -886,59 +902,62 @@ impl Settings {
             }));
         let mut parts = vec![div().child(field)];
         if !choices.is_empty() {
-            parts.push(self.rows_island(choices.into_iter(), 0., |choice, ends| {
-                let picked = choice.layout == current_layout && choice.variant == current_variant;
-                let id = if choice.variant.is_empty() {
-                    format!("kbd-layout-{}", choice.layout)
-                } else {
-                    format!("kbd-layout-{}-{}", choice.layout, choice.variant)
-                };
-                let row = self
-                    .row(
-                        SharedString::from(id),
-                        None,
-                        choice.name,
-                        Some(choice.detail.into()),
-                        ends,
-                    )
-                    .child(self.radio(picked));
-                self.live(row, layer.live() && !picked, cx, move |this, window, cx| {
-                    let back = Self::parent(&this.screen);
-                    this.open_at(back, true, window, cx);
-                    this.pick_keyboard_layout(choice.layout, choice.variant, cx);
-                })
-            }));
+            parts.push(self.rows_island(
+                choices.into_iter(),
+                0.,
+                |(layout, variant, detail), ends| {
+                    let on = selected
+                        .iter()
+                        .any(|entry| entry.0 == layout && entry.1 == variant);
+                    let row = self
+                        .row(
+                            SharedString::from(format!("kbd-layout-{layout}-{variant}")),
+                            None,
+                            language::keyboard_layout_name(&layout, &variant),
+                            detail,
+                            ends,
+                        )
+                        .child(self.toggle(on));
+                    self.live(row, layer.live(), cx, move |this, _, cx| {
+                        this.set_keyboard_layout(layout.clone(), variant.clone(), !on, cx);
+                    })
+                },
+            ));
         }
         parts
     }
 
-    fn pick_keyboard_layout(
+    fn set_keyboard_layout(
         &mut self,
-        layout: &'static str,
-        variant: &'static str,
+        layout: String,
+        variant: String,
+        on: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.input.busy {
+            return;
+        }
+        self.input.busy = true;
         let link = self.denial.link.clone();
         cx.spawn(async move |this, cx| {
             let applied = async {
-                let mut snapshot = link.keyboard().await?;
-                language::apply_keyboard_layout_choice(&mut snapshot.settings, layout, variant);
+                let mut snapshot = link.keyboard().await.map_err(|error| {
+                    tr("Could not change the keyboard layout: {why}").replace("{why}", &error.0)
+                })?;
+                language::set_keyboard_layout(&mut snapshot.settings, &layout, &variant, on)
+                    .map_err(|why| tr(why).to_owned())?;
                 link.set_keyboard(snapshot.revision, &snapshot.settings)
                     .await
+                    .map_err(|error| {
+                        tr("Could not change the keyboard layout: {why}").replace("{why}", &error.0)
+                    })
             }
             .await;
             let _ = this.update(cx, |view, cx| {
+                view.input.busy = false;
                 match applied {
-                    Ok(snapshot) => {
-                        view.input.take_keyboard(snapshot, cx);
-                    }
-                    Err(error) => {
-                        view.note(
-                            tr("Could not change the keyboard layout: {why}")
-                                .replace("{why}", &error.0),
-                            cx,
-                        );
-                    }
+                    Ok(snapshot) => view.input.take_keyboard(snapshot, cx),
+                    Err(why) => view.note(why, cx),
                 }
                 cx.notify();
             });
