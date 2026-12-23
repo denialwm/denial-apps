@@ -14,6 +14,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Installed", "已安装"),
     // Discover.
     ("Pick of the week", "本周推荐"),
+    ("Featured", "精选"),
     ("Essentials", "必备"),
     ("See all", "查看全部"),
     ("{count} apps", "{count} 个应用"),

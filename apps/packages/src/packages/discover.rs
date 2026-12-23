@@ -1,5 +1,5 @@
-//! Discover: the pick of the week, the updates waiting, Essentials, and
-//! the shelves as a grid of cards; with a search, what it found. A card
+//! Discover: the pick of the week, the updates waiting, Featured, Essentials,
+//! and the shelves as a grid of cards; with a search, what it found. A card
 //! opens its apps one a row.
 
 use std::time::Instant;
@@ -21,7 +21,7 @@ use super::parts::{
 use super::{DiscoverItem, Packages, Page, Tab, Updates};
 use crate::store::CARD_FACES;
 
-/// A tile in Essentials.
+/// A tile in Featured and Essentials.
 const ESSENTIAL_TILE: f32 = 48.0;
 /// A category card, its apps' tiles, and its first app large behind them.
 const CARD_HEIGHT: f32 = 144.0;
@@ -65,7 +65,14 @@ impl Packages {
                 }
                 DiscoverItem::Pick => self.pick_island(cx).map(IntoElement::into_any_element),
                 DiscoverItem::Updates => Some(self.updates_strip(cx).into_any_element()),
-                DiscoverItem::Essentials => Some(self.essentials_island(cx).into_any_element()),
+                DiscoverItem::Featured => Some(
+                    self.apps_island("featured", tr("Featured"), &self.featured, cx)
+                        .into_any_element(),
+                ),
+                DiscoverItem::Essentials => Some(
+                    self.apps_island("essential", tr("Essentials"), &self.essentials, cx)
+                        .into_any_element(),
+                ),
                 DiscoverItem::Shelves => Some(self.shelf_grid(cx).into_any_element()),
             })
             .enumerate()
@@ -250,17 +257,27 @@ impl Packages {
             ))
     }
 
-    /// Essentials: a few apps most people want, the ones this system lacks
-    /// first, one a row with Install.
-    fn essentials_island(&self, cx: &mut Context<Self>) -> Div {
+    /// A few apps under a title, one a row with Install: Featured, the apps
+    /// by other makers that Denial's list names, and Essentials, a few most
+    /// people want, the ones this system lacks first.
+    fn apps_island(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        packages: &[String],
+        cx: &mut Context<Self>,
+    ) -> Div {
         let look = self.look.clone();
-        let installed: Vec<bool> = self
-            .essentials
+        let install_id = if id == "featured" {
+            "featured-install"
+        } else {
+            "essential-install"
+        };
+        let installed: Vec<bool> = packages
             .iter()
             .map(|package| self.installed.iter().any(|found| &found.name == package))
             .collect();
-        let rows = self
-            .essentials
+        let rows = packages
             .iter()
             .zip(installed)
             .enumerate()
@@ -277,7 +294,7 @@ impl Packages {
                     let names = vec![package.clone()];
                     button(
                         &look,
-                        ("essential-install", ix),
+                        (install_id, ix),
                         Face::Label(tr("Install")),
                         Fill::Control,
                         !self.busy && self.proxy().is_some(),
@@ -289,7 +306,7 @@ impl Packages {
                     .into_any_element()
                 };
                 div()
-                    .id(("essential", ix))
+                    .id((id, ix))
                     .flex()
                     .items_center()
                     .gap(px(ROW_GAP))
@@ -317,7 +334,7 @@ impl Packages {
                     .pb(px(4.))
                     .text_size(px(20.))
                     .font_weight(FontWeight::BOLD)
-                    .child(tr("Essentials")),
+                    .child(title),
             )
             .children(rows)
     }

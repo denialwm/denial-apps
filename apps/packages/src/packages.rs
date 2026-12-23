@@ -153,6 +153,7 @@ enum DiscoverItem {
     Unavailable,
     Pick,
     Updates,
+    Featured,
     Essentials,
     /// The shelves as a grid of cards.
     Shelves,
@@ -272,6 +273,9 @@ pub struct Packages {
 
     // What the screens show, worked out when the data changes.
     shelves: Vec<Shelf>,
+    /// The featured list as installed, and those of it Discover shows.
+    featured_listed: Vec<String>,
+    featured: Vec<String>,
     /// Discover's Essentials, by package.
     essentials: Vec<String>,
     pick: Option<Pick>,
@@ -314,6 +318,7 @@ pub struct Packages {
     _search: Task<()>,
     _details: Task<()>,
     _pick: Task<()>,
+    _featured: Task<()>,
     _boot: Task<()>,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -365,6 +370,8 @@ impl Packages {
             wanted: RefCell::new(Vec::new()),
             decoding: false,
             shelves: Vec::new(),
+            featured_listed: Vec::new(),
+            featured: Vec::new(),
             essentials: Vec::new(),
             pick: None,
             discover: Vec::new(),
@@ -408,14 +415,18 @@ impl Packages {
             _service: cx.spawn(async move |this, cx| Self::follow(this, cx).await),
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
             _catalog: cx.spawn(async move |this, cx| {
-                let catalog = cx.background_spawn(async { Catalog::load() }).await;
+                let (catalog, featured) = cx
+                    .background_spawn(async { (Catalog::load(), store::read_featured()) })
+                    .await;
                 let _ = this.update(cx, |view, cx| {
                     view.catalog = Arc::new(catalog);
+                    view.featured_listed = featured;
                     view.shelves = store::shelves(&view.catalog);
                     view.restock_updates();
                     view.restock_installed();
                     view.restock_discover();
                     view.choose_pick(cx);
+                    view.find_featured(cx);
                     view.find(cx);
                     cx.notify();
                 });
@@ -423,6 +434,7 @@ impl Packages {
             _search: Task::ready(()),
             _details: Task::ready(()),
             _pick: Task::ready(()),
+            _featured: Task::ready(()),
             _boot: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -504,6 +516,7 @@ impl Packages {
             // A page opened before the service answered, from `packages NAME`.
             view.reread_details(cx);
             view.choose_pick(cx);
+            view.find_featured(cx);
             view.find(cx);
         });
         if linked.is_err() {
@@ -559,6 +572,7 @@ impl Packages {
                     eprintln!("packages: refresh: {}", service::said(&error));
                 }
                 view.take_state(second, true, cx);
+                view.find_featured(cx);
             });
         })
         .detach();
@@ -918,6 +932,34 @@ impl Packages {
         });
     }
 
+    /// The featured apps the repositories have, or that are installed.
+    fn find_featured(&mut self, cx: &mut Context<Self>) {
+        let Some(proxy) = self.proxy() else {
+            return;
+        };
+        if self.featured_listed.is_empty() {
+            return;
+        }
+        let listed = self.featured_listed.clone();
+        self._featured = cx.spawn(async move |this, cx| {
+            let names: Vec<&str> = listed.iter().map(String::as_str).collect();
+            let found = match proxy.lookup(&names).await {
+                Ok(found) => found,
+                Err(error) => {
+                    return eprintln!("packages: featured: {}", service::said(&error));
+                }
+            };
+            let _ = this.update(cx, |view, cx| {
+                let featured = store::featured(&view.catalog, &listed, &found);
+                if featured != view.featured {
+                    view.featured = featured;
+                    view.restock_discover();
+                    cx.notify();
+                }
+            });
+        });
+    }
+
     /// Denial's Back gesture and Escape: the sheet closes, then the page,
     /// then the search, then Discover shows, then the window closes.
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
@@ -1028,6 +1070,9 @@ impl Packages {
             }
             if matches!(&self.updates, Updates::Ready(plan) if !plan.changes.is_empty()) {
                 items.push(DiscoverItem::Updates);
+            }
+            if !self.featured.is_empty() {
+                items.push(DiscoverItem::Featured);
             }
             let installed: HashSet<&str> = self
                 .installed

@@ -13,7 +13,8 @@ Three tabs, a store's:
 
 - **Discover**: the search field in the top glass group; the pick of the
   week on the app's own color; the updates waiting, in one line with
-  Update all; and shelves of apps by what they are for (Create, Watch and
+  Update all; Featured, apps by other makers that Denial chose; Essentials;
+  and shelves of apps by what they are for (Create, Watch and
   listen, Play, Talk, Work, Code, Tools), each with See all.
 - **Updates**: how many, the download and the change on disk, Update all;
   the phone, behind one row; Denial's own packages, the apps, and the
@@ -51,7 +52,10 @@ Over the tabs:
   phonewave-boot's README says how the list and the trial work.
 
 The pick of the week and the shelves' first apps are chosen in
-`src/store.rs`; a pick the repositories lack passes to the next.
+`src/store.rs`; a pick the repositories lack passes to the next. Featured is
+the list in `/usr/share/denial-packages/featured`, from Phonewave's
+`denial-featured` package, which also brings those apps' catalog entries and
+icons; an app shows once a repository has it.
 
 An install is always the whole upgrade with the package (`pacman -Syu
 NAME`), and an update is always every update: Arch does not support partial
