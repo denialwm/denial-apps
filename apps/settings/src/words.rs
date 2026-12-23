@@ -891,6 +891,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Windows", "窗口"),
     ("Stacking", "层叠"),
     ("Show window frames", "显示窗口边框"),
+    ("Snap windows to screen edges", "将窗口贴靠到屏幕边缘"),
     ("Tiling", "平铺"),
     ("Scrolling", "滚动"),
     ("Scale", "缩放"),

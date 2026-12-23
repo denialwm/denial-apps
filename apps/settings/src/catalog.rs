@@ -396,6 +396,9 @@ pub static GROUPS: &[Group] = &[
                         item("layout.frames", "Show window frames", Kind::Toggle(false))
                             .denial("layout.windowFrames")
                             .only("layout.windows", &[0]),
+                        item("layout.snapZones", "Snap windows to screen edges", Kind::Toggle(true))
+                            .denial("layout.snapZones")
+                            .only("layout.windows", &[0]),
                         item("layout.focus", "Focus follows the cursor", Kind::Toggle(false))
                             .denial("layout.focusFollowsCursor"),
                         item("layout.minimized", "Minimized windows", Kind::Segmented(&["On desktop", "Off-screen"], 1))
