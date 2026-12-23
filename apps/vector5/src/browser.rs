@@ -189,6 +189,10 @@ pub struct Browser {
     /// Where Firefox blurs its page for what of ours is over it.
     panes: HashMap<&'static str, Pane>,
     me: WeakEntity<Self>,
+    /// A frame with the page showing through the window has been on screen.
+    /// Denial's Smithay moves the page under the window at once, and not with
+    /// the window's next frame.
+    pierced: bool,
     /// Where the page is while it lies under the window.
     under: Option<Bounds<gpui::Pixels>>,
     /// The same on a phone.
@@ -430,6 +434,7 @@ impl Browser {
             menu: None,
             panes: HashMap::new(),
             me: cx.weak_entity(),
+            pierced: false,
             under: None,
             notice: None,
             notice_goes: Task::ready(()),
@@ -1811,6 +1816,8 @@ impl Browser {
     /// the face's `name` for that, and `shown`, how much of it is there.
     pub(crate) fn glass(&self, mut face: Div, name: &'static str, shown: f32) -> Div {
         let palette = &self.look.palette;
+        // It would darken the glass's rim, and the page beside it.
+        face = face.shadow(Vec::new());
         if self.look.window_alpha >= 1.0 {
             face.style().backdrop_blur = None;
             return face.bg(self.sheet_fill());
@@ -2586,7 +2593,9 @@ impl Browser {
         }
         let (covered, over_page) = (self.over_the_page(), self.over_page());
         if let Some(page) = &mut self.page {
-            page.cover(covered);
+            // Until the window shows the page through it, as it does from the
+            // frame before on, it would be over it with its backing.
+            page.cover(covered && (self.pierced || !page.shown()));
             // A field that loses the keyboard gives up its question.
             let asks = |sheet: &Sheet| !sheet.ask.in_field;
             page.type_here(
@@ -3195,6 +3204,14 @@ impl Render for Browser {
             gpui::size(place(rect.width), place(rect.height)),
         );
         self.under = through.then_some(place);
+        if !through {
+            self.pierced = false;
+        } else if !self.pierced {
+            cx.on_next_frame(window, |view, _, cx| {
+                view.pierced = view.under.is_some();
+                cx.notify();
+            });
+        }
         self.clear_panes();
         // How much of the tabs shows: all, none, or as the zoom has it.
         let tabs = match &self.hero {

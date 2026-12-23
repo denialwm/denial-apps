@@ -37,7 +37,11 @@ to `~/.local/share/vector5`.
   and the tab that was closed last. In a wide window it is a menu under the
   button.
 - **Lists**: bookmarks, history, downloads, passwords and extensions, each
-  with a search. The first extension offered is uBlock Origin.
+  with a search. uBlock Origin is there from the first start on: Firefox gets it
+  from Mozilla once (`firefox/policies.json`), and it can be turned off or
+  removed.
+- **Zoom**: Ctrl with +, - and 0, or with the wheel. Each website keeps its own
+  (`firefox/content/zoom.js`).
 - **Questions**: a dropdown's options, a page's dialogs, sign-ins,
   permissions, dates, colors, files and what a held link offers come up on a
   sheet over the page.

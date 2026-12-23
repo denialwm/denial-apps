@@ -116,14 +116,12 @@ fn carried(host: &str) -> Option<SiteIcon> {
         };
     }
     thread_local! {
-        static ICONS: [(&'static str, SiteIcon); 8] = icons![
+        static ICONS: [(&'static str, SiteIcon); 6] = icons![
             "google.com" "google" false,
             "youtube.com" "youtube" false,
             "wikipedia.org" "wikipedia" false,
             "reddit.com" "reddit" true,
             "duckduckgo.com" "duckduckgo" true,
-            "amazon.com" "amazon" false,
-            "facebook.com" "facebook" true,
             "ebay.com" "ebay" false,
         ];
     }
@@ -151,8 +149,6 @@ fn first() -> Vec<Site> {
         ("Wikipedia", "https://www.wikipedia.org/"),
         ("Reddit", "https://www.reddit.com/"),
         ("DuckDuckGo", "https://duckduckgo.com/"),
-        ("Amazon", "https://www.amazon.com/"),
-        ("Facebook", "https://m.facebook.com/"),
         ("eBay", "https://www.ebay.com/"),
     ]
     .map(|(name, url)| Site::new(name, url.into()))
@@ -262,11 +258,11 @@ mod tests {
         own.icon = Some(SiteIcon::new(vec![1, 2, 3], false));
         sites.push(own);
         let back = parse(&saved(&sites)).unwrap();
-        assert_eq!(back.len(), 9);
+        assert_eq!(back.len(), 7);
         assert_eq!(back[0].name, "YouTube");
         assert!(back[0].icon.as_ref().unwrap().carried);
-        assert_eq!(back[8].name, "example.org");
-        let icon = back[8].icon.as_ref().unwrap();
+        assert_eq!(back[6].name, "example.org");
+        let icon = back[6].icon.as_ref().unwrap();
         assert_eq!((icon.image.bytes(), icon.inset), (&[1, 2, 3][..], false));
         assert_eq!(parse("[]").unwrap().len(), 0);
         assert!(parse("broken").is_none());

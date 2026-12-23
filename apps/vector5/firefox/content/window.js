@@ -17,12 +17,11 @@
  *      {cmd: "select", tab} (null: none is on screen), {cmd: "close", tab},
  *      {cmd: "hold", tab, value} (it is closed for now, or is not after all),
  *      {cmd: "back" | "forward" | "reload" | "stop", tab},
- *      {cmd: "zoom", tab, value} (steps in or out, or 0 for none),
  *      {cmd: "preview", tab, path, scale},
  *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"},
  *      {cmd: "answer", ...} (see asks.js),
  *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js,
- *      glass.js, suggest.js and tools.js
+ *      glass.js, suggest.js, tools.js and zoom.js
  * Out: {event: "location", tab, url, site, back, forward} (`site`: the extension
  *      whose page it is), {event: "title", tab, title},
  *      {event: "loading", tab, on}, {event: "shown", tab},
@@ -43,6 +42,7 @@
 /* import-globals-from glass.js */
 /* import-globals-from lists.js */
 /* import-globals-from tools.js */
+/* import-globals-from zoom.js */
 
 "use strict";
 
@@ -279,20 +279,6 @@ async function command(message) {
   }
 }
 
-/** Makes a page larger or smaller, by one of Firefox's own steps. */
-function zoom(browser, by) {
-  if (browser && by) {
-    const steps = [0.3, 0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.2, 1.33, 1.5, 1.7, 2, 2.4, 3, 4, 5];
-    const now = browser.fullZoom;
-    browser.fullZoom =
-      (by > 0
-        ? steps.find(step => step > now + 0.01)
-        : steps.findLast(step => step < now - 0.01)) ?? now;
-  } else if (browser) {
-    browser.fullZoom = 1;
-  }
-}
-
 /** Whether what was typed is looked up, and no address. */
 function searchedFor(text) {
   const { FIXUP_FLAG_ALLOW_KEYWORD_LOOKUP, FIXUP_FLAG_FIX_SCHEME_TYPOS } =
@@ -378,6 +364,9 @@ function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
     control.send({ event: "title", tab, title: browser.contentTitle });
     browser.denialTab.say("TabAttrModified", { changed: ["label"] });
   });
+  // The wheel with Control held.
+  browser.addEventListener("DoZoomEnlarge", () => zoom(browser, 1));
+  browser.addEventListener("DoZoomReduce", () => zoom(browser, -1));
   // Its page has closed itself.
   browser.addEventListener("DOMWindowClose", event => {
     event.preventDefault();
@@ -560,6 +549,7 @@ function progress(tab, browser) {
       const { LOCATION_CHANGE_SAME_DOCUMENT } = Ci.nsIWebProgressListener;
       if (webProgress.isTopLevel && !(flags & LOCATION_CHANGE_SAME_DOCUMENT)) {
         PopupNotifications.locationChange(browser);
+        restoreZoom(browser);
       }
       if (webProgress.isTopLevel && location.spec != "about:blank") {
         control.send({
