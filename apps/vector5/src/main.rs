@@ -90,10 +90,15 @@ fn main() {
             wide::bind_keys(cx);
 
             let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
+            let window_background = if browser::load_look().window_alpha >= 1.0 {
+                WindowBackgroundAppearance::Opaque
+            } else {
+                WindowBackgroundAppearance::Transparent
+            };
             let open_window = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_background: WindowBackgroundAppearance::Transparent,
+                    window_background,
                     titlebar: Some(TitlebarOptions {
                         title: Some("Vector5 Beta".into()),
                         ..Default::default()

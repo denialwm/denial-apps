@@ -34,7 +34,7 @@ use gpui::{
     AnyView, AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, Context, Div, Entity,
     FocusHandle, Focusable, Font, FontWeight, ListState, MouseButton, RenderImage, ScrollHandle,
     SharedString, Stateful, StyleRefinement, Subscription, Task, TouchDragEvent, TouchPhase,
-    WeakEntity, Window, actions, canvas, div, prelude::*, px,
+    WeakEntity, Window, WindowBackgroundAppearance, actions, canvas, div, prelude::*, px,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
@@ -261,9 +261,19 @@ fn is_phone() -> bool {
         .is_ok_and(|kind| matches!(kind.trim_ascii_end(), b"handset\0" | b"tablet\0"))
 }
 
+/// Loads Denial's look, forcing an opaque window backing when the session asks
+/// for opaque windows (`DENIAL_OPAQUE_WINDOWS=1`).
+pub(crate) fn load_look() -> Look {
+    let mut look = Look::load();
+    if std::env::var("DENIAL_OPAQUE_WINDOWS").as_deref() == Ok("1") {
+        look.window_alpha = 1.0;
+    }
+    look
+}
+
 impl Browser {
     pub fn new(address: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let look = Rc::new(Look::load());
+        let look = Rc::new(load_look());
         let font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
         let search = cx.new(|cx| TextInput::new(say("Search or enter address"), &look, 1, cx));
         let search_focus = search.focus_handle(cx);
@@ -587,7 +597,7 @@ impl Browser {
             if let Err(error) = watch.changed().await {
                 return eprintln!("vector5: following Denial's settings: {error}");
             }
-            let look = cx.background_spawn(async { Look::load() }).await;
+            let look = cx.background_spawn(async { load_look() }).await;
             let taken = this.update(cx, |view, cx| {
                 view.font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
                 view.search.update(cx, |input, cx| input.restyle(&look, cx));
@@ -2716,6 +2726,11 @@ impl Render for Browser {
             None => 0.0,
         };
         let opaque_backing = self.look.window_alpha >= 1.0;
+        window.set_background_appearance(if opaque_backing && !through {
+            WindowBackgroundAppearance::Opaque
+        } else {
+            WindowBackgroundAppearance::Transparent
+        });
         let home_fade = (1.0 - 3.0 * tabs).max(0.0);
         let (screen, slid) = match &self.slide {
             Some(slide) => (slide.screen, slide.at()),

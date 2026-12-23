@@ -51,7 +51,12 @@ export class DenialChild extends JSWindowActorChild {
     const { contentWindow: page, document } = this;
     const box = target == document ? document.scrollingElement : target;
     // A row of pictures or a field that scrolls is not the page.
-    if (!box || (target != document && box.clientHeight < page.innerHeight / 2)) {
+    if (
+      !box ||
+      (target != document &&
+        box != this.#box &&
+        box.clientHeight < page.innerHeight / 2)
+    ) {
       return;
     }
     const top = box.scrollTop;
@@ -67,15 +72,19 @@ export class DenialChild extends JSWindowActorChild {
       this.#said = false;
     }
     this.#run += by;
+    if (this.#said) {
+      return;
+    }
     const away = this.#run > 0;
+    if (Math.abs(this.#run) <= TURN && (away || top > 0)) {
+      return;
+    }
     // One that would not scroll any more without the bar keeps it.
     if (away && box.scrollHeight - box.clientHeight < KEYBOARD) {
       return;
     }
-    if (!this.#said && (Math.abs(this.#run) > TURN || (!away && top <= 0))) {
-      this.#said = true;
-      this.#say(away);
-    }
+    this.#said = true;
+    this.#say(away);
   }
 
   #say(away) {
