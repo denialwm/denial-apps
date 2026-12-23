@@ -91,6 +91,7 @@ pub enum Icon {
     Sun,
     File,
     Folder,
+    FolderFilled,
     Home,
     ArrowUp,
     FolderPlus,
@@ -108,7 +109,7 @@ pub enum Icon {
     Move,
 }
 
-const ALL: [Icon; 99] = [
+const ALL: [Icon; 100] = [
     Icon::Accessibility,
     Icon::Airplane,
     Icon::Alert,
@@ -193,6 +194,7 @@ const ALL: [Icon; 99] = [
     Icon::Sun,
     Icon::File,
     Icon::Folder,
+    Icon::FolderFilled,
     Icon::Home,
     Icon::ArrowUp,
     Icon::FolderPlus,
@@ -297,6 +299,7 @@ impl Icon {
             Icon::Sun => "sun",
             Icon::File => "file",
             Icon::Folder => "folder",
+            Icon::FolderFilled => "folder-filled",
             Icon::Home => "home",
             Icon::ArrowUp => "arrow-up",
             Icon::FolderPlus => "folder-plus",
@@ -501,6 +504,9 @@ impl Icon {
             Icon::File => r#"<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>"#,
             Icon::Folder => {
                 r#"<path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/>"#
+            }
+            Icon::FolderFilled => {
+                r#"<path fill="black" d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/>"#
             }
             Icon::Home => r#"<path d="M4 10.5L12 4l8 6.5V20h-5v-6H9v6H4z"/>"#,
             Icon::ArrowUp => r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#,

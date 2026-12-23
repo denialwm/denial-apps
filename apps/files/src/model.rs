@@ -201,7 +201,7 @@ impl FileKind {
 
     pub fn icon(self) -> Icon {
         match self {
-            FileKind::Folder => Icon::Folder,
+            FileKind::Folder => Icon::FolderFilled,
             FileKind::Image => Icon::Image,
             FileKind::Video => Icon::Video,
             FileKind::Audio => Icon::Audio,
