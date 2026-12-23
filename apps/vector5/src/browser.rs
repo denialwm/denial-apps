@@ -254,11 +254,24 @@ impl Focusable for Browser {
     }
 }
 
-/// Whether this is a phone or a tablet: its device tree says so, and a PC has
-/// none.
+/// Whether this is a phone or a tablet: the mobile shell says so, and on
+/// other sessions the device tree does (a PC has neither).
 fn is_phone() -> bool {
-    std::fs::read("/proc/device-tree/chassis-type")
-        .is_ok_and(|kind| matches!(kind.trim_ascii_end(), b"handset\0" | b"tablet\0"))
+    let chassis = std::fs::read("/proc/device-tree/chassis-type").ok();
+    let profile = std::env::var("DENIAL_SHELL_PROFILE").ok();
+    is_phone_from(chassis.as_deref(), profile.as_deref())
+}
+
+fn is_phone_from(chassis: Option<&[u8]>, shell_profile: Option<&str>) -> bool {
+    if shell_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case("mobile")) {
+        return true;
+    }
+    chassis.is_some_and(|kind| {
+        matches!(
+            kind.trim_ascii_end(),
+            b"handset\0" | b"handset" | b"tablet\0" | b"tablet"
+        )
+    })
 }
 
 /// Loads Denial's look, forcing an opaque window backing when the session asks
@@ -2888,7 +2901,19 @@ impl Render for ContentScreen {
 
 #[cfg(test)]
 mod tests {
+    use super::is_phone_from;
     use crate::home::sites;
+
+    #[test]
+    fn phone_mode_follows_shell_profile_and_chassis_type() {
+        assert!(is_phone_from(Some(b"handset\0"), None));
+        assert!(is_phone_from(Some(b"tablet\0"), Some("desktop")));
+        assert!(is_phone_from(None, Some("mobile")));
+        assert!(is_phone_from(Some(b"embedded\0"), Some("mobile")));
+        assert!(!is_phone_from(None, None));
+        assert!(!is_phone_from(None, Some("desktop")));
+        assert!(!is_phone_from(Some(b"laptop\0"), Some("desktop")));
+    }
 
     #[test]
     fn a_tab_has_its_sites_icon() {
