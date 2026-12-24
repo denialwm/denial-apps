@@ -536,6 +536,9 @@ struct Display {
     touches: HashSet<(server::ObjectId, i32)>,
     pointer: bool,
     pressed: Arc<Mutex<Pointed>>,
+    /// The frame callbacks Denial has yet to answer, and what each is of.
+    frames: HashMap<server::ObjectId, server::ObjectId>,
+    /// Those of hidden pages, which are answered here.
     hidden_frames: Vec<server::ObjectId>,
     serial: u32,
 }
@@ -649,6 +652,11 @@ impl Display {
             ("wl_surface", 3, _) if !self.is_shown(&request.sender_id) => {
                 self.hidden_frames.extend(created);
                 return Some(Role::HiddenFrame);
+            }
+            ("wl_surface", 3, _) => {
+                let surface = request.sender_id.clone();
+                self.frames
+                    .extend(created.clone().map(|frame| (frame, surface)));
             }
             // get_subsurface
             ("wl_subcompositor", 1, [_, Argument::Object(surface), Argument::Object(parent)]) => {
@@ -881,6 +889,28 @@ impl Display {
         );
         self.request(&holder, 6, []);
         self.change(id, handle, |place| place.shown = shown);
+        if !shown {
+            self.answer_frames();
+        }
+    }
+
+    /// Takes over the frame callbacks of what was just hidden: Denial answers
+    /// none of them, and Firefox would wait for that before it draws again.
+    fn answer_frames(&mut self) {
+        let left: Vec<_> = self
+            .frames
+            .iter()
+            .filter(|(_, surface)| !self.is_shown(surface))
+            .map(|(frame, _)| frame.clone())
+            .collect();
+        for frame in left {
+            self.frames.remove(&frame);
+            if let Some(host) = self.to_host.remove(&frame) {
+                self.to_firefox.remove(&host);
+                let _ = self.host.destroy_object(&host);
+            }
+            self.hidden_frames.push(frame);
+        }
     }
 
     /// A window of ours closes. Firefox's in it goes shortly after.
@@ -1151,6 +1181,7 @@ impl Display {
     /// it, or as Firefox leaves.
     fn gone(&mut self, id: &server::ObjectId) {
         self.focus.retain(|focus| focus.id != *id);
+        self.frames.remove(id);
         self.hidden_frames.retain(|frame| frame != id);
         self.parents.remove(id);
         if let Some(index) = self
@@ -1372,6 +1403,7 @@ fn run(
         touches: HashSet::new(),
         pointer: false,
         pressed,
+        frames: HashMap::new(),
         hidden_frames: Vec::new(),
         serial: 0,
     };
