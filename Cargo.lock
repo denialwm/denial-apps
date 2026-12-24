@@ -711,10 +711,12 @@ dependencies = [
  "braun",
  "denial-look",
  "denial-look-gpui",
+ "futures-lite",
  "gpui",
  "gpui_platform",
  "image",
  "libc",
+ "zbus 5.19.0",
 ]
 
 [[package]]

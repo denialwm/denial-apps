@@ -24,9 +24,12 @@ use gpui::{
 };
 
 use braun::client::Info;
+use futures_lite::StreamExt;
 
 use crate::engine::{Command, Commands, Event, Facing};
 use crate::library::{self, Loaded, Request};
+use crate::roll::Roll;
+use crate::session;
 
 use gallery::{GridRow, Viewer};
 
@@ -70,6 +73,8 @@ const BLINK: f32 = 0.75;
 /// One turn of the developing arc.
 const SPIN: Duration = Duration::from_millis(900);
 const NOTICE: Duration = Duration::from_millis(motion::NOTICE);
+/// Before asking logind again after it did not answer.
+const LOCK_RETRY: Duration = Duration::from_secs(5);
 
 enum State {
     Opening,
@@ -82,6 +87,13 @@ enum Screen {
     Camera,
     Viewer,
     Grid,
+}
+
+/// Where the gallery was when the phone locked, for the unlock.
+struct Place {
+    screen: Screen,
+    photo: Option<PathBuf>,
+    from_grid: bool,
 }
 
 struct Mark {
@@ -137,8 +149,12 @@ pub struct Camera {
     arrival: Option<Tween>,
     notice: Option<(SharedString, Instant)>,
 
-    /// Newest first.
-    photos: Vec<PathBuf>,
+    /// While the phone is locked, only the photos taken since.
+    photos: Roll,
+    /// The gallery as the lock left it.
+    place: Option<Place>,
+    /// A newer Camera runs: this one quits when its photos are developed.
+    replaced: bool,
     thumbnails: HashMap<PathBuf, Arc<RenderImage>>,
     /// The photos the viewer shows and its neighbours, screen-sized.
     screens: HashMap<PathBuf, Arc<RenderImage>>,
@@ -160,6 +176,8 @@ pub struct Camera {
     _events: Task<()>,
     _loaded: Task<()>,
     _settings: Task<()>,
+    _lock: Task<()>,
+    _replaced: Task<()>,
     _visibility: Subscription,
 }
 
@@ -194,7 +212,7 @@ impl Camera {
         // under the status bar, and the bars sit below it.
         let (status_top, insets) = denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
         let look = camera_look();
-        let mut camera = Self {
+        Self {
             font: gpui::font(look.font_family(&cx.text_system().all_font_names())),
             look,
             focus_handle: cx.focus_handle(),
@@ -224,7 +242,11 @@ impl Camera {
             turn: None,
             arrival: None,
             notice: None,
-            photos: library::photos(),
+            // None before logind says that the phone is not locked: over
+            // the lock screen not even the first frame has an older photo.
+            photos: Roll::new(Instant::now()),
+            place: None,
+            replaced: false,
             thumbnails: HashMap::new(),
             screens: HashMap::new(),
             asked_thumbnails: HashSet::new(),
@@ -239,18 +261,132 @@ impl Camera {
             _events: cx.spawn_in(window, async move |this, cx| Self::follow(this, events, cx).await),
             _loaded: cx.spawn_in(window, async move |this, cx| Self::follow_library(this, loaded, cx).await),
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
+            _lock: cx.spawn_in(window, async move |this, cx| Self::follow_lock(this, cx).await),
+            _replaced: cx.spawn(async move |this, cx| Self::follow_replaced(this, cx).await),
             // Denial suspends a window no one can see; the camera closes
             // with it.
             _visibility: cx.observe_window_visibility(window, |this, visibility, _, _| {
                 this.shown = visibility.is_visible();
                 this.sync_camera();
             }),
-        };
-        if let Some(newest) = camera.photos.first().cloned() {
-            camera.ask_thumbnail(newest);
         }
-        camera.regroup();
-        camera
+    }
+
+    /// Follows whether the phone is locked; what cannot be read is locked.
+    async fn follow_lock(this: WeakEntity<Self>, cx: &mut AsyncWindowContext) {
+        loop {
+            if let Err(error) = Self::read_lock(&this, cx).await {
+                eprintln!("camera: reading whether the phone is locked: {error}");
+            }
+            if this.update_in(cx, |view, window, cx| view.lock(window, cx)).is_err() {
+                return;
+            }
+            cx.background_executor().timer(LOCK_RETRY).await;
+        }
+    }
+
+    async fn read_lock(this: &WeakEntity<Self>, cx: &mut AsyncWindowContext) -> zbus::Result<()> {
+        let bus = zbus::Connection::system().await?;
+        let session = session::graphical(&bus).await?;
+        let mut changes = session.receive_locked_hint_changed().await;
+        loop {
+            let taken = if session.locked_hint().await? {
+                this.update_in(cx, |view, window, cx| view.lock(window, cx))
+            } else {
+                let all = cx.background_spawn(async { library::photos() }).await;
+                // It may have locked while they were listed.
+                if session.locked_hint().await? {
+                    continue;
+                }
+                this.update_in(cx, |view, window, cx| view.unlock(all, window, cx))
+            };
+            if taken.is_err() || changes.next().await.is_none() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The phone locked: everything of the photos so far goes, off the
+    /// screen and out of memory, and the camera screen is all there is.
+    fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.photos.locked() && self.screen != Screen::Camera {
+            self.place = Some(Place {
+                screen: self.screen,
+                photo: self.photos.get(self.viewer.index).cloned(),
+                from_grid: self.viewer.from_grid,
+            });
+        }
+        if !self.photos.lock(Instant::now()) {
+            return;
+        }
+        self.cancel_countdown();
+        self.screen = Screen::Camera;
+        self.entered = None;
+        self.arrival = None;
+        self.notice = None;
+        self.viewer = Viewer::default();
+        let shown = self.thumbnails.drain().chain(self.screens.drain()).chain(self.full.take());
+        for (_, image) in shown {
+            let _ = window.drop_image(image);
+        }
+        if let Some(preview) = self.preview.take() {
+            let _ = window.drop_image(preview);
+            self.state = State::Opening;
+        }
+        self.asked_thumbnails.clear();
+        self.asked_screens.clear();
+        self.asked_full = None;
+        self.regroup();
+        self.sync_camera();
+        cx.notify();
+    }
+
+    /// The phone is unlocked: `all` the photos are back, under whatever is on
+    /// screen. A gallery the lock closed opens where it was.
+    fn unlock(&mut self, all: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.photos.locked() {
+            return;
+        }
+        let shown = self.photos.get(self.viewer.index).cloned();
+        self.photos.unlock(all);
+        self.regroup();
+        if let Some(newest) = self.photos.first().cloned() {
+            self.ask_thumbnail(newest);
+        }
+        let index = |photo: Option<PathBuf>| self.photos.iter().position(|at| Some(at) == photo.as_ref());
+        match (self.screen, self.place.take()) {
+            (Screen::Camera, Some(place)) => {
+                let at = index(place.photo);
+                if place.screen == Screen::Grid {
+                    self.screen = Screen::Grid;
+                } else if let Some(index) = at {
+                    self.screen = Screen::Viewer;
+                    self.viewer = Viewer::at(index, place.from_grid);
+                }
+                self.sync_camera();
+            }
+            (Screen::Viewer, _) => self.viewer.index = index(shown).unwrap_or(0),
+            _ => {}
+        }
+        self.keep_screens(window);
+        cx.notify();
+    }
+
+    /// Quits once a newer Camera has taken over and no photo is developing.
+    async fn follow_replaced(this: WeakEntity<Self>, cx: &mut AsyncApp) {
+        if let Err(error) = session::replaced(crate::APP_ID).await {
+            return eprintln!("camera: following newer Cameras: {error}");
+        }
+        let _ = this.update(cx, |view, cx| {
+            view.replaced = true;
+            view.quit_if_replaced(cx);
+        });
+    }
+
+    fn quit_if_replaced(&self, cx: &mut Context<Self>) {
+        if self.replaced && self.developing == 0 {
+            cx.quit();
+        }
     }
 
     async fn follow(this: WeakEntity<Self>, events: async_channel::Receiver<Event>, cx: &mut AsyncWindowContext) {
@@ -333,24 +469,27 @@ impl Camera {
                 self.state = State::Live;
             }
             Event::Captured => self.capturing = false,
-            Event::Saved(path) => {
+            Event::Saved(path, shot) => {
                 self.developing = self.developing.saturating_sub(1);
-                if !self.photos.contains(&path) {
-                    self.photos.insert(0, path.clone());
+                if self.photos.saved(path.clone(), shot) {
                     self.regroup();
                     // The viewer keeps showing the photo it showed.
                     if self.screen != Screen::Camera {
                         self.viewer.index += 1;
                     }
                 }
-                self.ask_thumbnail(path);
-                self.arrival = Some(self.look.tween(motion::NEW_MESSAGE));
+                if self.photos.contains(&path) {
+                    self.ask_thumbnail(path);
+                    self.arrival = Some(self.look.tween(motion::NEW_MESSAGE));
+                }
                 self.note(tr("Saved to Pictures"));
+                self.quit_if_replaced(cx);
             }
             Event::PhotoFailed(error) => {
                 self.capturing = false;
                 self.developing = self.developing.saturating_sub(1);
                 self.note(error);
+                self.quit_if_replaced(cx);
             }
             Event::Failed(error) => self.state = State::Failed(error.into()),
         }

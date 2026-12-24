@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use braun::client::{self, Info, Session};
 use braun::proto::{Reply, Request};
@@ -82,7 +83,8 @@ pub enum Event {
     Preview(Arc<RenderImage>),
     /// The burst is in; the photo is being developed.
     Captured,
-    Saved(PathBuf),
+    /// A photo is whole, and when its shutter was released.
+    Saved(PathBuf, Instant),
     /// A photo failed; the camera goes on.
     PhotoFailed(String),
     /// The camera failed, or braun did.
@@ -130,6 +132,8 @@ struct Shot {
     path: PathBuf,
     /// Where braun writes it, until it is whole.
     partial: PathBuf,
+    /// When the shutter was released.
+    at: Instant,
     /// Its burst is in: it no longer needs the camera.
     captured: bool,
 }
@@ -285,6 +289,7 @@ impl Engine {
     /// exposed and rendered, beside the name of the photo: `<name>.raw`
     /// (packed RAW10 as the sensor sends it) and `<name>.txt`.
     fn shoot(&mut self) -> std::io::Result<()> {
+        let at = Instant::now();
         let path = photo_path().ok_or_else(|| std::io::Error::other("no home folder"))?;
         let folder = path.parent().expect("a photo's folder").to_path_buf();
         std::fs::create_dir_all(&folder)?;
@@ -309,6 +314,7 @@ impl Engine {
             Shot {
                 path,
                 partial,
+                at,
                 captured: false,
             },
         );
@@ -363,7 +369,7 @@ impl Engine {
                         continue;
                     };
                     let event = match std::fs::rename(&shot.partial, &shot.path) {
-                        Ok(()) => Event::Saved(shot.path),
+                        Ok(()) => Event::Saved(shot.path, shot.at),
                         Err(error) => Event::PhotoFailed(format!("saving the photo: {error}")),
                     };
                     let _ = self.events.send_blocking(event);

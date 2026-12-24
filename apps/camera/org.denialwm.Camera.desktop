@@ -6,3 +6,4 @@ Exec=/home/logix/.local/bin/camera
 Icon=org.denialwm.Camera
 Terminal=false
 Categories=Graphics;Photography;
+X-Denial-LockScreen=camera

@@ -34,6 +34,24 @@ Thumbnails are cached in `~/.cache/denial-camera/thumbnails`; photos are
 decoded screen-sized on a thread of their own, the shown one and its
 neighbours only. The camera is closed while the gallery is open.
 
+## Over the lock screen
+
+`X-Denial-LockScreen=camera` in the desktop entry lets Denial show Camera
+over the phone's lock screen without the PIN. In return Camera follows
+logind's `LockedHint` (`src/session.rs`): while the phone is locked the last
+photo and the gallery hold only the photos taken since (`src/roll.rs`). It
+starts that way, before the first frame, and stays that way when the hint
+cannot be read. When the phone locks under it, every image it holds goes and
+it returns to the camera screen; an unlock brings all the photos back, and a
+gallery the lock closed opens where it was. Nothing in Camera leads to
+another app; keep it so while the phone is locked.
+
+Denial starts a Camera of its own for each lock. Only the newest stays: it
+takes the session bus name `org.denialwm.Camera`, and the one that loses it
+quits once its photos are developed.
+
+## When the window is hidden
+
 While Denial suspends the window (minimized, or not in front), the camera is
 closed, and it opens again when the window is shown.
 
