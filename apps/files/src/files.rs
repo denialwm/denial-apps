@@ -320,6 +320,8 @@ pub struct Files {
     list_state: ListState,
     grid_state: ListState,
     sidebar_scroll: ScrollHandle,
+    mounts_scroll: ScrollHandle,
+    bookmarks_scroll: ScrollHandle,
     browse_scroll: ScrollHandle,
     breadcrumb_scroll: ScrollHandle,
     screens: Entity<Screens>,
@@ -513,6 +515,8 @@ impl Files {
             list_state: list_state(0),
             grid_state: list_state(0),
             sidebar_scroll: ScrollHandle::new(),
+            mounts_scroll: ScrollHandle::new(),
+            bookmarks_scroll: ScrollHandle::new(),
             browse_scroll: ScrollHandle::new(),
             breadcrumb_scroll: ScrollHandle::new(),
             screens: {
