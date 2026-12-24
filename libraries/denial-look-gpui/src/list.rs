@@ -31,6 +31,17 @@ pub fn keep_count(state: &ListState, count: usize) {
     }
 }
 
+/// Brings `state` to `count` items by adding or taking them at its end, so
+/// what is on screen stays: for a list that grows as its things are found.
+pub fn grow_count(state: &ListState, count: usize) {
+    let had = state.item_count();
+    match count.cmp(&had) {
+        std::cmp::Ordering::Equal => {}
+        std::cmp::Ordering::Greater => state.splice(had..had, count - had),
+        std::cmp::Ordering::Less => state.splice(count..had, 0),
+    }
+}
+
 /// Where a row sits in its island.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
@@ -74,6 +85,13 @@ pub enum Item {
         separator: Option<f32>,
         row: AnyElement,
     },
+    /// An item on its way in or out, its share of the island with it: moved
+    /// by so many lp right and down, and faded.
+    Moved {
+        item: Box<Item>,
+        offset: (f32, f32),
+        opacity: f32,
+    },
     /// Nothing: an index the list no longer has.
     None,
 }
@@ -88,6 +106,18 @@ impl Item {
             segment,
             separator,
             row: row.into_any_element(),
+        }
+    }
+
+    /// This item, `offset` from its place and faded; itself at rest.
+    pub fn moved(self, offset: (f32, f32), opacity: f32) -> Item {
+        if offset == (0.0, 0.0) && opacity >= 1.0 {
+            return self;
+        }
+        Item::Moved {
+            item: Box::new(self),
+            offset,
+            opacity,
         }
     }
 }
@@ -139,6 +169,36 @@ impl Smoke {
     }
 }
 
+/// Whether `item` starts an island, a gutter above it, and what it draws.
+fn drawn(item: Item, smoke: Smoke) -> Option<(bool, AnyElement)> {
+    Some(match item {
+        Item::Apart(element) => (true, element),
+        Item::Row {
+            segment,
+            separator,
+            row,
+        } => (
+            segment.first,
+            smoke.around(segment, separator, row).into_any_element(),
+        ),
+        Item::Moved {
+            item,
+            offset: (right, down),
+            opacity,
+        } => {
+            let (gap, element) = drawn(*item, smoke)?;
+            let moved = div()
+                .relative()
+                .left(px(right))
+                .top(px(down))
+                .opacity(opacity)
+                .child(element);
+            (gap, moved.into_any_element())
+        }
+        Item::None => return None,
+    })
+}
+
 /// The scrolling column of a screen: `item` builds item `ix` of the
 /// state's count when it comes near the screen, and never the others. The
 /// list fills its viewport; `top` lp stay clear over the first item (from
@@ -158,17 +218,8 @@ pub fn island_list<V: 'static>(
     list(
         state.clone(),
         cx.processor(move |view, ix: usize, window, cx| {
-            let (gap, element) = match item(view, ix, window, cx) {
-                Item::Apart(element) => (true, element),
-                Item::Row {
-                    segment,
-                    separator,
-                    row,
-                } => (
-                    segment.first,
-                    smoke.around(segment, separator, row).into_any_element(),
-                ),
-                Item::None => return div().into_any_element(),
+            let Some((gap, element)) = drawn(item(view, ix, window, cx), smoke) else {
+                return div().into_any_element();
             };
             let top = if ix == 0 {
                 top
