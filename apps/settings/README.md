@@ -2,7 +2,7 @@
 
 Denial's Settings, on the desktop and the phones, written with GPUI. It is
 drawn to Denial's mobile materials, Islands
-(denial/docs/MOBILE_APP_MATERIALS.md), as Messages and Calls are. The same
+(denial/docs/MOBILE_APP_MATERIALS.md), as Phone is. The same
 program is Welcome, the desktop's first-start tour.
 
 The home screen lists the pages in one island per group (Connections,
@@ -397,8 +397,8 @@ Denial's packaging checks the baseline; a function it names goes there.
 
 ## Dependencies
 
-- `libraries/denial-look` and `libraries/denial-look-gpui`, as in Messages.
-- The local `../gpui` checkout, as in Messages (see its README).
+- `libraries/denial-look` and `libraries/denial-look-gpui`, as in Phone.
+- The local `../gpui` checkout, as in Phone (see its README).
 
 ## Build
 

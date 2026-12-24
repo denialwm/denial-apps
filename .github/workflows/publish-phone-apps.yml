@@ -7,13 +7,12 @@ on:
       - main
     paths:
       - 'apps/vector5/**'
-      - 'apps/calls/**'
       - 'apps/camera/**'
       - 'apps/clock/**'
       - 'apps/clock-service/**'
       - 'apps/files/**'
       - 'apps/gallery/**'
-      - 'apps/messages/**'
+      - 'apps/phone/**'
       - 'apps/packages/**'
       - 'apps/packages-service/**'
       - 'apps/sensors/**'

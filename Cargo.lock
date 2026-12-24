@@ -687,23 +687,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "calls"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "async-io",
- "denial-contacts",
- "denial-look",
- "denial-look-gpui",
- "futures-lite",
- "gpui",
- "gpui_platform",
- "image",
- "libc",
- "zbus 5.19.0",
-]
-
-[[package]]
 name = "camera"
 version = "0.1.0"
 dependencies = [
@@ -3182,21 +3165,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "messages"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "denial-contacts",
- "denial-look",
- "denial-look-gpui",
- "futures-lite",
- "gpui",
- "gpui_platform",
- "libc",
- "zbus 5.19.0",
-]
-
-[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3990,6 +3958,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89"
 dependencies = [
  "siphasher",
+]
+
+[[package]]
+name = "phone"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "denial-contacts",
+ "denial-look",
+ "denial-look-gpui",
+ "futures-lite",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "libc",
+ "zbus 5.19.0",
 ]
 
 [[package]]
