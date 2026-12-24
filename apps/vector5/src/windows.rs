@@ -1,4 +1,4 @@
-//! Our windows: the browser's, and one for each web app that is open. One
+//! Our windows: those of the browser, and one for each web app that is open. One
 //! Firefox draws the pages of all of them, so that a website knows its user in
 //! each.
 
@@ -10,15 +10,20 @@ use std::time::Duration;
 use async_channel::{Receiver, Sender};
 use futures_lite::future;
 use gpui::{
-    App, AsyncApp, Bounds, Entity, EntityId, Global, TitlebarOptions, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowOptions, prelude::*, px, size,
+    App, AsyncApp, Bounds, Context, Entity, EntityId, Global, Pixels, Size, Task, TitlebarOptions,
+    WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, prelude::*,
+    px, size,
 };
 
-use crate::browser::{self, Browser};
+use crate::browser::{self, Browser, Content};
 use crate::engine::{Firefox, Sockets};
 use crate::instance::{self, Request};
 use crate::page::{Page, Screen};
+use crate::preview;
+use crate::tabs::{self, Tab};
 use crate::web_app::{self, WebApp};
+
+const SIZE: Size<Pixels> = size(px(1280.), px(860.));
 
 /// How long Firefox may take to leave.
 const LEAVE_WITHIN: Duration = Duration::from_secs(5);
@@ -30,8 +35,11 @@ pub struct Shared {
     pub firefox: Rc<Firefox>,
 }
 
+/// How long the tabs may change before they are written down.
+const SAVE_AFTER: Duration = Duration::from_millis(500);
+
 struct Open {
-    browser: EntityId,
+    browser: WeakEntity<Browser>,
     /// The ID of the web app it is of.
     app: Option<String>,
     window: WindowHandle<Browser>,
@@ -41,9 +49,12 @@ pub struct Windows {
     requests: Sender<Request>,
     received: Receiver<Request>,
     shared: Option<Shared>,
+    /// The one that was used last is the last.
     open: Vec<Open>,
-    /// One is on its way.
-    opening: bool,
+    /// How many are on their way.
+    opening: usize,
+    /// The write of the tabs that is to come.
+    saving: Task<()>,
 }
 
 impl Global for Windows {}
@@ -56,7 +67,8 @@ impl Windows {
             received,
             shared: None,
             open: Vec::new(),
-            opening: false,
+            opening: 0,
+            saving: Task::ready(()),
         }
     }
 
@@ -107,13 +119,15 @@ impl Windows {
         });
         let id = app.as_ref().map(|app| app.id.clone());
         let there = cx.update(|cx| {
-            let mut open = cx.global::<Self>().open.iter();
+            let mut open = cx.global::<Self>().open.iter().rev();
             open.find(|open| open.app == id).map(|open| open.window)
         });
+        let mut last = Vec::new();
         if let Some(window) = there {
             let raised = window.update(cx, |browser, window, cx| {
                 // Its Firefox is gone: a new one takes its place.
                 if browser.stopped() {
+                    last = tabs::restored(&browser.tabs);
                     return false;
                 }
                 if !request.address.is_empty() {
@@ -130,20 +144,52 @@ impl Windows {
                 return;
             }
         }
-        let token = request.token.clone();
-        let opened = cx.update(|cx| {
-            cx.global_mut::<Self>().opening = true;
-            open(app, request, cx)
-        });
-        let opened = opened.await;
-        cx.update(|cx| cx.global_mut::<Self>().opening = false);
-        let window = match opened {
+        // Until the last is there, not all tabs are in a window.
+        cx.update(|cx| cx.global_mut::<Self>().opening += 1);
+        if id.is_none() && there.is_none() {
+            // Those of the last time, the one used last over the others.
+            let mut windows = tabs::load();
+            last = windows.pop().unwrap_or_default();
+            for tabs in windows {
+                let content = Content {
+                    tabs,
+                    ..Content::default()
+                };
+                Self::open(None, content, SIZE, String::new(), cx).await;
+            }
+        }
+        let content = Content {
+            tabs: last,
+            address: request.address,
+            private: request.private,
+            ..Content::default()
+        };
+        Self::open(app, content, SIZE, request.token, cx).await;
+        cx.update(Self::opened);
+        if let Some(stopped) = there {
+            let _ = stopped.update(cx, |browser, window, cx| {
+                browser.close(cx);
+                window.remove_window();
+            });
+        }
+    }
+
+    async fn open(
+        app: Option<Rc<WebApp>>,
+        content: Content,
+        size: Size<Pixels>,
+        token: String,
+        cx: &mut AsyncApp,
+    ) {
+        let id = app.as_ref().map(|app| app.id.clone());
+        let opened = cx.update(|cx| open(app, content, size, cx));
+        let window = match opened.await {
             Ok(window) => window,
             Err(error) => return eprintln!("vector5: a window: {error}"),
         };
         let _ = window.update(cx, |browser, window, cx| {
             let opened = Open {
-                browser: cx.entity_id(),
+                browser: cx.entity().downgrade(),
                 app: id,
                 window: window
                     .window_handle()
@@ -156,12 +202,117 @@ impl Windows {
                 window.activate_window_with_token(token);
             }
         });
-        if let Some(stopped) = there {
-            let _ = stopped.update(cx, |browser, window, cx| {
-                browser.close(cx);
-                window.remove_window();
-            });
+    }
+
+    /// Opens a window of `size` for a tab of the one Firefox knows as `from`.
+    pub fn open_for(tab: Tab, from: String, size: Size<Pixels>, cx: &mut App) {
+        let content = Content {
+            moved: Some((tab, from)),
+            ..Content::default()
+        };
+        cx.global_mut::<Self>().opening += 1;
+        cx.spawn(async move |cx| {
+            Self::open(None, content, size, String::new(), cx).await;
+            cx.update(Self::opened);
+        })
+        .detach();
+    }
+
+    /// What was to open is there.
+    fn opened(cx: &mut App) {
+        cx.global_mut::<Self>().opening -= 1;
+        Self::save_soon(cx);
+        Self::prune_previews(cx);
+    }
+
+    /// The person is in the window of `browser` now.
+    pub fn used(browser: EntityId, cx: &mut App) {
+        let open = &mut cx.global_mut::<Self>().open;
+        let at = open
+            .iter()
+            .position(|open| open.browser.entity_id() == browser);
+        if let Some(at) = at {
+            let used = open.remove(at);
+            open.push(used);
         }
+    }
+
+    /// The browser's own windows.
+    fn browsers(cx: &App) -> Vec<Entity<Browser>> {
+        let open = cx.global::<Self>().open.iter();
+        open.filter(|open| open.app.is_none())
+            .filter_map(|open| open.browser.upgrade())
+            .collect()
+    }
+
+    /// Has the browser's other windows take what changed in this one, which
+    /// all of them have. Not before this one is done.
+    pub fn share(
+        cx: &mut Context<Browser>,
+        take: impl Fn(&mut Browser, &mut Context<Browser>) + 'static,
+    ) {
+        let from = cx.entity_id();
+        cx.defer(move |cx| {
+            for browser in Self::browsers(cx) {
+                if browser.entity_id() != from {
+                    browser.update(cx, &take);
+                }
+            }
+        });
+    }
+
+    /// Writes the tabs of all windows down in a moment.
+    pub fn save_soon(cx: &mut App) {
+        let saving = cx.spawn(async move |cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let text = cx.update(|cx| {
+                // `opened` writes them down then.
+                if cx.global::<Self>().opening > 0 {
+                    return None;
+                }
+                let browsers = Self::browsers(cx);
+                // With web apps alone, what the last window left stays.
+                (!browsers.is_empty())
+                    .then(|| tabs::saved(browsers.iter().map(|browser| &browser.read(cx).tabs[..])))
+            });
+            if let Some(text) = text {
+                cx.background_spawn(async move { tabs::save(&text) }).await;
+            }
+        });
+        cx.global_mut::<Self>().saving = saving;
+    }
+
+    /// Writes the tabs down as the window of `closing` closes. The last one's
+    /// come back the next time, and before that those of the others.
+    pub fn save_closing(closing: &Browser, cx: &mut App) {
+        cx.global_mut::<Self>().saving = Task::ready(());
+        let mut others = Self::browsers(cx);
+        others.retain(|browser| browser.entity_id() != closing.id());
+        let text = if others.is_empty() {
+            tabs::saved([&closing.tabs[..]])
+        } else {
+            tabs::saved(others.iter().map(|browser| &browser.read(cx).tabs[..]))
+        };
+        tabs::save(&text);
+    }
+
+    /// Deletes the pictures of tabs that no window has. Not before the window
+    /// that asks is done.
+    pub fn prune_previews(cx: &mut App) {
+        cx.defer(|cx| {
+            // One that opens has tabs of its own: `opened` comes back to this.
+            if cx.global::<Self>().opening > 0 {
+                return;
+            }
+            let browsers = Self::browsers(cx);
+            if browsers.is_empty() {
+                return;
+            }
+            let tabs = browsers.iter().flat_map(|browser| &browser.read(cx).tabs);
+            let keys: Vec<_> = tabs.map(|tab| tab.key).collect();
+            cx.background_spawn(async move { preview::keep_only(&keys) })
+                .detach();
+        });
     }
 
     /// A window closes, and `page` leaves it. With the last one the browser
@@ -169,8 +320,10 @@ impl Windows {
     pub fn closed(browser: EntityId, page: Option<Page>, cx: &mut App) {
         let windows = cx.global_mut::<Self>();
         let there = windows.open.len();
-        windows.open.retain(|open| open.browser != browser);
-        if !windows.open.is_empty() || windows.opening || windows.open.len() == there {
+        windows
+            .open
+            .retain(|open| open.browser.entity_id() != browser);
+        if !windows.open.is_empty() || windows.opening > 0 || windows.open.len() == there {
             return;
         }
         // The next start waits for the bus name, and opens its own.
@@ -194,10 +347,11 @@ impl Windows {
 
 fn open(
     app: Option<Rc<WebApp>>,
-    request: Request,
+    content: Content,
+    size: Size<Pixels>,
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<WindowHandle<Browser>>> {
-    let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
+    let bounds = Bounds::centered(None, size, cx);
     let window_background = if browser::load_look().window_alpha >= 1.0 {
         WindowBackgroundAppearance::Opaque
     } else {
@@ -218,7 +372,7 @@ fn open(
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
-        let browser: Entity<Browser> = cx.new(|cx| Browser::new(app, &request, window, cx));
+        let browser: Entity<Browser> = cx.new(|cx| Browser::new(app, content, window, cx));
         let closing = browser.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             let _ = closing.update(cx, |browser, cx| browser.close(cx));

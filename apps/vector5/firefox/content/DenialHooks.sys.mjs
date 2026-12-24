@@ -61,6 +61,11 @@ export const DenialHooks = {
     }
   },
 
+  /** The window whose socket has this name. */
+  named(name) {
+    return [...this.windows].find(({ document }) => document.title == name);
+  },
+
   /** The window the person was in last. */
   current() {
     return Services.wm.getMostRecentWindow(TYPE);

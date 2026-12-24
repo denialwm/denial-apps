@@ -12,10 +12,12 @@ use std::rc::{Rc, Weak};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use denial_look::Look;
 use denial_look_gpui::Icon;
 use gpui::SharedString;
 use serde_json::{Value, json};
 
+use crate::carried;
 use crate::picker::{Pick, parse_day};
 use crate::tabs::{Face, Tab, data_directory, site_icon};
 
@@ -86,6 +88,13 @@ pub enum Event {
     },
     /// The visited websites that go with this text.
     Suggested(String, Vec<Visited>),
+    /// A tab as a pointer carries it, drawn into a file.
+    Carried {
+        tab: i64,
+        path: PathBuf,
+        width: u32,
+        height: u32,
+    },
     /// The browsing data is deleted.
     Cleared,
     /// A page or Firefox asks something, or asks it otherwise.
@@ -303,6 +312,8 @@ pub struct Firefox {
 /// Firefox's window for one of ours. It closes when its socket does.
 pub struct Engine {
     requests: Rc<Sender<Value>>,
+    /// The name of its window.
+    name: String,
     /// Where its previews go.
     previews: PathBuf,
     /// How many were asked for: each has a file of its own.
@@ -408,6 +419,7 @@ impl Firefox {
         engines.push(Rc::downgrade(&requests));
         Ok(Engine {
             requests,
+            name: name.to_owned(),
             previews: self.sockets.directory.join(format!("{name}-preview")),
             preview: Cell::new(0),
         })
@@ -436,6 +448,54 @@ impl Engine {
             "private": tab.private,
             "desktop": tab.desktop,
         }));
+    }
+
+    /// Its window's name, by which others adopt its tabs.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Makes `tab` of the tab `old` of the window named `from`, which loses
+    /// it: its page goes on here as it is.
+    pub fn adopt(&self, tab: &Tab, from: &str, old: i64) {
+        self.send(json!({
+            "cmd": "adopt",
+            "tab": tab.id,
+            "from": from,
+            "old": old,
+            "text": tab.url,
+            "private": tab.private,
+            "desktop": tab.desktop,
+        }));
+    }
+
+    /// Has a tab drawn as a pointer carries it: `Event::Carried`.
+    pub fn draw_carried(&self, tab: &Tab, look: &Look, font: &str, scale: f32) {
+        let hex = |color: u32| format!("#{color:06x}");
+        let icon = tab.icon.as_ref().map(|icon| STANDARD.encode(icon.bytes()));
+        self.send(json!({
+            "cmd": "dragPicture",
+            "tab": tab.id,
+            "path": self.picture_path(),
+            "scale": scale,
+            "across": carried::ACROSS,
+            "head": carried::HEAD,
+            "high": carried::HIGH,
+            "radius": carried::RADIUS,
+            "name": tab.name().as_ref(),
+            "icon": icon,
+            "font": font,
+            "back": hex(look.palette.raised),
+            "fore": hex(look.palette.foreground),
+            "line": hex(look.palette.separator),
+        }));
+    }
+
+    /// A file of its own for one more picture.
+    fn picture_path(&self) -> PathBuf {
+        let number = self.preview.get();
+        self.preview.set(number + 1);
+        self.previews.with_added_extension(number.to_string())
     }
 
     /// Has a tab ask for the pages of a computer, or of a phone.
@@ -473,9 +533,7 @@ impl Engine {
 
     /// Asks for `Event::Preview`, at `scale` of the screen's resolution.
     pub fn preview(&self, tab: i64, scale: f32) {
-        let number = self.preview.get();
-        self.preview.set(number + 1);
-        let path = self.previews.with_added_extension(number.to_string());
+        let path = self.picture_path();
         self.send(json!({ "cmd": "preview", "tab": tab, "path": path, "scale": scale }));
     }
 
@@ -743,6 +801,12 @@ fn parse(line: &str) -> Option<Event> {
             forward: on("forward")?,
         },
         "preview" => Event::Preview {
+            tab: tab()?,
+            path: text("path")?.into(),
+            width: value["width"].as_u64()?.try_into().ok()?,
+            height: value["height"].as_u64()?.try_into().ok()?,
+        },
+        "dragPicture" => Event::Carried {
             tab: tab()?,
             path: text("path")?.into(),
             width: value["width"].as_u64()?.try_into().ok()?,

@@ -79,6 +79,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Desktop site", "桌面版网站"),
     ("Phone site", "手机版网站"),
     ("New private tab", "新建隐私标签页"),
+    ("Move to new window", "移至新窗口"),
     ("Private tab", "隐私标签页"),
     (
         "Private tab. Its history, searches and sign-ins are not kept",

@@ -9,9 +9,9 @@ use denial_look::{Appearance, INSET, Tween, ease_out_cubic, floating, lerp, lerp
 use denial_look_gpui::input::press_anywhere;
 use denial_look_gpui::{Icon, color, icon, motion, solid};
 use gpui::{
-    Action, App, Bounds, BoxShadow, Context, Div, FontWeight, Hsla, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels,
-    ScrollEvent, SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
+    Action, App, Bounds, BoxShadow, Context, Div, FileDropEvent, FontWeight, Hsla, IntoElement,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder,
+    Pixels, ScrollEvent, SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
 };
 
 use crate::browser::{Browser, View};
@@ -27,7 +27,7 @@ use crate::tabs::{Face, Tab};
 const WIDE: f32 = 760.0;
 const HIGH: f32 = 600.0;
 /// The row of tabs, and a tab, which stands on the row's lower end.
-const STRIP: f32 = 44.0;
+pub(crate) const STRIP: f32 = 44.0;
 const TAB: f32 = 37.0;
 /// The tabs' distance from the window's edge.
 const EDGE: f32 = 12.0;
@@ -502,7 +502,7 @@ impl Browser {
                     solid(self.look.palette.foreground),
                 )),
             )
-            .children(strip.dragging().then(|| Self::watch_drag(cx)))
+            .children((strip.dragging() || self.carries()).then(|| Self::watch_drag(cx)))
     }
 
     fn open_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -517,10 +517,16 @@ impl Browser {
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
-                let dropping = browser.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                let (dropping, ending) = (browser.clone(), browser.clone());
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase.capture() {
-                        let _ = browser.update(cx, |this, cx| this.drag_tab(event, cx));
+                        let _ = browser.update(cx, |this, cx| this.drag_tab(event, window, cx));
+                    }
+                });
+                // The system's drag, which `carry` starts, is over.
+                window.on_mouse_event(move |event: &FileDropEvent, phase, window, cx| {
+                    if phase.capture() && matches!(event, FileDropEvent::Ended) {
+                        let _ = ending.update(cx, |this, cx| this.end_carry(window, cx));
                     }
                 });
                 window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
@@ -537,10 +543,20 @@ impl Browser {
         .size_0()
     }
 
-    fn drag_tab(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn drag_tab(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+        let y = y - self.status_top;
+        // How far from the row the pointer is.
+        let off = (-y).max(y - STRIP).max(-x).max(x - self.across);
         if event.pressed_button != Some(MouseButton::Left) {
             self.strip.drop();
-        } else if let Some((id, to)) = self.strip.drag(f32::from(event.position.x) - EDGE)
+        } else if self.tab_is_out() {
+            if off <= 0.0 {
+                self.put_back(x - EDGE, window, cx);
+            }
+        } else if self.carry(off, window, cx) {
+            // It is out of the row.
+        } else if let Some((id, to)) = self.strip.drag(x - EDGE)
             && let Some(from) = self.tabs.iter().position(|tab| tab.id == id)
             && from != to
         {
@@ -664,6 +680,13 @@ impl Browser {
                         this.close_tab(id, window, cx)
                     }),
                 )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_tab_menu(id, f32::from(event.position.x), cx);
+                    }),
+                )
                 .map(|tab| {
                     if !desk {
                         // A finger that goes on scrolls.
@@ -681,6 +704,7 @@ impl Browser {
                             }
                             this.switch(id, window, cx);
                             this.strip.take(id, x);
+                            this.carried = None;
                             cx.notify();
                         }),
                     )

@@ -25,7 +25,7 @@
  *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"},
  *      {cmd: "answer", ...} (see asks.js),
  *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js,
- *      glass.js, suggest.js, tools.js, webapp.js and zoom.js
+ *      glass.js, move.js, suggest.js, tools.js, webapp.js and zoom.js
  * Out: {event: "location", tab, url, site, outside, back, forward} (`site`: the
  *      extension whose page it is, `outside`: it is not of the web app's
  *      website), {event: "title", tab, title},
@@ -37,7 +37,7 @@
  *      {event: "searched", text} (what was loaded is no address: it was
  *      looked up), {event: "cleared"}, {event: "ask"}, {event: "unask"} (see
  *      asks.js), {event: "fullscreen"} (see fullscreen.js), and those of
- *      lists.js, suggest.js, tools.js, webapp.js and zoom.js
+ *      lists.js, move.js, suggest.js, tools.js, webapp.js and zoom.js
  */
 
 /* import-globals-from asks.js */
@@ -46,6 +46,7 @@
 /* import-globals-from gbrowser.js */
 /* import-globals-from glass.js */
 /* import-globals-from lists.js */
+/* import-globals-from move.js */
 /* import-globals-from shared.js */
 /* import-globals-from tools.js */
 /* import-globals-from webapp.js */
@@ -172,12 +173,7 @@ async function command(message) {
           setDesktop(browser, true);
         }
       }
-      browser.fixupAndLoadURIString(text, {
-        loadFlags:
-          nav.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP |
-          nav.LOAD_FLAGS_FIXUP_SCHEME_TYPOS,
-        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
-      });
+      loadText(browser, text);
       if (tab === shown) {
         show(tab);
       }
@@ -187,6 +183,12 @@ async function command(message) {
       break;
     case "window":
       DenialHooks.open(text);
+      break;
+    case "adopt":
+      await adoptTab(message);
+      break;
+    case "dragPicture":
+      await sendDragPicture(message);
       break;
     case "webApp":
       if (browser) {
@@ -292,6 +294,15 @@ async function command(message) {
   }
 }
 
+function loadText(browser, text) {
+  browser.fixupAndLoadURIString(text, {
+    loadFlags:
+      nav.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP |
+      nav.LOAD_FLAGS_FIXUP_SCHEME_TYPOS,
+    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+  });
+}
+
 /** Whether what was typed is looked up, and no address. */
 function searchedFor(text) {
   const { FIXUP_FLAG_ALLOW_KEYWORD_LOOKUP, FIXUP_FLAG_FIX_SCHEME_TYPOS } =
@@ -336,12 +347,12 @@ async function makePrivatePlace() {
 }
 
 /** Makes a tab, waiting for the place of a private one if need be. */
-function addTab(tab, { isPrivate }) {
+function addTab(tab, { isPrivate, ...options }) {
   return isPrivate
     ? makePrivatePlace().then(({ contentDocument }) =>
-        makeTab(tab, contentDocument)
+        makeTab(tab, contentDocument, options)
       )
-    : makeTab(tab, document);
+    : makeTab(tab, document, options);
 }
 
 function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
@@ -561,6 +572,19 @@ async function set(name, value) {
   }
 }
 
+function sayLocation(tab, browser, location) {
+  control.send({
+    event: "location",
+    tab,
+    url: location.spec,
+    site: WebExtensionPolicy.getByURI(location)?.name,
+    outside: isOutside(location),
+    back: browser.canGoBack,
+    forward: browser.canGoForward,
+  });
+  bookmarks.say(tab).catch(console.error);
+}
+
 function progress(tab, browser) {
   return {
     QueryInterface: ChromeUtils.generateQI([
@@ -576,16 +600,7 @@ function progress(tab, browser) {
         fixSize(browser);
       }
       if (webProgress.isTopLevel && location.spec != "about:blank") {
-        control.send({
-          event: "location",
-          tab,
-          url: location.spec,
-          site: WebExtensionPolicy.getByURI(location)?.name,
-          outside: isOutside(location),
-          back: browser.canGoBack,
-          forward: browser.canGoForward,
-        });
-        bookmarks.say(tab).catch(console.error);
+        sayLocation(tab, browser, location);
       }
       gBrowser.tell("onLocationChange", browser, ...arguments);
     },

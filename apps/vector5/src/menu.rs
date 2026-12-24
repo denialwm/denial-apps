@@ -44,6 +44,8 @@ pub enum Choice {
     AddToHome,
     AddToApps,
     Settings,
+    /// The tab of this number gets a window of its own.
+    TabToWindow(i64),
 }
 
 impl Choice {
@@ -70,6 +72,7 @@ impl Choice {
             Choice::AddToHome => ("Add to home", Icon::Home),
             Choice::AddToApps => ("Add to apps", Icon::Apps),
             Choice::Settings => ("Settings", Icon::Settings),
+            Choice::TabToWindow(_) => ("Move to new window", Icon::Outgoing),
         }
     }
 
@@ -100,6 +103,8 @@ pub struct Menu {
     pub choices: Vec<Vec<Choice>>,
     /// Where it starts, under the button.
     pub top: f32,
+    /// Its left end. It is at the window's right without.
+    pub left: Option<f32>,
     /// It is for a pointer and a keyboard, not for a finger.
     pub desk: bool,
     pub appeared: Tween,
@@ -249,8 +254,13 @@ impl Render for Menu {
             .child(
                 face.absolute()
                     .top(px(top))
-                    .right(px(INSET))
-                    .min_w(px(if self.desk { 272. } else { 196. }))
+                    .map(|menu| match self.left {
+                        Some(left) => menu.left(px(left)).min_w(px(196.)),
+                        None => {
+                            menu.right(px(INSET))
+                                .min_w(px(if self.desk { 272. } else { 196. }))
+                        }
+                    })
                     .p(px(6.))
                     .flex()
                     .flex_col()

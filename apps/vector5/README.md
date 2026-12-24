@@ -27,7 +27,8 @@ to `~/.local/share/vector5`.
   their number. The page shrinks into its card and grows out of it. A new
   tab is empty and shows the home; what a page opens in a new tab or window
   gets a tab. All but the empty ones are kept in
-  `~/.local/share/vector5/tabs.json` while the browser is closed,
+  `~/.local/share/vector5/tabs.json` while the browser is closed, those of
+  each window that was open to the end in a window of their own,
   their pictures in `previews/` beside it, and one of the last time loads
   when it is first shown. When one is closed or comes back the others move to
   their new places.
@@ -95,6 +96,13 @@ Firefox finds (`setIcon` in `firefox/content/gbrowser.js`) and `src/smooth.rs`
 makes as small as it is drawn, and a line under the header moves while a page
 loads.
 
+A tab dragged out of the strip (`src/carried.rs`) becomes a drag of the
+system's, whose picture of the tab and its page Firefox draws. Back over the
+strip the tab is in it again, and let go anywhere else it gets a window of its
+own, as from **Move to new window** under the right button. Its page goes there
+as it is, with what was typed and where Back leads (`firefox/content/move.js`).
+A window's only tab takes the window along.
+
 On a computer nothing is made for a finger (`Browser::desk`): there is no
 button for the overview of the tabs, downloads have one instead, and what can
 be clicked lights up under the pointer (`src/hover.rs`). A tablet is as wide
@@ -135,7 +143,8 @@ Every window is the same process over the same Firefox (`src/windows.rs`), so
 they share the sign-ins. Each has a window of Firefox's with a socket of its own,
 whose name is the title that `src/page.rs` knows it by. What Firefox has only one
 of for all of them, `firefox/content/DenialHooks.sys.mjs` passes on to the window
-the page is in. Firefox leaves with the last window.
+the page is in. Firefox leaves with the last window. A link from another program
+opens in the window that was used last.
 
 `src/page.rs` is the display Firefox connects to. It passes what Firefox asks
 for on to Denial over GPUI's own connection, object for object, so buffers,

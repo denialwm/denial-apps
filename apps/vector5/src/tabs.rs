@@ -183,8 +183,8 @@ fn make_private(directory: &Path) -> io::Result<()> {
     std::fs::set_permissions(directory, Permissions::from_mode(0o700))
 }
 
-/// The tabs of the last time, numbered from 1.
-pub fn load() -> Vec<Tab> {
+/// The tabs of each window of the last time, numbered from 1.
+pub fn load() -> Vec<Vec<Tab>> {
     let read = data_directory().and_then(|data| std::fs::read_to_string(data.join("tabs.json")));
     match read {
         Ok(text) => parse(&text),
@@ -197,10 +197,24 @@ pub fn load() -> Vec<Tab> {
     }
 }
 
-fn parse(text: &str) -> Vec<Tab> {
+fn parse(text: &str) -> Vec<Vec<Tab>> {
     let saved: Vec<Value> = serde_json::from_str(text).unwrap_or_default();
-    saved
-        .iter()
+    // Until there could be several windows, the tabs of the one were not in a
+    // list of their own.
+    let windows = if saved.iter().all(Value::is_array) {
+        saved
+    } else {
+        vec![Value::from(saved)]
+    };
+    let windows = windows.iter().filter_map(Value::as_array);
+    windows
+        .map(|tabs| parse_window(tabs))
+        .filter(|tabs| !tabs.is_empty())
+        .collect()
+}
+
+fn parse_window(tabs: &[Value]) -> Vec<Tab> {
+    tabs.iter()
         .filter_map(|tab| {
             let (url, title) = (tab["url"].as_str()?, tab["title"].as_str()?);
             Some((url, title, &tab["key"], &tab["icon"]))
@@ -219,8 +233,18 @@ fn parse(text: &str) -> Vec<Tab> {
         .collect()
 }
 
-/// What `save` writes of `tabs`.
-pub fn saved(tabs: &[Tab]) -> String {
+/// The tabs of a window as a new one has them the next time.
+pub fn restored(tabs: &[Tab]) -> Vec<Tab> {
+    parse(&saved([tabs])).pop().unwrap_or_default()
+}
+
+/// What `save` writes of the tabs of each window.
+pub fn saved<'a>(windows: impl IntoIterator<Item = &'a [Tab]>) -> String {
+    let windows: Vec<_> = windows.into_iter().map(saved_window).collect();
+    Value::from(windows).to_string()
+}
+
+fn saved_window(tabs: &[Tab]) -> Value {
     let tabs: Vec<_> = tabs
         .iter()
         .filter(|tab| !tab.at_home && !tab.url.is_empty() && !tab.private && !tab.popup)
@@ -229,7 +253,7 @@ pub fn saved(tabs: &[Tab]) -> String {
             json!({ "url": tab.url, "title": tab.title.as_ref(), "key": tab.key, "icon": icon })
         })
         .collect();
-    Value::from(tabs).to_string()
+    Value::from(tabs)
 }
 
 pub fn save(text: &str) {
@@ -314,7 +338,13 @@ mod tests {
         first.icon = Some(site_icon(vec![1, 2, 3]));
         let key = first.key;
         // One a page opened and never sent anywhere is not kept.
-        let tabs = parse(&saved(&[first, Tab::new(-1, ""), Tab::new(9, "http://d/")]));
+        let first = [first, Tab::new(-1, ""), Tab::new(9, "http://d/")];
+        let other = [Tab::new(1, "http://e/")];
+        let empty = [Tab::new(1, "")];
+        let windows = parse(&saved([&first[..], &empty[..], &other[..]]));
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[1][0].name(), "e");
+        let tabs = &windows[0];
         assert_eq!(tabs.len(), 2);
         assert_eq!((tabs[0].id, tabs[0].name()), (1, "A \"b\"".into()));
         assert_eq!((tabs[1].id, tabs[1].name()), (2, "d".into()));
@@ -323,6 +353,11 @@ mod tests {
         assert_eq!(tabs[0].icon.as_ref().unwrap().bytes(), [1, 2, 3]);
         assert!(tabs[1].icon.is_none());
         assert_ne!(tabs[1].key, key);
+        // As they were kept while there was one window.
+        let old = saved_window(&first).to_string();
+        assert_eq!(parse(&old).len(), 1);
+        assert_eq!(parse(&old)[0][0].key, key);
         assert!(parse("broken").is_empty());
+        assert!(parse("[]").is_empty());
     }
 }

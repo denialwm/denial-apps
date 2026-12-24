@@ -162,6 +162,9 @@ window.gReduceMotion = true;
 window.PopupNotifications = {
   open: new Set(),
 
+  /** A page goes to another window: what it asks is turned away with its tab. */
+  _swapBrowserNotifications() {},
+
   show(browser, id, message, anchor, mainAction, secondaryActions, options) {
     this.getNotification(id, browser)?.remove();
     const notification = {

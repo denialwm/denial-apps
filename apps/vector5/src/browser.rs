@@ -41,13 +41,13 @@ use gpui::{
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
+use crate::carried::Carried;
 use crate::default;
 use crate::engine::{Ask, Engine, Event, How, List, Pane, Settings, Visited};
 use crate::find::Find;
 use crate::hero::{self, CardPlace, Hero};
 use crate::home::{self, COLUMN, DeskTile, Dragged, Grid};
 use crate::hover;
-use crate::instance::Request;
 use crate::lists::Listed;
 use crate::menu::{self, Choice, Menu};
 use crate::notice::{self, Act, Notice};
@@ -63,7 +63,7 @@ use crate::strip::Strip;
 use crate::tabs::{self, Tab};
 use crate::tray::{Offer, Tray};
 use crate::web_app::WebApp;
-use crate::wide::Load;
+use crate::wide::{self, Load};
 use crate::windows::{Shared, Windows};
 
 actions!(browser, [Back, Escape]);
@@ -99,8 +99,6 @@ const FROST: u64 = 140;
 
 /// How many closed tabs can be brought back.
 const CLOSED: usize = 20;
-/// How long the tabs may change before they are written down.
-const SAVE_AFTER: Duration = Duration::from_millis(500);
 /// Wait briefly at launch before decoding saved tab previews in the background
 /// so startup and first page paint stay uncontested.
 const PREVIEW_START_DELAY: Duration = Duration::from_millis(400);
@@ -137,7 +135,7 @@ pub struct Browser {
     /// The one that was added last.
     pub(crate) added: Option<String>,
     pub(crate) look: Rc<Look>,
-    font: Font,
+    pub(crate) font: Font,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) search: gpui::Entity<TextInput>,
     /// The search has the keyboard, or had it as the home was left.
@@ -260,11 +258,12 @@ pub struct Browser {
     pub(crate) phone: bool,
     /// The tabs of a wide window's bar.
     pub(crate) strip: Strip,
+    /// The one of them that is dragged out of the window.
+    pub(crate) carried: Option<Carried>,
     /// Its line while a page loads.
     pub(crate) load: Option<Load>,
     /// How much its address is typed in: 0 not, 1 it is.
     pub(crate) typed: Spring,
-    saving: Task<()>,
     _settings: Task<()>,
     _events: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -341,12 +340,23 @@ pub(crate) fn load_look() -> Look {
     look
 }
 
+/// What a new window opens with.
+#[derive(Default)]
+pub struct Content {
+    /// Those of the last time.
+    pub tabs: Vec<Tab>,
+    /// A tab of the window Firefox knows by this name.
+    pub moved: Option<(Tab, String)>,
+    /// Opened in an empty tab, if there is one.
+    pub address: String,
+    pub private: bool,
+}
+
 impl Browser {
-    /// The window of `app`, or the browser's own, which opens what `request`
-    /// asks for.
+    /// The window of `app`, or one of the browser's, with `content` in it.
     pub fn new(
         app: Option<Rc<WebApp>>,
-        request: &Request,
+        content: Content,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -382,6 +392,11 @@ impl Browser {
                 }
             }),
             cx.observe_window_bounds(window, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    Windows::used(cx.entity_id(), cx);
+                }
+            }),
         ];
         if window.handle_keyboard_inset() {
             subscriptions.push(cx.observe_keyboard_inset(window, |this, window, cx| {
@@ -398,13 +413,23 @@ impl Browser {
             denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
         subscriptions.extend(insets);
         let (events, received) = async_channel::unbounded();
-        // An empty tab to start in, after those of the last time.
-        let mut tabs = match app {
-            Some(_) => Vec::new(),
-            None => tabs::load(),
-        };
+        let Content {
+            mut tabs,
+            moved,
+            address,
+            private,
+        } = content;
         let current = tabs.len() as i64 + 1;
-        tabs.push(Tab::new(current, ""));
+        // Without another window's tab, an empty one to start in.
+        let from = moved.map(|(mut tab, from)| {
+            let old = std::mem::replace(&mut tab.id, current);
+            tab.opener = None;
+            tabs.push(tab);
+            (from, old)
+        });
+        if from.is_none() {
+            tabs.push(Tab::new(current, ""));
+        }
         let keys: Vec<_> = tabs.iter().map(|tab| (tab.id, tab.key)).collect();
         let columns = Self::columns(window);
         let keyboard = Keyboard {
@@ -438,6 +463,7 @@ impl Browser {
             dialog: look.spring(springs::SETTLE, 0.0),
             grown: false,
             strip: Strip::new(&look),
+            carried: None,
             load: None,
             typed: look.spring(springs::SNAPPY, 0.0),
             look,
@@ -507,7 +533,6 @@ impl Browser {
             engine: None,
             shared: None,
             status_top,
-            saving: Task::ready(()),
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
             _events: cx.spawn_in(window, async move |this, cx| {
                 while let Ok(event) = received.recv().await {
@@ -523,15 +548,22 @@ impl Browser {
             Some(app) => app.url.clone(),
             None => {
                 browser.schedule_previews(cx);
-                request.address.clone()
+                address
             }
         };
         if let Err(error) = browser.start(events, window, cx) {
             eprintln!("vector5: {error}");
             browser.failure = Some(error.to_string().into());
+        } else if let Some((from, old)) = from {
+            if let (Some(engine), Some(tab)) = (&browser.engine, browser.tabs.last())
+                && tab.live
+            {
+                engine.adopt(tab, &from, old);
+            }
+            browser.select(current, window, cx);
         } else if !first.is_empty() {
             if let Some(tab) = browser.tabs.last_mut() {
-                tab.private = request.private;
+                tab.private = private;
             }
             browser.open(&first, window, cx);
         }
@@ -564,9 +596,7 @@ impl Browser {
     /// Prunes stale preview files immediately and decodes saved tab previews
     /// after a short startup grace period (or immediately when Tabs opens).
     fn schedule_previews(&mut self, cx: &mut Context<Self>) {
-        let keys: Vec<_> = self.pending_previews.iter().map(|(_, key)| *key).collect();
-        cx.background_spawn(async move { preview::keep_only(&keys) })
-            .detach();
+        Windows::prune_previews(cx);
         if self.pending_previews.is_empty() {
             return;
         }
@@ -647,6 +677,11 @@ impl Browser {
 
     /// Writes the current search history snapshot on a background thread.
     pub(crate) fn save_searches(&self, cx: &mut Context<Self>) {
+        let searches = self.searches.clone();
+        Windows::share(cx, move |other, cx| {
+            other.searches = searches.clone();
+            cx.notify();
+        });
         let saved = self.searches.snapshot();
         cx.background_spawn(async move { searches::write_snapshot(saved) })
             .detach();
@@ -685,6 +720,10 @@ impl Browser {
         Ok(())
     }
 
+    pub fn id(&self) -> gpui::EntityId {
+        self.me.entity_id()
+    }
+
     /// Whether Firefox is gone, and no page of this window comes back.
     pub fn stopped(&self) -> bool {
         self.engine.is_none()
@@ -693,8 +732,7 @@ impl Browser {
     /// Takes the page out of the window, which closes.
     pub fn close(&mut self, cx: &mut App) {
         if self.app.is_none() {
-            self.saving = Task::ready(());
-            tabs::save(&tabs::saved(&self.tabs));
+            Windows::save_closing(self, cx);
             self.save_shortcuts_now();
         }
         self.engine = None;
@@ -703,7 +741,7 @@ impl Browser {
             page.show(false);
         }
         self.shared = None;
-        Windows::closed(self.me.entity_id(), page, cx);
+        Windows::closed(self.id(), page, cx);
     }
 
     /// Takes Denial's look afresh whenever its settings change.
@@ -774,6 +812,12 @@ impl Browser {
                 width,
                 height,
             } => return self.take_preview(tab, path, width, height, cx),
+            Event::Carried {
+                tab,
+                path,
+                width,
+                height,
+            } => return self.take_carried(tab, path, (width, height), window, cx),
             Event::Title { tab, title } => {
                 let Some(at) = self.tab_mut(tab) else {
                     return;
@@ -1092,16 +1136,9 @@ impl Browser {
     }
 
     pub(crate) fn save_soon(&mut self, cx: &mut Context<Self>) {
-        if self.app.is_some() {
-            return;
+        if self.app.is_none() {
+            Windows::save_soon(cx);
         }
-        self.saving = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SAVE_AFTER).await;
-            let Ok(text) = this.update(cx, |view, _| tabs::saved(&view.tabs)) else {
-                return;
-            };
-            cx.background_spawn(async move { tabs::save(&text) }).await;
-        });
     }
 
     /// `tab` can be seen now.
@@ -1549,6 +1586,28 @@ impl Browser {
         self.keyboard.over_page()
     }
 
+    /// Takes out a tab that goes to another window. Another shows in its
+    /// place, as in `drop_tab`.
+    pub(crate) fn lift_tab(
+        &mut self,
+        id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Tab> {
+        let at = self.tabs.iter().position(|tab| tab.id == id)?;
+        let tab = self.tabs.remove(at);
+        // This window has it no longer.
+        self.release_image(tab.preview.clone(), Some(window), cx);
+        self.show_beside(at, &tab, window, cx);
+        Some(tab)
+    }
+
+    pub(crate) fn insert_tab(&mut self, at: usize, tab: Tab, cx: &mut Context<Self>) {
+        self.tabs.insert(at.min(self.tabs.len()), tab);
+        self.tabs_changed(cx);
+        cx.notify();
+    }
+
     /// Takes out a tab Firefox no longer has. Its opener shows in its place,
     /// or the tab beside it.
     fn drop_tab(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) -> Option<Tab> {
@@ -1557,9 +1616,7 @@ impl Browser {
         let dropped_preview = tab.preview.take();
         self.asks.retain(|ask| ask.tab != Some(id));
         if self.app.is_none() {
-            let keys: Vec<_> = self.tabs.iter().map(|tab| tab.key).collect();
-            cx.background_spawn(async move { preview::keep_only(&keys) })
-                .detach();
+            Windows::prune_previews(cx);
         }
         let dropped_hero = if self.hero.as_ref().is_some_and(|hero| hero.tab == id) {
             self.hero.take().and_then(|hero| hero.picture)
@@ -1581,8 +1638,15 @@ impl Browser {
             self.add_tab();
             self.go(View::Home, cx);
         }
+        self.show_beside(at, &tab, window, cx);
+        Some(tab)
+    }
+
+    /// `tab` left its place `at`: its opener shows in its place, or the tab
+    /// beside it.
+    fn show_beside(&mut self, at: usize, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs_changed(cx);
-        if self.current == id {
+        if self.current == tab.id {
             let beside = at.min(self.tabs.len() - 1);
             self.current = tab
                 .opener
@@ -1593,7 +1657,6 @@ impl Browser {
             }
         }
         cx.notify();
-        Some(tab)
     }
 
     /// An empty tab, which is the current one then.
@@ -1624,22 +1687,35 @@ impl Browser {
         let Some(engine) = &self.engine else {
             return;
         };
+        engine.clear();
+        if self.searches.clear() {
+            self.save_searches(cx);
+        }
+        self.forget_tabs(cx);
+        Windows::share(cx, |other, cx| {
+            other.forget_tabs(cx);
+            if other.view != View::Settings {
+                other.go(View::Home, cx);
+            }
+        });
+        self.clearing = Clearing::Running;
+    }
+
+    /// Closes the tabs for good.
+    fn forget_tabs(&mut self, cx: &mut Context<Self>) {
         let mut dropped = Vec::new();
         for mut tab in self.tabs.drain(..) {
-            engine.close(tab.id);
+            if let Some(engine) = &self.engine {
+                engine.close(tab.id);
+            }
             if let Some(preview) = tab.preview.take() {
                 dropped.push(preview);
             }
         }
-        engine.clear();
         self.closed.clear();
-        if self.searches.clear() {
-            self.save_searches(cx);
-        }
         self.recent.clear();
         self.visited.clear();
-        cx.background_spawn(async { preview::keep_only(&[]) })
-            .detach();
+        Windows::prune_previews(cx);
         if let Some((_, whole)) = self.whole.take() {
             dropped.push(whole);
         }
@@ -1650,7 +1726,6 @@ impl Browser {
             self.release_image(Some(image), None, cx);
         }
         self.add_tab();
-        self.clearing = Clearing::Running;
         self.tabs_changed(cx);
         cx.notify();
     }
@@ -2375,6 +2450,30 @@ impl Browser {
             buttons,
             choices,
             top: self.page_top() + 2.0,
+            left: None,
+            desk: self.desk(),
+            goes: None,
+            appeared: self.look.tween(menu::APPEAR),
+        };
+        self.menu = Some(cx.new(|_| menu));
+        self.close_notice(cx);
+        cx.notify();
+    }
+
+    /// What can be done with a tab of the row, at the pointer.
+    pub(crate) fn open_tab_menu(&mut self, id: i64, x: f32, cx: &mut Context<Self>) {
+        // The only one has a window of its own.
+        if self.tabs.len() == 1 {
+            return;
+        }
+        let menu = Menu {
+            look: self.look.clone(),
+            font: self.font.clone(),
+            browser: cx.entity().downgrade(),
+            buttons: Vec::new(),
+            choices: vec![vec![Choice::TabToWindow(id)]],
+            top: self.status_top + wide::STRIP,
+            left: Some(x.min(self.across - 240.0)),
             desk: self.desk(),
             goes: None,
             appeared: self.look.tween(menu::APPEAR),
@@ -2476,6 +2575,7 @@ impl Browser {
                     }
                 }
             }
+            Choice::TabToWindow(id) => self.tab_to_window(id, window, cx),
             Choice::Star | Choice::Unstar => {
                 if let Some(engine) = &self.engine {
                     engine.star(id);
