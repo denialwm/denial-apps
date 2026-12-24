@@ -653,7 +653,13 @@ impl Browser {
         let sockets = Sockets::new()?;
         // The page leaves the window before the window closes: see `close`.
         self.page = Some(unsafe {
-            Page::new(display, surface, &sockets.display(), self.page_rect(window))
+            Page::new(
+                display,
+                surface,
+                &sockets.display(),
+                self.page_rect(window),
+                !self.phone,
+            )
         }?);
         self.engine = Some(Engine::start(&sockets, self.phone, events)?);
         Ok(())
@@ -838,6 +844,7 @@ impl Browser {
                     self.ask_picture();
                     self.select(tab, window, cx);
                 }
+                window.activate_window();
             }
             Event::Closed(tab) => {
                 self.drop_tab(tab, window, cx);
@@ -848,6 +855,8 @@ impl Browser {
                 };
                 at.live = false;
                 at.loading = false;
+                at.pip = false;
+                at.pip_available = false;
                 if self.current == tab && self.view == View::Page {
                     self.go(View::Tabs, cx);
                 }
@@ -930,6 +939,23 @@ impl Browser {
                     tab.starred = on;
                 }
                 return;
+            }
+            Event::Pip {
+                tab,
+                available,
+                active,
+            } => {
+                let Some(at) = self.tab_mut(tab) else {
+                    return;
+                };
+                if at.pip_available == available && at.pip == active {
+                    return;
+                }
+                at.pip_available = available;
+                at.pip = active;
+                if !self.wide {
+                    return;
+                }
             }
             Event::Zoomed {
                 tab,
@@ -1082,6 +1108,7 @@ impl Browser {
             tab.at_home = false;
             tab.live = true;
             tab.loading = true;
+            tab.pip_available = false;
         }
         let old = self.whole.take().map(|(_, whole)| whole);
         self.release_image(old, Some(window), cx);

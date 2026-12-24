@@ -13,6 +13,7 @@
  */
 
 /* import-globals-from lists.js */
+/* import-globals-from pip.js */
 /* import-globals-from window.js */
 
 "use strict";
@@ -178,8 +179,16 @@ async function held(browser, page, { context, ...data }) {
       ]);
     }
   }
+  if (context.onVideo && pipEnabled()) {
+    choices.push([
+      "Watch in Picture-in-Picture",
+      "pip",
+      () => togglePipForVideo(page, context.targetIdentifier),
+    ]);
+  }
   // Pictures and films a script put together are the page's alone.
-  if ((onImage || video) && /^(https?|data):/.test(mediaURL)) {
+  const hasMediaUrl = (onImage || video) && /^(https?|data):/.test(mediaURL);
+  if (hasMediaUrl) {
     const what = onImage ? "image" : "media";
     choices.push(
       [`Open ${what} in new tab`, "image", () => openPage(mediaURL, "new")],
@@ -194,18 +203,19 @@ async function held(browser, page, { context, ...data }) {
     const said = data.selectionInfo?.fullText?.trim();
     await offer(browser, {}, plainChoices(browser, context, said));
   } else if (choices.length) {
-    const address = onLink ? linkURL : mediaURL;
-    await offer(
-      browser,
-      {
-        title:
-          (onLink && linkTextStr.trim()) ||
-          nameInside(address) ||
-          hostOf(address),
-        text: address.startsWith("data:") ? "" : shortAddress(address).slice(0, 300),
-      },
-      choices
-    );
+    const address = onLink ? linkURL : hasMediaUrl ? mediaURL : "";
+    const header = address
+      ? {
+          title:
+            (onLink && linkTextStr.trim()) ||
+            nameInside(address) ||
+            hostOf(address),
+          text: address.startsWith("data:")
+            ? ""
+            : shortAddress(address).slice(0, 300),
+        }
+      : {};
+    await offer(browser, header, choices);
   }
 }
 

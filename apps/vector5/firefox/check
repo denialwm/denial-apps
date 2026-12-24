@@ -7,9 +7,18 @@ import socket
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 PAGE = "data:text/html,<title>Hello</title><p>One word"
+VIDEO = "data:text/html;charset=utf-8," + urllib.parse.quote(
+    "<!doctype html><canvas id=c width=320 height=180></canvas>"
+    "<video id=v width=320 height=180 muted autoplay playsinline></video>"
+    "<script>const x=c.getContext('2d');x.fillRect(0,0,320,180);"
+    "v.srcObject=c.captureStream(10);"
+    "v.addEventListener('playing',()=>{document.title='VideoReady';});"
+    "v.play();</script>"
+)
 ASKING = "data:text/html,<script>setTimeout(() => confirm('Well?'))</script>"
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
@@ -69,6 +78,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
         do({"cmd": "find", "tab": 1, "text": "word"}, "found", tab=1)
         do({"cmd": "list", "list": "extensions", "text": ""}, "list", list="extensions")
         do({"cmd": "load", "tab": 1, "text": ASKING}, "ask", tab=1)
+        do({"cmd": "load", "tab": 2, "text": VIDEO}, "title", tab=2, title="VideoReady")
+        do({"cmd": "select", "tab": 2}, "shown", tab=2)
+        do({"cmd": "pip", "tab": 2}, "pip", tab=2, active=True)
+        do({"cmd": "pip", "tab": 2}, "pip", tab=2, active=False)
         stream.shutdown(socket.SHUT_RDWR)
         firefox.wait(60)
     except BaseException:

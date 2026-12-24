@@ -43,6 +43,10 @@ to `~/.local/share/vector5`.
 - **Zoom**: Ctrl with +, - and 0, or with the wheel. Each website keeps its own
   (`firefox/content/zoom.js`). The address says it unless it is the usual one,
   which a click on it brings back.
+- **Picture-in-Picture**: on computers, videos can pop out into a floating
+  player window from Firefox's hover toggle, the video right-click menu, the
+  address bar button or Ctrl+Shift+]. Tabs with an active player show a badge in
+  the tab strip and stay alive in the background.
 - **Questions**: a dropdown's options, a page's dialogs, sign-ins,
   permissions, dates, colors, files and what a held link offers come up on a
   sheet over the page.
@@ -151,8 +155,7 @@ As the window closes the display stays until Firefox has written its profile
 down and left (`Browser::close`), since Firefox crashes without one. A browser
 opened in that moment waits for it.
 
-Not there yet: DRM videos on phones, picture in picture, and sync with other
-devices.
+Not there yet: DRM videos on phones, and sync with other devices.
 
 ## Build
 

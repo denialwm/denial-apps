@@ -11,6 +11,7 @@
  */
 
 /* import-globals-from asks.js */
+/* import-globals-from pip.js */
 /* import-globals-from window.js */
 
 "use strict";
@@ -52,6 +53,10 @@ window.gBrowser = new (class extends EventTarget {
 
   getBrowserForTab(tab) {
     return tab.linkedBrowser;
+  }
+
+  shouldActivateDocShell(browser) {
+    return tabOf(browser) === shown && !document.hidden;
   }
 
   getTabDialogBox(browser) {
@@ -167,6 +172,10 @@ async function sendIcon(tab, url) {
 }
 
 class DenialTab extends MozXULElement {
+  static get observedAttributes() {
+    return ["pictureinpicture"];
+  }
+
   // Extensions ask for these of every tab.
   attention = false;
   hidden = false;
@@ -177,6 +186,12 @@ class DenialTab extends MozXULElement {
   soundPlaying = false;
   undiscardable = false;
   lastAccessed = Date.now();
+
+  attributeChangedCallback(name) {
+    if (name == "pictureinpicture" && this.linkedBrowser) {
+      onPipAttributeChanged(this.linkedBrowser);
+    }
+  }
 
   get index() {
     return gBrowser.tabs.indexOf(this);

@@ -95,6 +95,7 @@ enum Does {
     Address,
     Zoom(i32),
     Fullscreen,
+    Pip,
 }
 
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -139,6 +140,8 @@ pub fn bind_keys(cx: &mut App) {
         ("ctrl--", Does::Zoom(-1)),
         ("ctrl-0", Does::Zoom(0)),
         ("f11", Does::Fullscreen),
+        ("ctrl-shift-]", Does::Pip),
+        ("ctrl-shift-}", Does::Pip),
         ("ctrl-9", Does::Nth(usize::MAX)),
     ];
     let places = [
@@ -234,6 +237,13 @@ impl Browser {
                 }
             }
             Does::Fullscreen => window.toggle_fullscreen(),
+            Does::Pip => {
+                if !self.phone
+                    && let Some(engine) = self.engine.as_ref().filter(|_| on_page)
+                {
+                    engine.pip(self.current);
+                }
+            }
         }
     }
 
@@ -635,6 +645,13 @@ impl Browser {
                             .text_color(solid(text))
                             .child(place.face.name.clone()),
                     )
+                    .children(place.face.pip.then(|| {
+                        icon(
+                            Icon::PictureInPicture,
+                            px(14.),
+                            solid(self.look.accent_text),
+                        )
+                    }))
                     .child(cross),
             )
             .child(
@@ -830,6 +847,9 @@ impl Browser {
                     ),
             )
             .children((tab.zoom != 100 || self.zoom_said.is_some()).then(|| self.zoomed(tab, cx)))
+            .children(
+                (!self.phone && (tab.pip || tab.pip_available)).then(|| self.pip_button(tab, cx)),
+            )
             .child(self.star(tab, cx))
     }
 
@@ -920,6 +940,23 @@ impl Browser {
             }
         })
         .collect()
+    }
+
+    /// The Picture-in-Picture toggle in the address, while a video is there or playing out.
+    fn pip_button(&self, tab: &Tab, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = tab.id;
+        let tint = if tab.pip {
+            solid(self.look.accent_text)
+        } else {
+            solid(self.look.palette.secondary)
+        };
+        self.press("pip", cx, move |this, _, _| {
+            if let Some(engine) = &this.engine {
+                engine.pip(id);
+            }
+        })
+        .size(px(28.))
+        .child(icon(Icon::PictureInPicture, px(17.), tint))
     }
 
     /// The star in the address, for a bookmark.

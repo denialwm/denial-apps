@@ -8,8 +8,17 @@
 <!-- The private tabs: a <browser> is private when what it is in is. -->
 <window
   id="private-window"
+  xmlns:html="http://www.w3.org/1999/xhtml"
   xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
 >
+  <linkset>
+    <html:link rel="localization" href="branding/brand.ftl" />
+    <html:link rel="localization" href="browser/browser.ftl" />
+  </linkset>
   <script src="chrome://denial/content/private.js" />
   <stack class="tabs" flex="1" />
+  <box hidden="true">
+    <box id="picture-in-picture-button" />
+    <key id="key_togglePictureInPicture" key="]" modifiers="accel,shift" />
+  </box>
 </window>

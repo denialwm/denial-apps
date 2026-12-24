@@ -23,7 +23,7 @@
  *      {cmd: "removeEngine", name}, {cmd: "clear"},
  *      {cmd: "answer", ...} (see asks.js),
  *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js,
- *      glass.js, suggest.js, tools.js and zoom.js
+ *      glass.js, pip.js, suggest.js, tools.js and zoom.js
  * Out: {event: "location", tab, url, site, back, forward} (`site`: the extension
  *      whose page it is), {event: "title", tab, title},
  *      {event: "loading", tab, on}, {event: "shown", tab},
@@ -34,7 +34,7 @@
  *      {event: "searched", text} (what was loaded is no address: it was
  *      looked up), {event: "cleared"}, {event: "ask"}, {event: "unask"} (see
  *      asks.js), {event: "fullscreen"} (see fullscreen.js), and those of
- *      lists.js, suggest.js, tools.js and zoom.js
+ *      lists.js, pip.js, suggest.js, tools.js and zoom.js
  */
 
 /* import-globals-from asks.js */
@@ -43,6 +43,7 @@
 /* import-globals-from gbrowser.js */
 /* import-globals-from glass.js */
 /* import-globals-from lists.js */
+/* import-globals-from pip.js */
 /* import-globals-from tools.js */
 /* import-globals-from zoom.js */
 
@@ -69,10 +70,11 @@ if (settings.has("phone")) {
   prefs.setIntPref("dom.ipc.processCount.webIsolated", 2);
   prefs.setBoolPref("browser.tabs.unloadOnLowMemory", true);
 } else {
-  // A computer's tabs show their sites' icons (gbrowser.js).
-  Services.prefs
-    .getDefaultBranch("")
-    .setBoolPref("browser.chrome.site_icons", true);
+  const prefs = Services.prefs.getDefaultBranch("");
+  // A computer's tabs show their sites' icons (gbrowser.js) and can pop
+  // videos out into Picture-in-Picture (pip.js).
+  prefs.setBoolPref("browser.chrome.site_icons", true);
+  prefs.setBoolPref("media.videocontrols.picture-in-picture.enabled", true);
 }
 
 const lazy = {};
@@ -242,6 +244,9 @@ async function command(message) {
     case "leaveFullscreen":
       leaveFullscreen();
       break;
+    case "pip":
+      await togglePip(browser);
+      break;
     case "answer":
       answered(message);
       break;
@@ -397,7 +402,7 @@ function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
     }
   });
   browser.addEventListener("XULFrameLoaderCreated", () => {
-    if (shown === tab) {
+    if (shown === tab || isInPip(browser)) {
       browser.preserveLayers(true);
     }
   });
@@ -449,6 +454,7 @@ function removeTab(tab) {
   if (!browser) {
     return;
   }
+  closePipForBrowser(browser);
   browser.denialTab.say("TabClose");
   tabs.delete(tab);
   dropAsks(browser);
@@ -469,6 +475,7 @@ function hold(browser, on) {
   }
   if (on) {
     dropAsks(browser);
+    closePipForBrowser(browser);
     browser.browsingContext.mediaController?.mute();
   } else {
     browser.browsingContext.mediaController?.unmute();
@@ -487,8 +494,7 @@ function show(tab) {
     const selected = other === tab;
     browser.classList.toggle("shown", selected);
     browser.setAttribute("primary", selected);
-    browser.preserveLayers(selected);
-    browser.docShellIsActive = selected && !document.hidden;
+    syncTabActivity(browser);
   }
   const browser = tabs.get(tab);
   privatePlace?.then(frame => {
@@ -500,6 +506,7 @@ function show(tab) {
   if (!browser) {
     return;
   }
+  reportPip(browser);
   if (gBrowser.selectedTab != previousTab) {
     browser.denialTab.lastAccessed = Date.now();
     browser.denialTab.say("TabSelect", { previousTab });
@@ -634,6 +641,7 @@ function progress(tab, browser) {
       if (webProgress.isTopLevel && !(flags & LOCATION_CHANGE_SAME_DOCUMENT)) {
         PopupNotifications.locationChange(browser);
         restoreZoom(browser);
+        reportPip(browser);
       }
       if (webProgress.isTopLevel && location.spec != "about:blank") {
         control.send({
@@ -786,11 +794,8 @@ ChromeUtils.registerWindowActor("Denial", {
 // the window does not composite a blank chrome frame before the content
 // process repaints.
 document.addEventListener("visibilitychange", () => {
-  const browser = tabs.get(shown);
-  if (browser) {
-    const inactive = document.hidden;
-    browser.preserveLayers(true);
-    browser.docShellIsActive = !inactive;
+  for (const browser of tabs.values()) {
+    syncTabActivity(browser);
   }
 });
 
@@ -803,6 +808,7 @@ window.addEventListener(
       installAskHooks();
       installLoginHooks();
       installToolHooks();
+      installPipHooks();
       startExtensions();
       downloads.start().catch(console.error);
       knowAndroidLinks();

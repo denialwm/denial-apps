@@ -132,6 +132,16 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Save media", "保存媒体"),
     ("Open media in new tab", "在新标签页中打开媒体"),
     ("Copy media link", "复制媒体链接"),
+    ("Watch in Picture-in-Picture", "画中画播放"),
+    (
+        "Move Picture-in-Picture toggle to left",
+        "将画中画按钮移至左侧",
+    ),
+    (
+        "Move Picture-in-Picture toggle to right",
+        "将画中画按钮移至右侧",
+    ),
+    ("Hide Picture-in-Picture toggle", "隐藏画中画按钮"),
     ("Copy", "复制"),
     ("Rename", "重命名"),
     ("Name", "名称"),

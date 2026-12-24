@@ -102,6 +102,12 @@ pub enum Event {
         tab: i64,
         on: bool,
     },
+    /// Whether a tab has an eligible video or an active Picture-in-Picture window.
+    Pip {
+        tab: i64,
+        available: bool,
+        active: bool,
+    },
     /// How large a tab's page is, and whether that was asked for just now.
     Zoomed {
         tab: i64,
@@ -532,6 +538,11 @@ impl Engine {
         self.send(json!({ "cmd": "leaveFullscreen" }));
     }
 
+    /// Toggles Picture-in-Picture for a tab's video.
+    pub fn pip(&self, tab: i64) {
+        self.send(json!({ "cmd": "pip", "tab": tab }));
+    }
+
     pub fn answer(&self, id: i64, answer: Answer) {
         self.send(json!({
             "cmd": "answer",
@@ -781,6 +792,11 @@ fn parse(line: &str) -> Option<Event> {
             tab: tab()?,
             on: on("on")?,
         },
+        "pip" => Event::Pip {
+            tab: tab()?,
+            available: on("available")?,
+            active: on("active")?,
+        },
         "zoom" => Event::Zoomed {
             tab: tab()?,
             percent: value["percent"].as_u64()?.try_into().ok()?,
@@ -839,6 +855,7 @@ fn parse_icon(name: &Value) -> Option<Icon> {
         "more" => Icon::More,
         "site" => Icon::Language,
         "person" => Icon::Person,
+        "pip" => Icon::PictureInPicture,
         "plus" => Icon::Plus,
         "power" => Icon::Power,
         "private" => Icon::Private,
@@ -980,6 +997,14 @@ mod tests {
         assert!(matches!(
             parse(r#"{"event":"icon","tab":2,"png":"AQID"}"#),
             Some(Event::Icon { tab: 2, png }) if png == [1, 2, 3]
+        ));
+        assert!(matches!(
+            parse(r#"{"event":"pip","tab":3,"available":true,"active":false}"#),
+            Some(Event::Pip {
+                tab: 3,
+                available: true,
+                active: false
+            })
         ));
         assert!(parse(r#"{"event":"loading","on":false}"#).is_none());
         assert!(parse("nonsense").is_none());

@@ -42,6 +42,10 @@ pub struct Tab {
     pub desktop: bool,
     /// Its page is a bookmark.
     pub starred: bool,
+    /// A video of its page is currently playing in Picture-in-Picture.
+    pub pip: bool,
+    /// Its page currently has an eligible video for Picture-in-Picture.
+    pub pip_available: bool,
     /// How large its page is, in percent.
     pub zoom: u16,
     /// Firefox has it. One of the last time, or one whose process died,
@@ -62,6 +66,7 @@ pub struct Face {
     pub at_home: bool,
     pub private: bool,
     pub loading: bool,
+    pub pip: bool,
 }
 
 /// A site's icon, from the PNG Firefox makes of it.
@@ -99,6 +104,8 @@ impl Tab {
             popup: false,
             desktop: false,
             starred: false,
+            pip: false,
+            pip_available: false,
             zoom: 100,
             live: false,
             opener: None,
@@ -128,6 +135,7 @@ impl Tab {
             at_home: self.at_home,
             private: self.private,
             loading: self.loading,
+            pip: self.pip,
         }
     }
 
