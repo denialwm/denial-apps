@@ -66,9 +66,11 @@ actions!(
 const WIDE_BREAKPOINT: f32 = 780.0;
 const SIDEBAR_WIDTH: f32 = 232.0;
 const CONTENT_MAX_WIDTH: f32 = 760.0;
-const PILL_WIDTH: f32 = 54.0;
-const PILL_HEIGHT: f32 = 28.0;
-const PILL_TOP: f32 = 6.0;
+const PILL_WIDTH: f32 = 62.0;
+const PILL_HEIGHT: f32 = 32.0;
+const TAB_ICON_SIZE: f32 = 24.0;
+const TAB_GESTURE_PAD: f32 = 16.0;
+const PILL_TOP: f32 = 20.0;
 const FAB_CLEARANCE: f32 = 80.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1024,8 +1026,9 @@ impl Clock {
         let pill_pos = self.tab_indicator.value();
         let cell = (width / Tab::ALL.len() as f32).max(1.0);
         let running_timers = self.snapshot.timers.iter().filter(|t| t.running).count();
+        let tab_area = TAB_BAR + GESTURE_INSET - TAB_GESTURE_PAD;
 
-        let mut tabs = div().relative().h(px(TAB_BAR)).flex().child(
+        let mut tabs = div().relative().h(px(tab_area)).flex().child(
             div()
                 .absolute()
                 .top(px(PILL_TOP))
@@ -1059,8 +1062,9 @@ impl Clock {
                     .flex_col()
                     .items_center()
                     .pt(px(PILL_TOP))
-                    .gap(px(2.))
+                    .gap(px(3.))
                     .text_size(px(11.))
+                    .line_height(px(14.))
                     .font_weight(if selected {
                         FontWeight::BOLD
                     } else {
@@ -1080,7 +1084,7 @@ impl Clock {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(render_glyph(glyph, 20.0, solid(glyph_ink)))
+                            .child(render_glyph(glyph, TAB_ICON_SIZE, solid(glyph_ink)))
                             .children(badge),
                     )
                     .child(div().max_w_full().truncate().child(tr(label))),
@@ -1097,7 +1101,7 @@ impl Clock {
             .bg(bar_fill(&look))
             .border_t(px(floating::EDGE_WIDTH))
             .border_color(color(palette.foreground, palette.edge_alpha))
-            .pb(px(GESTURE_INSET))
+            .pb(px(TAB_GESTURE_PAD))
             .child(tabs)
     }
 
