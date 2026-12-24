@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::model::{Alarm, TimerEntry, WeekdaySet};
+use crate::model::{Alarm, AlarmTone, TimerEntry, WeekdaySet};
 use crate::tz::{self, LocalDateTime};
 
 /// Current UTC Unix timestamp in seconds.
@@ -215,54 +215,46 @@ pub fn format_stopwatch_ms(ms: u64) -> String {
     }
 }
 
-/// Reads Denial's `localization.twentyFourHourClock` setting (defaults to true).
-pub fn read_twenty_four_hour_clock() -> bool {
+/// What `read` finds in Denial's settings: the document the running session
+/// publishes, else the user's own file, which holds only what they changed.
+fn setting<T>(read: impl Fn(&serde_json::Value) -> Option<T>) -> Option<T> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("denial/settings.json"));
+        .filter(|dir| dir.is_absolute());
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map(|dir| dir.join("denial/settings.json"));
-    for path in [runtime, config].into_iter().flatten() {
-        if let Ok(bytes) = std::fs::read(path)
-            && let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes)
-            && let Some(flag) = json["localization"]["twentyFourHourClock"].as_bool()
-        {
-            return flag;
-        }
-    }
-    true
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    [runtime, config].into_iter().flatten().find_map(|dir| {
+        let bytes = std::fs::read(dir.join("denial/settings.json")).ok()?;
+        read(&serde_json::from_slice(&bytes).ok()?)
+    })
+}
+
+/// Reads Denial's `localization.twentyFourHourClock` setting (defaults to true).
+pub fn read_twenty_four_hour_clock() -> bool {
+    setting(|json| json["localization"]["twentyFourHourClock"].as_bool()).unwrap_or(true)
 }
 
 /// Reads Denial's `sound.vibration` / `sound.vibrationStrength` settings (0..=200).
 pub fn read_vibration_strength() -> u8 {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("denial/settings.json"));
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map(|dir| dir.join("denial/settings.json"));
-    for path in [runtime, config].into_iter().flatten() {
-        if let Ok(bytes) = std::fs::read(path)
-            && let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes)
-        {
-            let sound = &json["sound"];
-            if sound["vibration"].as_bool() == Some(false) {
-                return 0;
-            }
-            if let Some(strength) = sound["vibrationStrength"].as_f64()
-                && strength.is_finite()
-            {
-                return (strength.clamp(0.0, 2.0) * 100.0).round() as u8;
-            }
-            return 100;
-        }
+    setting(|json| Some(vibration_strength(&json["sound"]))).unwrap_or(100)
+}
+
+fn vibration_strength(sound: &serde_json::Value) -> u8 {
+    if sound["vibration"].as_bool() == Some(false) {
+        return 0;
     }
-    100
+    sound["vibrationStrength"]
+        .as_f64()
+        .filter(|strength| strength.is_finite())
+        .map_or(100, |strength| {
+            (strength.clamp(0.0, 2.0) * 100.0).round() as u8
+        })
+}
+
+/// The tone a new alarm starts with: Denial's `sound.alarmTone`.
+pub fn read_alarm_tone() -> AlarmTone {
+    setting(|json| json["sound"]["alarmTone"].as_str().map(AlarmTone::from_id)).unwrap_or_default()
 }
 
 #[cfg(test)]

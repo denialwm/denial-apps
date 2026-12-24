@@ -17,7 +17,7 @@ Everything but Settings and the Polkit agent is one Cargo workspace. The root `C
 the release profile. Settings is a workspace of its own, with its own `Cargo.lock` and
 the same profile in `apps/settings/Cargo.toml`, and the Polkit
 agent is its second member: Denial builds both for every distribution from
-this repository and gpui alone, and Camera needs Phonewave beside them. Keep the two in step when the
+this repository and gpui alone, and Camera and Clock need Phonewave beside them. Keep the two in step when the
 profile changes.
 
 ## Apps
@@ -42,7 +42,7 @@ profile changes.
 
 | Name | Purpose |
 |---|---|
-| [`denial-clock`](libraries/denial-clock) | Alarm/timer data model, offline `/usr/share/zoneinfo` timezone reader, recurrence math, synthesized alarm tones and D-Bus proxies |
+| [`denial-clock`](libraries/denial-clock) | Alarm/timer data model, offline `/usr/share/zoneinfo` timezone reader, recurrence math, alarm tones (built in and from files) and D-Bus proxies |
 | [`denial-contacts`](libraries/denial-contacts) | The contacts folder of vCard files, number matching as dmail does, inotify following |
 | [`denial-look`](libraries/denial-look) | Denial's application look: dark and light palettes, floors, radii, motion timings, curves and springs, mobile layout tokens, live settings |
 | [`denial-packages`](libraries/denial-packages) | What `denial-packages` says over D-Bus and its client proxy, for Packages and the notifier |

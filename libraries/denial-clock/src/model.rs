@@ -3,10 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Built-in synthesized alarm tones.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AlarmTone {
+/// The tones built in: an alarm can always ring with these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BuiltInTone {
     #[default]
     Dawn,
     Chime,
@@ -15,43 +14,106 @@ pub enum AlarmTone {
     Classic,
 }
 
-impl AlarmTone {
-    pub const ALL: [AlarmTone; 5] = [
-        AlarmTone::Dawn,
-        AlarmTone::Chime,
-        AlarmTone::Bells,
-        AlarmTone::Pulse,
-        AlarmTone::Classic,
+impl BuiltInTone {
+    pub const ALL: [BuiltInTone; 5] = [
+        BuiltInTone::Dawn,
+        BuiltInTone::Chime,
+        BuiltInTone::Bells,
+        BuiltInTone::Pulse,
+        BuiltInTone::Classic,
     ];
 
     pub const fn id(self) -> &'static str {
         match self {
-            AlarmTone::Dawn => "dawn",
-            AlarmTone::Chime => "chime",
-            AlarmTone::Bells => "bells",
-            AlarmTone::Pulse => "pulse",
-            AlarmTone::Classic => "classic",
+            BuiltInTone::Dawn => "dawn",
+            BuiltInTone::Chime => "chime",
+            BuiltInTone::Bells => "bells",
+            BuiltInTone::Pulse => "pulse",
+            BuiltInTone::Classic => "classic",
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
-            AlarmTone::Dawn => "Dawn",
-            AlarmTone::Chime => "Chime",
-            AlarmTone::Bells => "Bells",
-            AlarmTone::Pulse => "Pulse",
-            AlarmTone::Classic => "Classic",
+            BuiltInTone::Dawn => "Dawn",
+            BuiltInTone::Chime => "Chime",
+            BuiltInTone::Bells => "Bells",
+            BuiltInTone::Pulse => "Pulse",
+            BuiltInTone::Classic => "Classic",
+        }
+    }
+}
+
+/// What an alarm or timer rings with. Stored and sent as a string: a built-in
+/// tone's id, `none`, or a file's absolute path. Any other string is the
+/// default tone, so no state on disk is ever refused for its tone.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "serde_json::Value", into = "String")]
+pub enum AlarmTone {
+    BuiltIn(BuiltInTone),
+    Silent,
+    File(String),
+}
+
+impl Default for AlarmTone {
+    fn default() -> Self {
+        Self::BuiltIn(BuiltInTone::default())
+    }
+}
+
+impl AlarmTone {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::BuiltIn(tone) => tone.id(),
+            Self::Silent => "none",
+            Self::File(path) => path,
         }
     }
 
     pub fn from_id(id: &str) -> Self {
-        match id {
-            "chime" => AlarmTone::Chime,
-            "bells" => AlarmTone::Bells,
-            "pulse" => AlarmTone::Pulse,
-            "classic" => AlarmTone::Classic,
-            _ => AlarmTone::Dawn,
+        if id == "none" {
+            return Self::Silent;
         }
+        if let Some(tone) = BuiltInTone::ALL.into_iter().find(|tone| tone.id() == id) {
+            return Self::BuiltIn(tone);
+        }
+        if !id.starts_with('/') {
+            return Self::default();
+        }
+        // The installed files of the built-in tones are the same tones; the
+        // id also rings where they are not installed.
+        let installed = id
+            .strip_prefix(crate::tones::INSTALLED)
+            .and_then(|name| name.strip_prefix('/')?.strip_suffix(".wav"))
+            .and_then(|name| BuiltInTone::ALL.into_iter().find(|t| t.label() == name));
+        match installed {
+            Some(tone) => Self::BuiltIn(tone),
+            None => Self::File(id.to_owned()),
+        }
+    }
+
+    /// The tone's name, in English for the tones built in.
+    pub fn label(&self) -> &str {
+        match self {
+            Self::BuiltIn(tone) => tone.label(),
+            Self::Silent => "None",
+            Self::File(path) => std::path::Path::new(path)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or(path),
+        }
+    }
+}
+
+impl From<serde_json::Value> for AlarmTone {
+    fn from(value: serde_json::Value) -> Self {
+        Self::from_id(value.as_str().unwrap_or_default())
+    }
+}
+
+impl From<AlarmTone> for String {
+    fn from(tone: AlarmTone) -> Self {
+        tone.id().to_owned()
     }
 }
 
@@ -158,7 +220,7 @@ impl Alarm {
             enabled: true,
             label: String::new(),
             days: 0,
-            tone: AlarmTone::Dawn,
+            tone: AlarmTone::default(),
             vibrate: true,
             snooze_minutes: 9,
             gradual_volume: true,
@@ -309,4 +371,63 @@ pub struct ClockSnapshot {
     pub next_alarm_id: Option<String>,
     /// UTC Unix timestamp of the soonest active or snoozed alarm (0 if none).
     pub next_alarm_epoch: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_alarms_keep_their_tones() {
+        for tone in BuiltInTone::ALL {
+            let json = format!(
+                r#"{{"id":"a1","hour":7,"minute":30,"enabled":true,"tone":"{}"}}"#,
+                tone.id()
+            );
+            let alarm: Alarm = serde_json::from_str(&json).unwrap();
+            assert_eq!(alarm.tone, AlarmTone::BuiltIn(tone));
+            let saved = serde_json::to_value(&alarm).unwrap();
+            assert_eq!(saved["tone"], tone.id());
+        }
+        let alarm: Alarm =
+            serde_json::from_str(r#"{"id":"a1","hour":7,"minute":0,"enabled":true}"#).unwrap();
+        assert_eq!(alarm.tone, AlarmTone::default());
+    }
+
+    #[test]
+    fn no_tone_loses_the_alarms() {
+        for (tone, expected) in [
+            (r#""""#, AlarmTone::default()),
+            (r#""a tone of the future""#, AlarmTone::default()),
+            ("null", AlarmTone::default()),
+            ("7", AlarmTone::default()),
+            (r#"{"file":"/a.ogg"}"#, AlarmTone::default()),
+            (r#""none""#, AlarmTone::Silent),
+            (r#""/a b/é.ogg""#, AlarmTone::File("/a b/é.ogg".into())),
+        ] {
+            let json = format!(
+                r#"{{"alarms":[{{"id":"a","hour":7,"minute":0,"enabled":true,"tone":{tone}}}]}}"#
+            );
+            let state: ClockState = serde_json::from_str(&json).unwrap();
+            assert_eq!(state.alarms[0].tone, expected, "{tone}");
+            let again: ClockState =
+                serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+            assert_eq!(again, state);
+        }
+    }
+
+    #[test]
+    fn an_installed_built_in_tone_is_the_tone_built_in() {
+        assert_eq!(
+            AlarmTone::from_id("/usr/share/sounds/denial/alarms/Pulse.wav"),
+            AlarmTone::BuiltIn(BuiltInTone::Pulse)
+        );
+        let horizon = AlarmTone::from_id("/usr/share/sounds/denial/alarms/Horizon.wav");
+        assert_eq!(horizon.label(), "Horizon");
+        assert!(matches!(horizon, AlarmTone::File(_)));
+        // Someone's own file of that name is theirs.
+        let own = AlarmTone::from_id("/home/user/Pulse.wav");
+        assert_eq!((own.label(), own.id()), ("Pulse", "/home/user/Pulse.wav"));
+        assert!(matches!(own, AlarmTone::File(_)));
+    }
 }

@@ -10,10 +10,15 @@ anchored bottom tab bar with sliding accent pill) and a wide desktop layout
 ## Features
 
 - **Alarms**: one-shot and repeating weekday alarms, customizable label,
-  built-in synthesized tones (Dawn, Chime, Bells, Pulse, Classic) with live
-  preview, snooze duration, vibration (`hapticd`), and gradual volume fade-in.
+  tone, snooze duration, vibration (`hapticd`), and gradual volume fade-in.
   Shows the next upcoming alarm countdown and whether hardware `s2idle` wake is
   armed.
+- **Alarm tones**: the built-in Dawn, Chime, Bells, Pulse and Classic, the
+  files in `/usr/share/sounds/denial/alarms` (Phonewave's denial-sounds), the
+  person's own in `$XDG_DATA_HOME/sounds/denial/alarms`, or none. A tap in the
+  picker chooses a tone and plays six seconds of it; "Add a sound file" opens
+  the system's file picker and copies a WAV, FLAC, Ogg, Opus or MP3 file to
+  the person's own. A new alarm starts with Denial's `sound.alarmTone`.
 - **World Clock**: live analog clock face (`canvas`) and digital time with local
   timezone, plus a searchable world city list computed offline from
   `/usr/share/zoneinfo` TZif data (accurate DST transitions without mutating
@@ -36,7 +41,7 @@ or the device is suspended in `s2idle`:
 1. `denial-clockd` (in [`apps/clock-service`](../clock-service)) runs in the
    user's graphical session (`org.denialwm.Clock1`), persists state in
    `$XDG_STATE_HOME/denial/clock/state.json`, monitors `CLOCK_REALTIME` jumps
-   and `timedated` timezone changes, plays alarm audio (`pw-play` / `paplay` /
+   and `timedated` timezone changes, plays alarm tones (`pw-play` / `paplay` /
    `aplay`), drives `hapticd`, wakes the display via
    `org.freedesktop.ScreenSaver`, and posts urgent notifications.
 2. `denial-clock-wake` runs as a minimal system D-Bus service

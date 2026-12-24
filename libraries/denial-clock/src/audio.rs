@@ -1,70 +1,142 @@
-//! Pure-Rust WAV synthesizer for built-in alarm and timer tones.
+//! What an alarm sounds like: the tones built in, synthesized here, and the
+//! files of a person's choice, each an endless loop of 16 bit stereo.
 //!
-//! Produces clean 48 kHz 16-bit stereo PCM WAV buffers with gentle harmonic
-//! envelopes and zero external asset or codec dependencies.
+//! The denial-sounds package (Phonewave, `services/audio/sounds`) has the
+//! built-in tones as files, note for note: change them there and here
+//! together.
 
 use std::f32::consts::TAU;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
-use crate::model::AlarmTone;
+use tone_decoder::Tone;
+
+use crate::model::{AlarmTone, BuiltInTone};
 
 const SAMPLE_RATE: u32 = 48_000;
 
-/// Synthesizes a 48 kHz 16-bit stereo WAV buffer for `tone`.
-///
-/// When `preview` is true, renders a short ~2.6 s sample at full volume.
-/// When `preview` is false and `gradual_volume` is true, renders an ~18 s
-/// sequence that smoothly ramps from 15% to 100% amplitude so the first play
-/// eases in before looping at full level.
-pub fn synthesize_wav(tone: AlarmTone, gradual_volume: bool, preview: bool) -> Vec<u8> {
-    let phrase_secs: f32 = match tone {
-        AlarmTone::Dawn => 4.0,
-        AlarmTone::Chime => 3.6,
-        AlarmTone::Bells => 4.0,
-        AlarmTone::Pulse => 2.4,
-        AlarmTone::Classic => 2.0,
-    };
+/// How long a preview plays.
+pub const PREVIEW: Duration = Duration::from_secs(6);
 
-    let total_secs = if preview {
-        phrase_secs.min(2.8)
-    } else if gradual_volume {
-        (phrase_secs * 5.0).clamp(16.0, 22.0)
-    } else {
-        phrase_secs
-    };
+/// An alarm whose file cannot start this long after it is opened rings with
+/// the default tone.
+const FILE_WAIT: Duration = Duration::from_secs(1);
 
-    let frames = (total_secs * SAMPLE_RATE as f32) as usize;
-    let mut left = vec![0.0f32; frames];
-    let mut right = vec![0.0f32; frames];
+/// A tone going around.
+pub struct Loop {
+    source: Source,
+    /// The sample that comes next.
+    at: usize,
+}
 
-    let reps = (total_secs / phrase_secs).ceil() as usize;
-    for rep in 0..reps {
-        let base_t = rep as f32 * phrase_secs;
-        match tone {
-            AlarmTone::Dawn => render_dawn(&mut left, &mut right, base_t),
-            AlarmTone::Chime => render_chime(&mut left, &mut right, base_t),
-            AlarmTone::Bells => render_bells(&mut left, &mut right, base_t),
-            AlarmTone::Pulse => render_pulse(&mut left, &mut right, base_t),
-            AlarmTone::Classic => render_classic(&mut left, &mut right, base_t),
+enum Source {
+    BuiltIn(Vec<i16>),
+    File(Tone, u32),
+}
+
+impl Loop {
+    /// The sound of `tone`, none for silence. A file that cannot play becomes
+    /// the default tone: an alarm always rings. Waits up to a second for a
+    /// slow one.
+    pub fn open(tone: &AlarmTone) -> Option<Self> {
+        let source = match tone {
+            AlarmTone::Silent => return None,
+            AlarmTone::BuiltIn(tone) => Source::BuiltIn(synthesize(*tone)),
+            AlarmTone::File(path) => {
+                let file = Tone::open(Path::new(path));
+                match file.ready(Instant::now() + FILE_WAIT) {
+                    Ok(rate) => Source::File(file, rate),
+                    Err(error) => {
+                        eprintln!("clock: tone {path}: {error}");
+                        Source::BuiltIn(synthesize(BuiltInTone::default()))
+                    }
+                }
+            }
+        };
+        Some(Self { source, at: 0 })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        match self.source {
+            Source::BuiltIn(_) => SAMPLE_RATE,
+            Source::File(_, rate) => rate,
         }
     }
 
-    // Apply gradual volume ramp or soft fade-out for preview.
-    for i in 0..frames {
-        let t = i as f32 / SAMPLE_RATE as f32;
-        let gain = if preview {
-            let fade_out = ((total_secs - t) / 0.25).clamp(0.0, 1.0);
-            0.85 * fade_out
-        } else if gradual_volume {
-            let progress = (t / total_secs).clamp(0.0, 1.0);
-            0.15 + 0.85 * progress * progress
-        } else {
-            1.0
-        };
-        left[i] = (left[i] * gain).clamp(-0.95, 0.95);
-        right[i] = (right[i] * gain).clamp(-0.95, 0.95);
+    /// How many seconds a gradual alarm takes to be at full volume.
+    pub fn ramp_secs(&self) -> f32 {
+        match &self.source {
+            // Five phrases, about.
+            Source::BuiltIn(pcm) => {
+                (pcm.len() as f32 / 2.0 / SAMPLE_RATE as f32 * 5.0).clamp(16.0, 22.0)
+            }
+            Source::File(..) => 20.0,
+        }
     }
 
-    encode_wav_stereo_i16(&left, &right)
+    /// Fills `out` with the next interleaved stereo samples.
+    pub fn read(&mut self, out: &mut [i16]) {
+        match &self.source {
+            Source::BuiltIn(pcm) => {
+                for sample in out {
+                    *sample = pcm[self.at];
+                    self.at = (self.at + 1) % pcm.len();
+                }
+            }
+            Source::File(tone, _) => tone.read(&mut self.at, out),
+        }
+    }
+}
+
+/// How loud a ringing alarm is `seconds` after it began, 0 to 1. A gradual
+/// one eases in from 15% over its first `ramp` seconds.
+pub fn ringing_gain(seconds: f32, ramp: Option<f32>) -> f32 {
+    let Some(ramp) = ramp else {
+        return 1.0;
+    };
+    let progress = (seconds / ramp).clamp(0.0, 1.0);
+    0.15 + 0.85 * progress * progress
+}
+
+/// How loud a preview is `seconds` after it began: it fades out at the end of
+/// [`PREVIEW`].
+pub fn preview_gain(seconds: f32) -> f32 {
+    0.85 * ((PREVIEW.as_secs_f32() - seconds) / 0.4).clamp(0.0, 1.0)
+}
+
+/// Whether `path` is a sound an alarm can ring with, or why not. Takes a
+/// while: it reads the file.
+pub fn check(path: &Path) -> Result<(), String> {
+    Tone::open(path)
+        .ready(Instant::now() + Duration::from_secs(10))
+        .map(|_| ())
+}
+
+/// One phrase of a built-in tone, whose end leads into its start.
+fn synthesize(tone: BuiltInTone) -> Vec<i16> {
+    let phrase_secs: f32 = match tone {
+        BuiltInTone::Dawn => 4.0,
+        BuiltInTone::Chime => 3.6,
+        BuiltInTone::Bells => 4.0,
+        BuiltInTone::Pulse => 2.4,
+        BuiltInTone::Classic => 2.0,
+    };
+    let frames = (phrase_secs * SAMPLE_RATE as f32) as usize;
+    let mut left = vec![0.0f32; frames];
+    let mut right = vec![0.0f32; frames];
+    let render = match tone {
+        BuiltInTone::Dawn => render_dawn,
+        BuiltInTone::Chime => render_chime,
+        BuiltInTone::Bells => render_bells,
+        BuiltInTone::Pulse => render_pulse,
+        BuiltInTone::Classic => render_classic,
+    };
+    render(&mut left, &mut right, 0.0);
+    left.iter()
+        .zip(&right)
+        .flat_map(|(&l, &r)| [l, r])
+        .map(|x| (x.clamp(-0.95, 0.95) * 32767.0).round() as i16)
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -237,47 +309,65 @@ fn render_classic(left: &mut [f32], right: &mut [f32], base: f32) {
     }
 }
 
-fn encode_wav_stereo_i16(left: &[f32], right: &[f32]) -> Vec<u8> {
-    let frames = left.len().min(right.len());
-    let data_bytes = (frames * 4) as u32;
-    let mut out = Vec::with_capacity(44 + data_bytes as usize);
-
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    out.extend_from_slice(b"WAVE");
-
-    out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
-    out.extend_from_slice(&1u16.to_le_bytes()); // Linear PCM
-    out.extend_from_slice(&2u16.to_le_bytes()); // Stereo
-    out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    out.extend_from_slice(&(SAMPLE_RATE * 4).to_le_bytes()); // Byte rate
-    out.extend_from_slice(&4u16.to_le_bytes()); // Block align
-    out.extend_from_slice(&16u16.to_le_bytes()); // Bits per sample
-
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_bytes.to_le_bytes());
-    for i in 0..frames {
-        let l = (left[i] * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
-        let r = (right[i] * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
-        out.extend_from_slice(&l.to_le_bytes());
-        out.extend_from_slice(&r.to_le_bytes());
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn read(tone: &AlarmTone, samples: usize) -> (u32, Vec<i16>) {
+        let mut sound = Loop::open(tone).unwrap();
+        let mut out = vec![0; samples];
+        sound.read(&mut out);
+        (sound.sample_rate(), out)
+    }
+
     #[test]
-    fn synthesizes_valid_wav_headers_for_all_tones() {
-        for tone in AlarmTone::ALL {
-            let wav = synthesize_wav(tone, false, true);
-            assert!(wav.len() > 44);
-            assert_eq!(&wav[0..4], b"RIFF");
-            assert_eq!(&wav[8..12], b"WAVE");
-            assert_eq!(&wav[36..40], b"data");
+    fn built_in_tones_loop_without_a_seam() {
+        for tone in BuiltInTone::ALL {
+            let pcm = synthesize(tone);
+            let peak = pcm.iter().map(|x| x.unsigned_abs()).max().unwrap();
+            assert!((5_000..32_000).contains(&peak), "{tone:?}: {peak}");
+            // Silence at both ends, so the start may follow the end.
+            let ends = pcm[..4].iter().chain(&pcm[pcm.len() - 4..]);
+            assert!(ends.clone().all(|x| x.unsigned_abs() < 200), "{tone:?}");
+            let (rate, twice) = read(&AlarmTone::BuiltIn(tone), pcm.len() * 2);
+            assert_eq!(rate, 48_000);
+            assert!(twice[..pcm.len()] == pcm && twice[pcm.len()..] == pcm);
         }
+    }
+
+    #[test]
+    fn a_file_that_cannot_play_rings_as_dawn() {
+        let dawn = synthesize(BuiltInTone::Dawn);
+        for path in ["/nonexistent/gone.ogg", "/dev/zero", "/"] {
+            let (rate, pcm) = read(&AlarmTone::from_id(path), dawn.len());
+            assert_eq!(rate, 48_000);
+            assert!(pcm == dawn, "{path}");
+        }
+        assert!(Loop::open(&AlarmTone::Silent).is_none());
+    }
+
+    #[test]
+    fn a_file_rings_as_it_is() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../phonewave/services/audio/tone-decoder/tests/tones/sine.flac"
+        );
+        let (rate, pcm) = read(&AlarmTone::from_id(path), 4_000);
+        assert_eq!(rate, 44_100);
+        assert!(pcm.iter().any(|x| x.unsigned_abs() > 3_000));
+        assert!(check(Path::new(path)).is_ok());
+        assert!(check(Path::new("/dev/zero")).is_err());
+    }
+
+    #[test]
+    fn a_gradual_alarm_reaches_full_volume_and_stays() {
+        assert_eq!(ringing_gain(0.0, None), 1.0);
+        assert_eq!(ringing_gain(0.0, Some(20.0)), 0.15);
+        assert!(ringing_gain(10.0, Some(20.0)) < 0.5);
+        assert_eq!(ringing_gain(20.0, Some(20.0)), 1.0);
+        assert_eq!(ringing_gain(900.0, Some(20.0)), 1.0);
+        let pulse = Loop::open(&AlarmTone::BuiltIn(BuiltInTone::Pulse)).unwrap();
+        assert_eq!(pulse.ramp_secs(), 16.0);
+        assert_eq!(preview_gain(PREVIEW.as_secs_f32()), 0.0);
     }
 }

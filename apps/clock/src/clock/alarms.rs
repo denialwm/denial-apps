@@ -21,6 +21,7 @@ use gpui::{Context, Div, Entity, FontWeight, SharedString, Stateful, div, prelud
 
 use super::Clock;
 use super::parts::{ButtonTone, Glyph, hoverable, icon_button, secondary, text_button, toggle};
+use super::tones::tone_label;
 use crate::assets::ClockIcon;
 
 /// Pre-computed display fields for an alarm row so `render()` never formats.
@@ -45,12 +46,12 @@ pub(super) struct AlarmEditor {
     pub(super) vibrate: bool,
     pub(super) snooze_minutes: u8,
     pub(super) gradual_volume: bool,
-    pub(super) previewing: Option<AlarmTone>,
     pub(super) label_input: Entity<TextInput>,
 }
 
 impl AlarmEditor {
-    pub(super) fn new_blank(look: &Look, cx: &mut Context<Clock>) -> Self {
+    /// A new alarm, a minute from now, with the tone Denial's settings name.
+    pub(super) fn new_blank(tone: AlarmTone, look: &Look, cx: &mut Context<Clock>) -> Self {
         let now = local_datetime(now_epoch_secs() + 60);
         let label_input = cx.new(|cx| TextInput::new(tr("Alarm label"), look, 1, cx));
         Self {
@@ -58,11 +59,10 @@ impl AlarmEditor {
             hour: now.hour,
             minute: now.minute,
             days: 0,
-            tone: AlarmTone::Dawn,
+            tone,
             vibrate: true,
             snooze_minutes: 9,
             gradual_volume: true,
-            previewing: None,
             label_input,
         }
     }
@@ -81,11 +81,10 @@ impl AlarmEditor {
             hour: alarm.hour,
             minute: alarm.minute,
             days: alarm.days,
-            tone: alarm.tone,
+            tone: alarm.tone.clone(),
             vibrate: alarm.vibrate,
             snooze_minutes: alarm.snooze_minutes,
             gradual_volume: alarm.gradual_volume,
-            previewing: None,
             label_input,
         }
     }
@@ -98,7 +97,7 @@ impl AlarmEditor {
             enabled: true,
             label: self.label_input.read(cx).text().trim().to_owned(),
             days: self.days,
-            tone: self.tone,
+            tone: self.tone.clone(),
             vibrate: self.vibrate,
             snooze_minutes: self.snooze_minutes,
             gradual_volume: self.gradual_volume,
@@ -209,11 +208,7 @@ impl Clock {
                     } => Item::row(
                         segment,
                         separator,
-                        div()
-                            .relative()
-                            .top(px(offset))
-                            .opacity(opacity)
-                            .child(row),
+                        div().relative().top(px(offset)).opacity(opacity).child(row),
                     ),
                     other => other,
                 }
@@ -571,68 +566,65 @@ impl Clock {
                     )),
             );
 
-        let ampm_col = am_pm.map(|suffix| {
-            let is_pm = suffix != "AM";
-            let btn_h = if self.wide { 38.0 } else { TOUCH };
-            let gap = 6.0;
-            let accent = solid(look.accent);
-            let track_bg = control_fill(&look);
-            let fg = look.palette.foreground;
-            let on_accent = look.on_accent;
-            let radius = control_radius(&look);
-            let pill = gpui_motion::eased("ed-ampm-pill", &look, is_pm, move |t| {
-                div()
-                    .relative()
-                    .w(px(58.))
-                    .h(px(btn_h * 2.0 + gap + 6.0))
-                    .p(px(3.))
-                    .rounded(radius)
-                    .bg(track_bg)
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(3.))
-                            .right(px(3.))
-                            .top(px(3.0 + (btn_h + gap) * t))
-                            .h(px(btn_h))
-                            .rounded(px(denial_look::nested_radius(radius.as_f32(), 3.0)))
-                            .bg(accent),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .gap(px(gap))
-                            .child(
-                                div()
-                                    .h(px(btn_h))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(solid(lerp_rgb(on_accent, fg, t)))
-                                    .child("AM"),
-                            )
-                            .child(
-                                div()
-                                    .h(px(btn_h))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(solid(lerp_rgb(fg, on_accent, t)))
-                                    .child("PM"),
-                            ),
-                    )
-            });
-            div()
-                .pl(px(8.))
-                .relative()
-                .child(pill)
-                .child(
+        let ampm_col =
+            am_pm.map(|suffix| {
+                let is_pm = suffix != "AM";
+                let btn_h = if self.wide { 38.0 } else { TOUCH };
+                let gap = 6.0;
+                let accent = solid(look.accent);
+                let track_bg = control_fill(&look);
+                let fg = look.palette.foreground;
+                let on_accent = look.on_accent;
+                let radius = control_radius(&look);
+                let pill = gpui_motion::eased("ed-ampm-pill", &look, is_pm, move |t| {
+                    div()
+                        .relative()
+                        .w(px(58.))
+                        .h(px(btn_h * 2.0 + gap + 6.0))
+                        .p(px(3.))
+                        .rounded(radius)
+                        .bg(track_bg)
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(3.))
+                                .right(px(3.))
+                                .top(px(3.0 + (btn_h + gap) * t))
+                                .h(px(btn_h))
+                                .rounded(px(denial_look::nested_radius(radius.as_f32(), 3.0)))
+                                .bg(accent),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex()
+                                .flex_col()
+                                .gap(px(gap))
+                                .child(
+                                    div()
+                                        .h(px(btn_h))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(solid(lerp_rgb(on_accent, fg, t)))
+                                        .child("AM"),
+                                )
+                                .child(
+                                    div()
+                                        .h(px(btn_h))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(solid(lerp_rgb(fg, on_accent, t)))
+                                        .child("PM"),
+                                ),
+                        )
+                });
+                div().pl(px(8.)).relative().child(pill).child(
                     div()
                         .absolute()
                         .inset_0()
@@ -641,28 +633,20 @@ impl Clock {
                         .flex()
                         .flex_col()
                         .gap(px(gap))
-                        .child(
-                            div()
-                                .id("ed-am")
-                                .h(px(btn_h))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.set_editor_pm(false, cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("ed-pm")
-                                .h(px(btn_h))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.set_editor_pm(true, cx);
-                                })),
-                        ),
+                        .child(div().id("ed-am").h(px(btn_h)).cursor_pointer().on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_editor_pm(false, cx);
+                            }),
+                        ))
+                        .child(div().id("ed-pm").h(px(btn_h)).cursor_pointer().on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_editor_pm(true, cx);
+                            }),
+                        )),
                 )
-        });
+            });
 
         let time_picker = div()
             .py(px(8.))
@@ -769,55 +753,36 @@ impl Clock {
             }),
         );
 
-        // Tone selector with preview.
-        let mut tone_chips = div().flex().flex_wrap().gap(px(8.));
-        for (tone_ix, tone) in AlarmTone::ALL.into_iter().enumerate() {
-            let selected = editor.tone == tone;
-            let label = tr(tone.label());
-            tone_chips = tone_chips.child(
-                div()
-                    .id(("ed-tone", tone_ix))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.set_editor_tone(tone, cx);
-                    }))
-                    .child(gpui_motion::eased(
-                        ("ed-tone-fill", tone_ix),
-                        &look,
-                        selected,
-                        move |t| {
-                            div()
-                                .h(px(34.))
-                                .px(px(12.))
-                                .rounded_full()
-                                .bg(pill_blend(t))
-                                .flex()
-                                .items_center()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(solid(lerp_rgb(fg, on_accent, t)))
-                                .child(label)
-                        },
-                    )),
-            );
-        }
-
-        let preview_running = editor.previewing == Some(editor.tone);
-        let preview_btn = text_button(
-            "ed-preview",
+        // The tone, which opens the picker.
+        let tone_row = hoverable(
+            div()
+                .id("ed-tone")
+                .h(px(TOUCH))
+                .px(px(14.))
+                .rounded(control_radius(&look))
+                .bg(control_fill(&look))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(icon(Icon::Bell, px(18.), secondary(&look)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(solid(look.palette.foreground))
+                        .child(tone_label(&editor.tone)),
+                )
+                .child(icon(Icon::Chevron, px(16.), secondary(&look))),
             &look,
-            if preview_running {
-                tr("Stop")
-            } else {
-                tr("Preview")
-            },
-            ButtonTone::Control,
-            true,
-            true,
-            cx,
-            |this, _, cx| this.toggle_editor_preview(cx),
-        );
+            self.wide,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            this.open_tones(cx);
+        }));
 
         // Snooze duration pills.
         let mut snooze_row = div().flex().items_center().gap(px(8.));
@@ -1031,19 +996,12 @@ impl Clock {
                     .gap(px(8.))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(secondary(&look))
-                                    .child(tr("Sound")),
-                            )
-                            .child(preview_btn),
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(secondary(&look))
+                            .child(tr("Sound")),
                     )
-                    .child(tone_chips),
+                    .child(tone_row),
             )
             .child(
                 div()

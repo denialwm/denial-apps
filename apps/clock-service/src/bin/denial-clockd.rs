@@ -1,21 +1,20 @@
 //! `denial-clockd`: user session daemon (`org.denialwm.Clock1`) that persists
 //! alarms, timers, and world clock cities; synchronizes the earliest deadline
-//! with `denial-clock-wake` for `s2idle` hardware RTC wake; plays synthesized
-//! alarm audio and `hapticd` vibrations; wakes the display and posts urgent
+//! with `denial-clock-wake` for `s2idle` hardware RTC wake; plays alarm
+//! tones and `hapticd` vibrations; wakes the display and posts urgent
 //! notifications; and handles Snooze/Dismiss actions.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::process::{Child, Command as ProcessCommand, ExitCode, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{Command as ProcessCommand, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use async_io::Timer;
+use clock_service::playback::Playback;
 use clock_service::{
     arm_abs_ns, create_clock_jump_watch, create_timerfd, rearm_clock_jump_watch, wait_timerfd,
 };
-use denial_clock::audio::synthesize_wav;
 use denial_clock::dbus::{
     CLOCK_APP_ID, CLOCK_PATH, CLOCK_SERVICE, ClockWake1Proxy, load_state, save_state, state_path,
 };
@@ -87,206 +86,6 @@ trait ScreenSaver {
 trait Haptics1 {
     fn play_pattern(&self, device: &str, steps: &[(u32, f64)]) -> zbus::Result<u64>;
     fn cancel(&self, effect_id: u64) -> zbus::Result<()>;
-}
-
-// --- Background audio playback controller ---
-
-/// Generation-safe looping and preview audio player using `pw-play`, `paplay`,
-/// or `aplay`.
-#[derive(Clone)]
-struct TonePlayback {
-    inner: Arc<Mutex<PlaybackInner>>,
-    runtime_dir: PathBuf,
-}
-
-struct PlaybackInner {
-    generation: u64,
-    child: Option<Child>,
-}
-
-impl TonePlayback {
-    fn new() -> Self {
-        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join("denial-clock");
-        let _ = std::fs::create_dir_all(&runtime_dir);
-        Self {
-            inner: Arc::new(Mutex::new(PlaybackInner {
-                generation: 0,
-                child: None,
-            })),
-            runtime_dir,
-        }
-    }
-
-    fn stop(&self) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.generation = guard.generation.wrapping_add(1);
-        if let Some(mut child) = guard.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-
-    fn ensure_wav(&self, tone: AlarmTone, gradual: bool, preview: bool) -> Option<PathBuf> {
-        let kind = if preview {
-            "preview"
-        } else if gradual {
-            "ramp"
-        } else {
-            "full"
-        };
-        let path = self.runtime_dir.join(format!("{}-{kind}.wav", tone.id()));
-        if !path.exists() {
-            let wav = synthesize_wav(tone, gradual, preview);
-            let tmp = path.with_extension("wav.tmp");
-            std::fs::write(&tmp, &wav).ok()?;
-            std::fs::rename(&tmp, &path).ok()?;
-        }
-        Some(path)
-    }
-
-    fn play_preview(&self, tone: AlarmTone) {
-        let serial = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.generation = guard.generation.wrapping_add(1);
-            if let Some(mut child) = guard.child.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            guard.generation
-        };
-        let this = self.clone();
-        std::thread::spawn(move || {
-            let Some(wav) = this.ensure_wav(tone, false, true) else {
-                return;
-            };
-            this.play_file_once(&wav, serial);
-        });
-    }
-
-    fn start_ringing(&self, tone: AlarmTone, gradual: bool) {
-        let serial = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.generation = guard.generation.wrapping_add(1);
-            if let Some(mut child) = guard.child.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            guard.generation
-        };
-        let this = self.clone();
-        std::thread::spawn(move || {
-            let ramp_wav = if gradual {
-                this.ensure_wav(tone, true, false)
-            } else {
-                None
-            };
-            let Some(full_wav) = this.ensure_wav(tone, false, false) else {
-                return;
-            };
-            if let Some(ramp) = ramp_wav
-                && !this.play_file_once(&ramp, serial)
-            {
-                return;
-            }
-            while this.is_generation(serial) {
-                if !this.play_file_once(&full_wav, serial) {
-                    // Brief pause before retry if PipeWire is still resuming.
-                    std::thread::sleep(Duration::from_millis(250));
-                }
-            }
-        });
-    }
-
-    fn is_generation(&self, serial: u64) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .generation
-            == serial
-    }
-
-    fn play_file_once(&self, path: &PathBuf, serial: u64) -> bool {
-        if !self.is_generation(serial) {
-            return false;
-        }
-        let Some(child) = spawn_audio_player(path) else {
-            return false;
-        };
-        let pid = child.id();
-        {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.generation != serial {
-                let mut child = child;
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-            guard.child = Some(child);
-        }
-        loop {
-            if !self.is_generation(serial) {
-                return false;
-            }
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.generation != serial {
-                return false;
-            }
-            match guard.child.as_mut() {
-                Some(child) if child.id() == pid => match child.try_wait() {
-                    Ok(Some(status)) => {
-                        guard.child = None;
-                        return status.success();
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
-                        guard.child = None;
-                        return false;
-                    }
-                },
-                _ => return false,
-            }
-            drop(guard);
-            std::thread::sleep(Duration::from_millis(60));
-        }
-    }
-}
-
-fn spawn_audio_player(path: &PathBuf) -> Option<Child> {
-    // 1. PipeWire native player (installed on all Phonewave images & modern desktops).
-    if let Ok(child) = ProcessCommand::new("pw-play")
-        .args(["--media-role=Alarm", "--volume=1.0"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        return Some(child);
-    }
-    // 2. PulseAudio / pipewire-pulse player.
-    if let Ok(child) = ProcessCommand::new("paplay")
-        .args(["--property=media.role=alarm", "--client-name=Clock"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        return Some(child);
-    }
-    // 3. ALSA fallback.
-    ProcessCommand::new("aplay")
-        .arg("-q")
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()
 }
 
 // --- D-Bus command channel ---
@@ -490,7 +289,7 @@ struct Daemon {
     haptic_playing: Option<(u64, Instant)>,
     /// Whether audio is currently playing for a ringing alert.
     audio_ringing_key: Option<(AlarmTone, bool)>,
-    playback: TonePlayback,
+    playback: Playback,
     next_id_seq: u64,
 }
 
@@ -514,7 +313,7 @@ impl Daemon {
             screensaver_cookie: None,
             haptic_playing: None,
             audio_ringing_key: None,
-            playback: TonePlayback::new(),
+            playback: Playback::new(),
             next_id_seq: (now_epoch_ms() as u64) & 0xFFFF_FFFF,
         }
     }
@@ -653,7 +452,7 @@ impl Daemon {
                     fired_at: now,
                     hour: alarm.hour,
                     minute: alarm.minute,
-                    tone: alarm.tone,
+                    tone: alarm.tone.clone(),
                     vibrate: alarm.vibrate,
                     snooze_minutes: alarm.snooze_minutes,
                     gradual_volume: alarm.gradual_volume,
@@ -686,7 +485,7 @@ impl Daemon {
                         fired_at: now,
                         hour: 0,
                         minute: 0,
-                        tone: timer.tone,
+                        tone: timer.tone.clone(),
                         vibrate: timer.vibrate,
                         snooze_minutes: 0,
                         gradual_volume: false,
@@ -1101,7 +900,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             LoopEvent::Cmd(Cmd::PreviewTone(tone)) => {
                 if daemon.ringing.is_empty() {
-                    daemon.playback.play_preview(AlarmTone::from_id(&tone));
+                    daemon.playback.preview(AlarmTone::from_id(&tone));
                 }
             }
             LoopEvent::Cmd(Cmd::StopPreview) => {
@@ -1335,11 +1134,11 @@ async fn reconcile_ringing(
             }
         }
         // 3. Play looping alarm tone.
-        let desired_audio = Some((alert.tone, alert.gradual_volume));
+        let desired_audio = Some((alert.tone.clone(), alert.gradual_volume));
         if daemon.audio_ringing_key != desired_audio {
             daemon
                 .playback
-                .start_ringing(alert.tone, alert.gradual_volume);
+                .ring(alert.tone.clone(), alert.gradual_volume);
             daemon.audio_ringing_key = desired_audio;
         }
         // 4. Vibrate via hapticd if requested.
@@ -1657,7 +1456,7 @@ mod tests {
             screensaver_cookie: None,
             haptic_playing: None,
             audio_ringing_key: None,
-            playback: TonePlayback::new(),
+            playback: Playback::new(),
             next_id_seq: 1,
         }
     }
@@ -1676,7 +1475,7 @@ mod tests {
             fired_at: now,
             hour: 7,
             minute: 0,
-            tone: AlarmTone::Dawn,
+            tone: AlarmTone::default(),
             vibrate: true,
             snooze_minutes: 5,
             gradual_volume: true,
@@ -1708,7 +1507,7 @@ mod tests {
             remaining_ms: 180_000,
             end_epoch_ms: Some(now_ms - 1000),
             running: true,
-            tone: AlarmTone::Chime,
+            tone: AlarmTone::from_id("chime"),
             vibrate: true,
         });
 
