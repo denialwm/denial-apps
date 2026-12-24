@@ -639,7 +639,7 @@ struct Adding {
     /// What the last touch was told, until the next one counts.
     again: Option<&'static str>,
     /// Where the sensor is, as `fingerprint::sensor` says.
-    sensor: Option<[f32; 4]>,
+    sensor: Option<fingerprint::SensorPlace>,
 }
 
 /// The wallpapers as Settings knows them.
