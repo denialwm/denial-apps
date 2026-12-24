@@ -23,7 +23,8 @@ pub struct App {
     /// For an Android app Droidloom put in the launcher: its package and
     /// launcher activity.
     pub android: Option<Android>,
-    /// A camera that Denial shows over the lock screen without the PIN.
+    /// A camera that Denial shows over the lock screen without the PIN: its
+    /// entry says so from a folder only root writes.
     pub over_lock: bool,
 }
 
@@ -131,7 +132,10 @@ fn always_on_of(
 ) -> Option<AlwaysOn> {
     let unit = *fields.get("X-Denial-AlwaysOn")?;
     if !denial_wallpaper::units::is_service(unit) {
-        eprintln!("settings: {}: X-Denial-AlwaysOn={unit} is no service", path.display());
+        eprintln!(
+            "settings: {}: X-Denial-AlwaysOn={unit} is no service",
+            path.display()
+        );
         return None;
     }
     Some(AlwaysOn {
@@ -263,7 +267,10 @@ fn described(
                     .get("X-Droidloom-Component")
                     .map(|component| (*component).to_owned()),
             }),
-        over_lock: fields.get("X-Denial-LockScreen") == Some(&"camera"),
+        over_lock: fields.get("X-Denial-LockScreen") == Some(&"camera")
+            && ["/usr/share/applications", "/usr/local/share/applications"]
+                .iter()
+                .any(|folder| path.parent() == Some(Path::new(folder))),
     })
 }
 
@@ -676,8 +683,23 @@ fn in_theme(theme: &Path, icon: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{always_on_of, escape_path, fields, program_of, shortcuts, shown_text, trash_into};
+    use super::{
+        always_on_of, described, escape_path, fields, program_of, shortcuts, shown_text, trash_into,
+    };
     use std::path::Path;
+
+    #[test]
+    fn only_a_system_entry_opens_over_the_lock_screen() {
+        let text = "[Desktop Entry]\nType=Application\nName=Cam\nX-Denial-LockScreen=camera\n";
+        let over_lock = |path: &str| {
+            described("cam.desktop", Path::new(path), &fields(text), &[])
+                .unwrap()
+                .over_lock
+        };
+        assert!(over_lock("/usr/share/applications/cam.desktop"));
+        assert!(over_lock("/usr/local/share/applications/cam.desktop"));
+        assert!(!over_lock("/home/me/.local/share/applications/cam.desktop"));
+    }
 
     #[test]
     fn an_always_on_app_names_a_plain_service() {
@@ -687,9 +709,15 @@ mod tests {
             always_on_of("org.example.Pet.desktop", path, &fields(&text), &[])
         };
         let pet = read("NoDisplay=true\nX-Denial-AlwaysOn=pet.service\n").unwrap();
-        assert_eq!((pet.id(), pet.unit.as_str()), ("org.example.Pet", "pet.service"));
+        assert_eq!(
+            (pet.id(), pet.unit.as_str()),
+            ("org.example.Pet", "pet.service")
+        );
         for wrong in ["pet", "../pet.service", "--now.service", "a b.service", ""] {
-            assert!(read(&format!("X-Denial-AlwaysOn={wrong}\n")).is_none(), "{wrong}");
+            assert!(
+                read(&format!("X-Denial-AlwaysOn={wrong}\n")).is_none(),
+                "{wrong}"
+            );
         }
         assert!(read("").is_none());
         assert!(read("X-Denial-AlwaysOn=pet.service\nHidden=true\n").is_none());
