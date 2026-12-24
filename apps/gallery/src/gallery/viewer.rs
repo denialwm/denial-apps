@@ -11,20 +11,22 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT};
+use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TAB_BAR};
 use denial_look::words::{fill, tr};
-use denial_look::{INSET, Look, MIN_RADIUS, Tween, decelerate, lerp, motion, palette};
+use denial_look::{
+    INSET, Look, MIN_RADIUS, Spring, SpringParams, Tween, decelerate, lerp, motion, palette,
+};
 use denial_look_gpui::{Icon, color, glass_group, icon, solid};
 use gpui::{
-    ClickEvent, Context, DispatchPhase, Div, FontWeight, HitboxBehavior, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point,
-    ScrollEvent, ScrollSource, Task, TouchDragEvent, TouchPhase, Window, canvas, div, img,
-    prelude::*, px,
+    Bounds, ClickEvent, Corners, Context, DispatchPhase, Div, FontWeight, HitboxBehavior,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels,
+    Point, ScrollEvent, ScrollSource, Task, TouchDragEvent, TouchPhase, Window, canvas, div, img,
+    point, prelude::*, px, size,
 };
 
 use super::playback::{self, Hole};
 use super::parts::{dark_glyph_button, dark_icon_button, dark_smoke};
-use super::{Gallery, SIDEBAR_WIDTH, Sheet};
+use super::{Gallery, SIDEBAR_WIDTH, Section, Sheet};
 use crate::exif::{day_label, file_size, long_date};
 use crate::icons::Glyph;
 use crate::library::{DecodeRequest, MediaItem, MediaKind};
@@ -47,6 +49,12 @@ enum HeroPhase {
     Closing,
 }
 
+/// Critically damped spring for hero open/close flights: quick to move,
+/// settles cleanly with zero overshoot or hard cutoff.
+fn hero_spring() -> SpringParams {
+    SpringParams::ratio(640.0, 1.0)
+}
+
 /// Shared-element flight between a grid tile and the full-screen stage.
 #[derive(Clone, Copy)]
 struct HeroAnim {
@@ -56,7 +64,11 @@ struct HeroAnim {
     tile_radius: f32,
     /// Exact photo rectangle on screen at the moment closing started.
     from_rect: Option<(f32, f32, f32, f32)>,
-    tween: Tween,
+    /// 0.0 at the grid tile, 1.0 at the full-screen stage.
+    spring: Spring,
+    /// Waiting one frame after landing for the cached browse layer to paint
+    /// the tile back before unmounting the viewer.
+    finishing: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -129,12 +141,12 @@ pub(super) struct ViewerState {
 }
 
 impl ViewerState {
-    fn new(index: usize, hero: HeroAnim) -> Self {
+    fn new(index: usize, hero: Option<HeroAnim>) -> Self {
         Self {
             index,
             info_open: false,
             info_tween: None,
-            hero: Some(hero),
+            hero,
             bare: false,
             bars_tween: None,
             dragging_swipe: false,
@@ -157,19 +169,13 @@ impl ViewerState {
     }
 
     /// Whether it is on its way between a tile and the whole window.
-    pub(super) fn flying(&self, now: Instant) -> bool {
-        self.hero
-            .is_some_and(|hero| hero.phase == HeroPhase::Closing || hero.tween.running(now))
+    pub(super) fn flying(&self, _now: Instant) -> bool {
+        self.hero.is_some()
     }
 
     /// Whether a finger or the mouse holds the page.
     pub(super) fn held(&self) -> bool {
         self.dragging_swipe || self.touch_pan.is_some() || self.mouse_pan.is_some()
-    }
-
-    pub(super) fn close_finished(&self, now: Instant) -> bool {
-        self.hero
-            .is_some_and(|hero| hero.phase == HeroPhase::Closing && !hero.tween.running(now))
     }
 
     pub(super) fn reset_zoom(&mut self) {
@@ -181,7 +187,7 @@ impl ViewerState {
     }
 
     pub(super) fn animating(&self, now: Instant) -> bool {
-        self.hero.is_some_and(|h| h.tween.running(now))
+        self.hero.is_some_and(|h| !h.spring.at_rest() || h.finishing)
             || self.info_tween.is_some_and(|t| t.running(now))
             || self.bars_tween.is_some_and(|t| t.running(now))
             || self.swipe_settle.is_some_and(|(_, t)| t.running(now))
@@ -233,7 +239,10 @@ impl ViewerState {
 
 impl Gallery {
     fn visible_tile_rect(&self, path: &Path, window: &Window) -> Option<(f32, f32, f32, f32)> {
-        let bounds = self.tile_bounds.borrow().get(path).copied()?;
+        let (bounds_gen, bounds) = self.tile_bounds.borrow().get(path).copied()?;
+        if bounds_gen != self.tile_bounds_gen {
+            return None;
+        }
         let vp = window.viewport_size();
         let vp_w = f32::from(vp.width);
         let vp_h = f32::from(vp.height);
@@ -242,10 +251,79 @@ impl Gallery {
         let w = f32::from(bounds.size.width);
         let h = f32::from(bounds.size.height);
         let min_x = if self.wide { SIDEBAR_WIDTH - 4.0 } else { -w };
-        if w > 8.0 && h > 8.0 && y + h > 0.0 && y < vp_h && x + w > min_x && x < vp_w {
+        let top_cover = if self.wide {
+            INSET + GROUP_HEIGHT
+        } else if self.query.is_empty() && !matches!(self.section, Section::Album(_)) {
+            (self.status_top + INSET + GROUP_HEIGHT - self.scroll_away.away()).max(0.0)
+        } else {
+            self.status_top + INSET + GROUP_HEIGHT
+        };
+        let bottom_cover = if !self.wide && !matches!(self.section, Section::Album(_)) {
+            vp_h - (TAB_BAR + GESTURE_INSET)
+        } else {
+            vp_h
+        };
+        if w > 8.0
+            && h > 8.0
+            && y + h > top_cover
+            && y < bottom_cover
+            && x + w > min_x
+            && x < vp_w
+        {
             Some((x, y, w, h))
         } else {
             None
+        }
+    }
+
+    /// Grid tile path currently flying in a hero open/close transition so the
+    /// slot beneath waits empty instead of showing a duplicate thumbnail.
+    pub(super) fn hero_hidden_tile(&self) -> Option<&Path> {
+        let viewer = self.viewer.as_ref()?;
+        let hero = viewer.hero?;
+        if hero.tile_rect.is_none() || hero.finishing {
+            return None;
+        }
+        self.viewer_current_item().map(|item| item.path.as_path())
+    }
+
+    /// Advances the active hero spring once per frame. Returns true when the
+    /// cached browse layer needs to redraw (restoring a landed or hidden tile).
+    pub(super) fn advance_viewer_hero(
+        &mut self,
+        now: Instant,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(viewer) = &mut self.viewer else {
+            return false;
+        };
+        let Some(hero) = &mut viewer.hero else {
+            return false;
+        };
+        if hero.finishing {
+            self.finish_close_viewer(window);
+            return false;
+        }
+        hero.spring.advance(now);
+        if !hero.spring.at_rest() {
+            return false;
+        }
+        match hero.phase {
+            HeroPhase::Opening => {
+                let had_tile = hero.tile_rect.is_some();
+                viewer.hero = None;
+                had_tile
+            }
+            HeroPhase::Closing => {
+                if hero.tile_rect.is_some() && !self.look.reduced_motion() {
+                    hero.finishing = true;
+                    true
+                } else {
+                    self.finish_close_viewer(window);
+                    true
+                }
+            }
         }
     }
 
@@ -267,13 +345,17 @@ impl Gallery {
             .get(vis_index)
             .and_then(|&idx| self.items.get(idx))
             .and_then(|item| self.visible_tile_rect(&item.path, window));
-        let hero = HeroAnim {
+        let mut spring = self.look.spring(hero_spring(), 0.0);
+        spring.set_target(1.0, Instant::now());
+        let hero = (!spring.at_rest()).then_some(HeroAnim {
             phase: HeroPhase::Opening,
             tile_rect,
             tile_radius: self.tile_corner_radius(),
             from_rect: None,
-            tween: self.look.tween(motion::SLIDE),
-        };
+            spring,
+            finishing: false,
+        });
+        let hides_tile = hero.is_some_and(|h| h.tile_rect.is_some());
         self.viewer = Some(ViewerState::new(vis_index, hero));
         self.sheet.dismiss_now();
         window.focus(&self.focus_handle, cx);
@@ -281,14 +363,18 @@ impl Gallery {
         if let Some(path) = self.viewer_current_path() {
             self.load_details(path, cx);
         }
-        cx.notify();
+        if hides_tile {
+            self.notify_browse(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub(super) fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Pressing Back a second time while closing finishes immediately.
         if self.viewer.as_ref().is_some_and(ViewerState::is_closing) {
             self.finish_close_viewer(window);
-            cx.notify();
+            self.notify_browse(cx);
             return;
         }
         self.stop_playback(cx);
@@ -302,6 +388,7 @@ impl Gallery {
         let tile_radius = self.tile_corner_radius();
 
         self.sheet.close(&self.look);
+        let mut hides_tile = false;
         if let Some(viewer) = &mut self.viewer {
             if viewer.info_open {
                 viewer.info_open = false;
@@ -311,18 +398,38 @@ impl Gallery {
             viewer.touch_pan = None;
             viewer.mouse_pan = None;
             viewer.dragging_swipe = false;
+
+            let reversing = viewer
+                .hero
+                .filter(|h| h.phase == HeroPhase::Opening && h.tile_rect == tile_rect);
+            let mut spring = match reversing {
+                Some(mut opening) => {
+                    opening.spring.advance(now);
+                    opening.spring
+                }
+                None => self.look.spring(hero_spring(), 1.0),
+            };
+            spring.set_target(0.0, now);
+            if spring.at_rest() {
+                self.finish_close_viewer(window);
+                self.notify_browse(cx);
+                return;
+            }
+            hides_tile = tile_rect.is_some();
             viewer.hero = Some(HeroAnim {
                 phase: HeroPhase::Closing,
                 tile_rect,
                 tile_radius,
-                from_rect,
-                tween: self.look.tween(motion::IN),
+                from_rect: if reversing.is_some() { None } else { from_rect },
+                spring,
+                finishing: false,
             });
-            if viewer.close_finished(now) {
-                self.finish_close_viewer(window);
-            }
         }
-        cx.notify();
+        if hides_tile {
+            self.notify_browse(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub(super) fn finish_close_viewer(&mut self, window: &mut Window) {
@@ -422,7 +529,7 @@ impl Gallery {
         }
         let prev_offset = viewer.current_swipe_offset(now);
         viewer.index = next;
-        viewer.hero = None;
+        let cleared_hero = viewer.hero.take().is_some();
         viewer.reset_zoom();
         viewer.dragging_swipe = false;
         let start = (prev_offset + delta.signum() as f32 * width).clamp(-width, width);
@@ -432,7 +539,11 @@ impl Gallery {
         if let Some(path) = self.viewer_current_path() {
             self.load_details(path, cx);
         }
-        cx.notify();
+        if cleared_hero {
+            self.notify_browse(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub(super) fn toggle_viewer_info(&mut self, cx: &mut Context<Self>) {
@@ -575,10 +686,9 @@ impl Gallery {
         let target = ((area.0 - fw) / 2.0, (area.1 - fh) / 2.0, fw, fh);
         if let Some(hero) = viewer.hero
             && hero.phase == HeroPhase::Opening
-            && hero.tween.running(now)
             && let Some((sx, sy, sw, sh)) = hero.tile_rect
         {
-            let t = decelerate(hero.tween.progress(now));
+            let t = hero.spring.value().clamp(0.0, 1.0);
             return Some((
                 lerp(sx, target.0, t),
                 lerp(sy, target.1, t),
@@ -1006,22 +1116,20 @@ impl Gallery {
         let fitted = self.fitted_current(area);
 
         // Compute active hero flight parameters if opening or closing.
-        let active_hero = viewer
-            .hero
-            .filter(|h| h.tween.running(now) || h.phase == HeroPhase::Closing);
+        let active_hero = viewer.hero;
         let (backdrop_alpha, hero_bars_alpha) = match active_hero {
             Some(hero) => {
-                let t = decelerate(hero.tween.progress(now));
+                let t = hero.spring.value().clamp(0.0, 1.0);
                 match hero.phase {
-                    HeroPhase::Opening => (t, ((t - 0.32) / 0.68).clamp(0.0, 1.0)),
-                    HeroPhase::Closing => (1.0 - t, (1.0 - t * 2.6).clamp(0.0, 1.0)),
+                    HeroPhase::Opening => (t, ((t - 0.35) / 0.65).clamp(0.0, 1.0)),
+                    HeroPhase::Closing => (t, ((t - 0.55) / 0.45).clamp(0.0, 1.0)),
                 }
             }
             None => (1.0, 1.0),
         };
 
         let stage_content = if let Some(hero) = active_hero {
-            let t = decelerate(hero.tween.progress(now));
+            let t = hero.spring.value().clamp(0.0, 1.0);
             let current_item = self.viewer_current_item();
             let image = current_item.and_then(|item| {
                 self.full
@@ -1033,64 +1141,60 @@ impl Gallery {
             });
             let (fw, fh) = fitted.unwrap_or((area.0 * 0.8, area.1 * 0.8));
             let fitted_rect = ((area.0 - fw) / 2.0, (area.1 - fh) / 2.0, fw, fh);
+            let stage_rect = hero.from_rect.unwrap_or(fitted_rect);
 
-            let (rect, radius, item_opacity) = match hero.phase {
-                HeroPhase::Opening => match hero.tile_rect {
-                    Some((sx, sy, sw, sh)) => (
-                        (
-                            lerp(sx, fitted_rect.0, t),
-                            lerp(sy, fitted_rect.1, t),
-                            lerp(sw, fitted_rect.2, t),
-                            lerp(sh, fitted_rect.3, t),
-                        ),
-                        lerp(hero.tile_radius, 0.0, t),
-                        1.0,
+            let (rect, radius, item_opacity) = match hero.tile_rect {
+                Some((tx, ty, tw, th)) => (
+                    (
+                        lerp(tx, stage_rect.0, t),
+                        lerp(ty, stage_rect.1, t),
+                        lerp(tw, stage_rect.2, t),
+                        lerp(th, stage_rect.3, t),
                     ),
-                    None => {
-                        let scale = lerp(0.90, 1.0, t);
-                        let (w, h) = (fw * scale, fh * scale);
-                        (((area.0 - w) / 2.0, (area.1 - h) / 2.0, w, h), 0.0, t)
-                    }
-                },
-                HeroPhase::Closing => {
-                    let start = hero.from_rect.unwrap_or(fitted_rect);
-                    match hero.tile_rect {
-                        Some((dx, dy, dw, dh)) => (
-                            (
-                                lerp(start.0, dx, t),
-                                lerp(start.1, dy, t),
-                                lerp(start.2, dw, t),
-                                lerp(start.3, dh, t),
-                            ),
-                            lerp(0.0, hero.tile_radius, t),
-                            1.0,
-                        ),
-                        None => {
-                            let scale = lerp(1.0, 0.88, t);
-                            let (w, h) = (start.2 * scale, start.3 * scale);
-                            let cx_mid = start.0 + start.2 / 2.0;
-                            let cy_mid = start.1 + start.3 / 2.0;
-                            ((cx_mid - w / 2.0, cy_mid - h / 2.0, w, h), 0.0, 1.0 - t)
-                        }
-                    }
+                    lerp(hero.tile_radius, 0.0, t),
+                    1.0,
+                ),
+                None => {
+                    let min_scale = if hero.phase == HeroPhase::Opening {
+                        0.90
+                    } else {
+                        0.88
+                    };
+                    let scale = lerp(min_scale, 1.0, t);
+                    let (w, h) = (stage_rect.2 * scale, stage_rect.3 * scale);
+                    let cx_mid = stage_rect.0 + stage_rect.2 / 2.0;
+                    let cy_mid = stage_rect.1 + stage_rect.3 / 2.0;
+                    ((cx_mid - w / 2.0, cy_mid - h / 2.0, w, h), 0.0, t)
                 }
             };
+
+            let bounds = Bounds::new(
+                point(px(rect.0), px(rect.1)),
+                size(px(rect.2.max(1.0)), px(rect.3.max(1.0))),
+            );
+            let corners = Corners::all(px(radius.max(0.0)));
 
             div()
                 .absolute()
                 .inset_0()
                 .overflow_hidden()
+                .opacity(item_opacity)
                 .children(image.map(|image| {
-                    div()
-                        .absolute()
-                        .left(px(rect.0))
-                        .top(px(rect.1))
-                        .w(px(rect.2.max(1.0)))
-                        .h(px(rect.3.max(1.0)))
-                        .rounded(px(radius))
-                        .overflow_hidden()
-                        .opacity(item_opacity)
-                        .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            let image_bounds = ObjectFit::Cover.get_bounds(bounds, image.size(0));
+                            let _ = window.paint_image(
+                                bounds,
+                                image_bounds,
+                                corners,
+                                image,
+                                0,
+                                false,
+                            );
+                        },
+                    )
+                    .size_full()
                 }))
                 .into_any_element()
         } else {
@@ -1134,6 +1238,7 @@ impl Gallery {
                                 .top(px((area.1 - sh) / 2.0 + zview.y))
                                 .w(px(sw))
                                 .h(px(sh))
+                                .object_fit(ObjectFit::Cover)
                         }))
                     }
                     _ => page.children(
@@ -1646,5 +1751,43 @@ impl Gallery {
                     ),
             )
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hero_spring_settles_without_overshoot_and_reverses_smoothly() {
+        let start = Instant::now();
+        let mut spring = Spring::new(hero_spring(), 0.0, 1.0);
+        spring.set_target(1.0, start);
+        let mut peak = 0.0f32;
+        for frame in 1..=120 {
+            let v = spring.advance(start + Duration::from_millis(frame * 8));
+            peak = peak.max(v);
+        }
+        assert!(spring.at_rest());
+        assert_eq!(spring.value(), 1.0);
+        assert!(peak <= 1.001, "opening peak {peak}");
+
+        // Mid-flight reversal preserves momentum and settles back to 0.0.
+        let rev_start = Instant::now();
+        let mut rev = Spring::new(hero_spring(), 0.0, 1.0);
+        rev.set_target(1.0, rev_start);
+        let mid_time = rev_start + Duration::from_millis(64);
+        for frame in 1..=8 {
+            rev.advance(rev_start + Duration::from_millis(frame * 8));
+        }
+        let vel_before = rev.velocity();
+        assert!(vel_before > 0.0);
+        rev.set_target(0.0, mid_time);
+        assert_eq!(rev.velocity(), vel_before);
+        for frame in 1..=120 {
+            rev.advance(mid_time + Duration::from_millis(frame * 8));
+        }
+        assert!(rev.at_rest());
+        assert_eq!(rev.value(), 0.0);
     }
 }

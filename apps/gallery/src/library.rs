@@ -21,8 +21,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::exif::ExifInfo;
 
-/// Square thumbnail edge in physical pixels (crisp at 2x scale up to ~180 lp tiles).
+/// Short edge of cached thumbnails in physical pixels (crisp at 2x-3x scale
+/// in grid tiles and album cards while keeping each photo's true aspect ratio).
 const THUMB_SIDE: u32 = 360;
+/// Cap the long edge of thumbnails so tall screenshots and panoramas stay lean.
+const THUMB_MAX_SIDE: u32 = 720;
 const THUMB_QUALITY: u8 = 84;
 /// Longest edge of screen-sized viewer images.
 const SCREEN_SIDE: u32 = 2048;
@@ -128,7 +131,7 @@ fn favorites_file() -> Option<PathBuf> {
 }
 
 fn index_cache_file() -> Option<PathBuf> {
-    cache_dir().map(|d| d.join("index-v1.json"))
+    cache_dir().map(|d| d.join("index-v2.json"))
 }
 
 /// Default media roots: XDG Pictures and Videos (or `~/Pictures` and `~/Videos`).
@@ -336,21 +339,10 @@ pub fn scan(extra_roots: &[PathBuf], favorites: &HashSet<PathBuf>) -> LibrarySna
                 (hit.taken, hit.timestamp, hit.width, hit.height)
             }
             _ => {
-                let (taken, timestamp, orientation) =
+                let (taken, timestamp, _orientation) =
                     ExifInfo::fast_timestamp_and_orientation(&path, mtime);
                 let (width, height) = if kind == MediaKind::Photo {
-                    image::ImageReader::open(&path)
-                        .ok()
-                        .and_then(|r| r.with_guessed_format().ok())
-                        .and_then(|r| r.into_dimensions().ok())
-                        .map(|(w, h)| {
-                            if matches!(orientation, 5..=8) {
-                                (h, w)
-                            } else {
-                                (w, h)
-                            }
-                        })
-                        .unwrap_or((0, 0))
+                    oriented_dimensions(&path)
                 } else {
                     (0, 0)
                 };
@@ -470,8 +462,46 @@ fn thumbnail_cache_path(path: &Path) -> Option<PathBuf> {
     (path, meta.len(), meta.modified().ok()).hash(&mut hasher);
     Some(
         cache_dir()?
-            .join("thumbnails")
+            .join("thumbnails-v2")
             .join(format!("{:016x}.jpg", hasher.finish())),
+    )
+}
+
+/// Oriented pixel dimensions read from image headers, matching `open_oriented`.
+fn oriented_dimensions(path: &Path) -> (u32, u32) {
+    let Some(mut decoder) = image::ImageReader::open(path)
+        .ok()
+        .and_then(|r| r.with_guessed_format().ok())
+        .and_then(|r| r.into_decoder().ok())
+    else {
+        return (0, 0);
+    };
+    let (w, h) = decoder.dimensions();
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let swapped = matches!(
+        orientation,
+        image::metadata::Orientation::Rotate90
+            | image::metadata::Orientation::Rotate270
+            | image::metadata::Orientation::Rotate90FlipH
+            | image::metadata::Orientation::Rotate270FlipH
+    );
+    if swapped { (h, w) } else { (w, h) }
+}
+
+/// Thumbnail dimensions preserving the media's exact aspect ratio so grid
+/// `ObjectFit::Cover` and hero open/close flights share identical framing.
+fn thumbnail_dimensions(w: u32, h: u32) -> (u32, u32) {
+    let (wf, hf) = (w.max(1) as f32, h.max(1) as f32);
+    let short = wf.min(hf);
+    let long = wf.max(hf);
+    let scale = (THUMB_SIDE as f32 / short)
+        .min(THUMB_MAX_SIDE as f32 / long)
+        .min(1.0);
+    (
+        (wf * scale).round().max(1.0) as u32,
+        (hf * scale).round().max(1.0) as u32,
     )
 }
 
@@ -665,17 +695,18 @@ fn decode_thumbnail(path: &Path, kind: MediaKind) -> Option<Arc<RenderImage>> {
         MediaKind::Photo => {
             let img = open_oriented(path)?;
             let (w, h) = (img.width(), img.height());
-            let side = w.min(h).max(1);
-            let cropped = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
+            let (tw, th) = thumbnail_dimensions(w, h);
             // Two-stage downscale: rapid shrink for huge camera JPEGs, then crisp Triangle.
-            let pre = if side > THUMB_SIDE * 2 {
-                cropped.thumbnail(THUMB_SIDE * 2, THUMB_SIDE * 2)
+            let pre = if w > tw * 2 && h > th * 2 {
+                img.thumbnail(tw * 2, th * 2)
             } else {
-                cropped
+                img
             };
-            let small = pre
-                .resize_exact(THUMB_SIDE, THUMB_SIDE, FilterType::Triangle)
-                .to_rgb8();
+            let small = if pre.width() == tw && pre.height() == th {
+                pre.to_rgb8()
+            } else {
+                pre.resize_exact(tw, th, FilterType::Triangle).to_rgb8()
+            };
             if let Some(thumb_path) = cached {
                 save_jpeg_atomic(&small, &thumb_path);
             }
@@ -685,15 +716,13 @@ fn decode_thumbnail(path: &Path, kind: MediaKind) -> Option<Arc<RenderImage>> {
 }
 
 fn decode_video_thumbnail(path: &Path, cached: Option<&Path>) -> Option<Arc<RenderImage>> {
-    let still = read_still(path, THUMB_SIDE * 2)?;
-    let side = still.width().min(still.height()).max(1);
-    let (x, y) = ((still.width() - side) / 2, (still.height() - side) / 2);
-    let mut small = image::imageops::resize(
-        &*image::imageops::crop_imm(&still, x, y, side, side),
-        THUMB_SIDE,
-        THUMB_SIDE,
-        FilterType::Triangle,
-    );
+    let still = read_still(path, THUMB_MAX_SIDE)?;
+    let (tw, th) = thumbnail_dimensions(still.width(), still.height());
+    let mut small = if still.width() == tw && still.height() == th {
+        still
+    } else {
+        image::imageops::resize(&still, tw, th, FilterType::Triangle)
+    };
     let render = Arc::new(RenderImage::new([Frame::new(small.clone())]));
     if let Some(cached) = cached {
         // Back to RGB, for the file.
@@ -913,5 +942,22 @@ mod tests {
             albums[0].cover.as_deref(),
             Some(Path::new("/Pictures/Camera/b.jpg"))
         );
+    }
+
+    #[test]
+    fn thumbnail_dimensions_keep_aspect_ratio_and_cap_long_edge() {
+        assert_eq!(thumbnail_dimensions(4000, 3000), (480, 360));
+        assert_eq!(thumbnail_dimensions(3000, 4000), (360, 480));
+        assert_eq!(thumbnail_dimensions(1080, 1080), (360, 360));
+        // Tall phone screenshot caps long edge at THUMB_MAX_SIDE while keeping aspect.
+        let (tw, th) = thumbnail_dimensions(1216, 2688);
+        assert_eq!(th, THUMB_MAX_SIDE);
+        assert!(((tw as f32 / th as f32) - (1216.0 / 2688.0)).abs() < 0.01);
+        // Wide panorama caps long edge too.
+        let (pw, ph) = thumbnail_dimensions(6000, 1000);
+        assert_eq!(pw, THUMB_MAX_SIDE);
+        assert_eq!(ph, 120);
+        // Small images are never upscaled.
+        assert_eq!(thumbnail_dimensions(200, 150), (200, 150));
     }
 }

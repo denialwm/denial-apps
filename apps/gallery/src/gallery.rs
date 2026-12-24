@@ -69,7 +69,7 @@ actions!(
 pub(super) const WIDE_BREAKPOINT: f32 = 800.0;
 pub(super) const SIDEBAR_WIDTH: f32 = 264.0;
 /// Bounded GPU thumbnail cache size.
-const MAX_THUMBNAILS: usize = 260;
+const MAX_THUMBNAILS: usize = 220;
 /// Debounce window for filesystem inotify bursts.
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(280);
 /// Notice chip display duration.
@@ -244,6 +244,8 @@ impl Render for BrowseLayer {
     }
 }
 
+pub(super) type TileBoundsMap = Rc<RefCell<HashMap<PathBuf, (u64, Bounds<Pixels>)>>>;
+
 pub struct Gallery {
     pub(super) look: Rc<Look>,
     pub(super) font: Font,
@@ -282,9 +284,10 @@ pub struct Gallery {
     pub(super) browse_move: Option<BrowseMove>,
     pub(super) section_enter: ContentEnter,
     pub(super) thumb_fade: HashMap<PathBuf, Tween>,
-    /// Last painted window bounds of visible grid tiles, keyed by path, for
-    /// hero open and close transitions.
-    pub(super) tile_bounds: Rc<RefCell<HashMap<PathBuf, Bounds<Pixels>>>>,
+    /// Last painted window bounds of visible grid tiles, keyed by path and
+    /// stamped with `tile_bounds_gen`, for hero open and close transitions.
+    pub(super) tile_bounds: TileBoundsMap,
+    pub(super) tile_bounds_gen: u64,
 
     // Cached browse entity
     browse_layer: Entity<BrowseLayer>,
@@ -408,7 +411,7 @@ impl Gallery {
             search,
             query: String::new(),
             visible: Vec::new(),
-            grid_columns: if wide { 5 } else { 3 },
+            grid_columns: if wide { 5 } else { 4 },
             grid_rows: Vec::new(),
             grid_list: list_state(0),
             albums_columns: 2,
@@ -422,6 +425,7 @@ impl Gallery {
             section_enter: ContentEnter::default(),
             thumb_fade: HashMap::new(),
             tile_bounds: Rc::new(RefCell::new(HashMap::new())),
+            tile_bounds_gen: 0,
 
             browse_layer,
 
@@ -1375,13 +1379,12 @@ impl Gallery {
         let cols = if wide {
             let target = self.density.target_tile();
             let gap = 6.0;
-            ((pane_width + gap) / (target + gap)).floor() as usize
-        } else if viewport_width >= 540.0 {
-            4
+            (((pane_width + gap) / (target + gap)).floor() as usize).clamp(3, 10)
+        } else if viewport_width >= 600.0 {
+            5
         } else {
-            3
-        }
-        .clamp(3, 10);
+            4
+        };
 
         let album_cols = if wide {
             ((pane_width + 12.0) / 210.0).floor() as usize
@@ -1443,6 +1446,13 @@ impl Gallery {
         let width = f32::from(viewport.width);
         self.sync_layout_metrics(width);
 
+        let showing_albums =
+            self.section == Section::Albums && self.query.is_empty() && !self.wide;
+        if !showing_albums {
+            self.tile_bounds_gen = self.tile_bounds_gen.wrapping_add(1);
+            self.tile_bounds.borrow_mut().clear();
+        }
+
         if self.wide {
             self.render_wide_browse(width, now, cx)
         } else {
@@ -1488,8 +1498,8 @@ impl Render for Gallery {
         self.sheet.tick(now);
         self.notice.tick(now);
 
-        if self.viewer.as_ref().is_some_and(|v| v.close_finished(now)) {
-            self.finish_close_viewer(window);
+        if self.advance_viewer_hero(now, window, cx) {
+            self.browse_layer.update(cx, |_, cx| cx.notify());
         }
 
         self.leave_playback(cx);

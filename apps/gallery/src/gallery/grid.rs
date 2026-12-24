@@ -314,12 +314,17 @@ impl Gallery {
                     let is_video = item.kind == MediaKind::Video;
                     let is_fav = item.favorite;
                     let badge_bg = color(0x000000, 0.56);
+                    let hidden_for_hero =
+                        live && self.hero_hidden_tile() == Some(item.path.as_path());
                     let bounds_tracker = live.then(|| {
                         let bounds_map = self.tile_bounds.clone();
                         let tile_path = item.path.clone();
+                        let bounds_gen = self.tile_bounds_gen;
                         canvas(
                             move |bounds, _, _| {
-                                bounds_map.borrow_mut().insert(tile_path.clone(), bounds);
+                                bounds_map
+                                    .borrow_mut()
+                                    .insert(tile_path.clone(), (bounds_gen, bounds));
                             },
                             |_, _, _, _| {},
                         )
@@ -344,32 +349,36 @@ impl Gallery {
                                 }))
                         })
                         .children(bounds_tracker)
-                        .child(match thumb {
-                            Some(image) => div()
-                                .size_full()
-                                .opacity(thumb_alpha)
-                                .child(
-                                    img(image)
-                                        .size_full()
-                                        .rounded(radius)
-                                        .object_fit(ObjectFit::Cover),
-                                )
-                                .into_any_element(),
-                            None if is_video => div()
-                                .size_full()
-                                .bg(color(palette::DARK.raised, 0.9))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(glyph(
-                                    Glyph::Video,
-                                    px(28.),
-                                    solid(palette::DARK.secondary),
-                                ))
-                                .into_any_element(),
-                            None => div().size_full().into_any_element(),
+                        .child(if hidden_for_hero {
+                            div().size_full().into_any_element()
+                        } else {
+                            match thumb {
+                                Some(image) => div()
+                                    .size_full()
+                                    .opacity(thumb_alpha)
+                                    .child(
+                                        img(image)
+                                            .size_full()
+                                            .rounded(radius)
+                                            .object_fit(ObjectFit::Cover),
+                                    )
+                                    .into_any_element(),
+                                None if is_video => div()
+                                    .size_full()
+                                    .bg(color(palette::DARK.raised, 0.9))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(glyph(
+                                        Glyph::Video,
+                                        px(28.),
+                                        solid(palette::DARK.secondary),
+                                    ))
+                                    .into_any_element(),
+                                None => div().size_full().into_any_element(),
+                            }
                         })
-                        .children(is_video.then(|| {
+                        .children((!hidden_for_hero && is_video).then(|| {
                             div()
                                 .absolute()
                                 .bottom(px(6.))
@@ -383,7 +392,7 @@ impl Gallery {
                                 .gap(px(3.))
                                 .child(glyph(Glyph::Play, px(11.), solid(0xFFFFFF)))
                         }))
-                        .children(is_fav.then(|| {
+                        .children((!hidden_for_hero && is_fav).then(|| {
                             div()
                                 .absolute()
                                 .top(px(6.))
@@ -466,6 +475,7 @@ impl Gallery {
                         .child(match thumb {
                             Some(image) => img(image)
                                 .size_full()
+                                .rounded_t(card_radius)
                                 .object_fit(ObjectFit::Cover)
                                 .into_any_element(),
                             None => icon(Icon::Folder, px(34.), secondary(look)).into_any_element(),
@@ -476,10 +486,13 @@ impl Gallery {
                         .px(px(12.))
                         .py(px(10.))
                         .flex()
-                        .flex_col()
-                        .gap(px(2.))
+                        .items_baseline()
+                        .justify_between()
+                        .gap(px(8.))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .truncate()
                                 .text_size(px(15.))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -488,6 +501,8 @@ impl Gallery {
                         )
                         .child(
                             div()
+                                .flex_none()
+                                .whitespace_nowrap()
                                 .text_size(px(12.))
                                 .text_color(secondary(look))
                                 .child(item_count_label(album.count)),
