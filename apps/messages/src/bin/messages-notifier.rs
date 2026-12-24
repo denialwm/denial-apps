@@ -213,9 +213,16 @@ async fn post(
         }
         _ => text,
     };
+    // Every call of this is a new message, so each brings its sound, also
+    // when it takes the place of the conversation's last notification.
+    let sound = match messages::tone::of(&denial_look::settings()) {
+        Some(file) => ("sound-file", Value::from(file)),
+        None => ("suppress-sound", Value::from(true)),
+    };
     let hints = HashMap::from([
         ("desktop-entry", Value::from(messages::app::NAME)),
         ("category", Value::from("im.received")),
+        sound,
     ]);
     notifications
         .notify(

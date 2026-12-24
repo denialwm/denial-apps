@@ -45,8 +45,11 @@ never notifies. It uses zbus only, no GPUI. Notifications carry the contact's
 name when the number has one. Tapping one opens its conversation in the
 running Messages, or starts Messages on it, with Denial's activation token;
 "Mark as read" marks the conversation read in dmail. A conversation read or
-deleted anywhere takes its notification away. `packaging/messages-notifier.service`
-starts it with the graphical session.
+deleted anywhere takes its notification away. Each new message names the
+message tone in its notification, which deniald plays: Denial's
+`sound.messageTone`, by default `notifications/Message.wav` of Phonewave's
+denial-sounds, and silence for `none` or without that package.
+`packaging/messages-notifier.service` starts it with the graphical session.
 
 ## Dependencies
 

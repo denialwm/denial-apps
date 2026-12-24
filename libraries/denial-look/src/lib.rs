@@ -466,8 +466,8 @@ fn runtime_settings_path() -> Option<PathBuf> {
 
 /// Denial's settings as the running session has them. Without a session,
 /// the user's own file, which holds only what they changed; Null when there
-/// is none to read.
-fn settings() -> Value {
+/// is none to read. Reads a file: never from a render.
+pub fn settings() -> Value {
     [runtime_settings_path(), settings_path()]
         .into_iter()
         .flatten()
