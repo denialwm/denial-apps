@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use denial_look::Appearance;
 use denial_look::words::fill;
-use denial_look_gpui::input::{Submitted, TextInput};
+use denial_look_gpui::input::{Submitted, TextInput, press_anywhere};
 use denial_look_gpui::motion::{self, Blink, Presence, Pulse, Shake};
 use denial_look_gpui::{color, say, solid};
 use gpui::{
@@ -387,6 +387,8 @@ impl Prompt {
         let inner = match identity.and_then(|identity| identity.profile.picture.clone()) {
             Some(path) => img(path)
                 .size_full()
+                // Else the box takes the picture's own shape.
+                .aspect_square()
                 .rounded_full()
                 .object_fit(ObjectFit::Cover)
                 .with_fallback(monogram)
@@ -601,7 +603,7 @@ impl Prompt {
             )
             .when(secret, |field| field.child(dots));
         self.frame
-            .toolbar(div())
+            .toolbar(press_anywhere(div(), &self.field))
             .flex_1()
             .min_w_0()
             .h(px(FIELD_HEIGHT))
@@ -609,7 +611,7 @@ impl Prompt {
             .items_center()
             .pl(px(16.))
             .pr(px(14.))
-            .when(error && empty, |field| {
+            .when(error && empty && !locked, |field| {
                 field
                     .border(px(1.5))
                     .border_color(solid(look.palette.error))
@@ -680,26 +682,12 @@ impl Prompt {
             self.placeholder()
         }
     }
-}
 
-impl Render for Prompt {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.follow_keyboard(window, cx);
-        self.follow_dots(cx);
-        let now = Instant::now();
-        motion::drive(
-            window,
-            self.dots.running(now) || self.pulse.running() || self.shake.running(now),
-        );
-        let placeholder = self.wanted_placeholder();
-        if placeholder != self.shown_placeholder {
-            self.shown_placeholder = placeholder.clone();
-            self.field
-                .update(cx, |field, cx| field.set_placeholder(placeholder, cx));
-        }
+    /// The desktop's card.
+    fn columns(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let look = &self.frame.look;
         let unavailable = self.phase == Phase::Unavailable;
-        let choosing = self.phase == Phase::Choosing && self.identities.len() > 1;
+        let choosing = self.choosing();
         let identity = self.selected_identity();
 
         // Two columns: the account on the leading side; the description,
@@ -712,22 +700,7 @@ impl Render for Prompt {
                 .child(self.question()),
         );
         if let Some(command) = &self.command {
-            description = description.child(
-                div()
-                    .mt(px(10.))
-                    .px(px(12.))
-                    .py(px(9.))
-                    .rounded(px(10.))
-                    .bg(color(look.palette.foreground, 0.07))
-                    .when_some(self.frame.mono.clone(), |line, family| {
-                        line.font_family(family)
-                    })
-                    .text_size(px(12.5))
-                    .line_height(gpui::relative(1.2))
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(command.clone()),
-            );
+            description = description.child(self.command_line(command).mt(px(10.)));
         }
         let mut content = div().flex().flex_col().child(
             div()
@@ -783,29 +756,6 @@ impl Render for Prompt {
                     .child(text.clone()),
             );
         }
-        // Verification keeps Confirm legible while inert.
-        let held = matches!(self.phase, Phase::Verifying | Phase::Preparing);
-        let live = choosing || (self.phase == Phase::Prompting && !self.locked());
-        let mut buttons = vec![
-            self.frame
-                .button(
-                    "cancel",
-                    if unavailable { "Close" } else { "Cancel" },
-                    false,
-                    true,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
-        ];
-        if !unavailable {
-            let label = if choosing { "Continue" } else { "Confirm" };
-            buttons.push(
-                self.frame
-                    .button("confirm", label, true, live || held)
-                    .when(live, |button| {
-                        button.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm(cx)))
-                    }),
-            );
-        }
         let limit = self.time_limit().map(|limit| {
             div()
                 .flex_none()
@@ -832,8 +782,193 @@ impl Render for Prompt {
                 .items_center()
                 .gap(px(20.))
                 .child(div().flex_1().min_w_0().children(limit))
-                .child(self.frame.buttons(buttons).pt(px(0.))),
+                .child(self.frame.buttons(self.actions(cx)).pt(px(0.))),
         );
+        content
+    }
+
+    /// A phone's sheet, one column: what is asked and of whom, the reply and
+    /// what became of it, then the actions side by side.
+    fn sheet(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let look = &self.frame.look;
+        let choosing = self.choosing();
+        let identity = self.selected_identity();
+        let heading = div()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .when(!choosing, |row| {
+                row.child(self.picture(identity, denial_look::mobile::AVATAR))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .line_height(gpui::relative(1.3))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_clamp(2)
+                            .child(self.title()),
+                    )
+                    .children(identity.filter(|_| !choosing).map(|identity| {
+                        div()
+                            .text_size(px(14.))
+                            .line_height(gpui::relative(1.35))
+                            .text_color(solid(look.palette.secondary))
+                            .truncate()
+                            .child(identity.profile.display_name.clone())
+                    })),
+            );
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(heading)
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .line_height(gpui::relative(1.4))
+                    .line_clamp(5)
+                    .child(self.question()),
+            )
+            .children(
+                self.command
+                    .as_ref()
+                    .map(|command| self.command_line(command)),
+            );
+        // What PAM said, unless all of it is the time limit, then the limit.
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|(_, text)| parenthesized(text).is_none())
+            .map(|(kind, text)| match kind {
+                NoticeKind::Error => (look.palette.error, text.clone()),
+                NoticeKind::Info => (look.palette.secondary, text.clone()),
+            });
+        let limit = self.time_limit().map(|limit| (WARNING, limit));
+        let status = notice.into_iter().chain(limit).map(|(ink, text)| {
+            div()
+                .text_size(px(14.))
+                .line_height(gpui::relative(1.35))
+                .line_clamp(3)
+                .text_color(solid(ink))
+                .child(text)
+        });
+        // `flex_1` is their share of the desktop's row; a column would take
+        // it for their height.
+        let reply = if choosing {
+            Some(self.identity_list(cx).flex_none().w_full())
+        } else if self.phase != Phase::Unavailable {
+            Some(self.reply(window, cx).flex_none().w_full().id("reply"))
+        } else {
+            None
+        };
+        content
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .children(reply)
+                    .children(status),
+            )
+            .child(self.frame.buttons(self.actions(cx)).pt(px(2.)))
+    }
+
+    /// What a phone's sheet is headed with.
+    fn title(&self) -> SharedString {
+        if self.choosing() {
+            return say("Choose an account");
+        }
+        if self.phase == Phase::Unavailable {
+            return say("Authentication");
+        }
+        let label = split_time(&self.label).0;
+        if label.is_empty() || label.eq_ignore_ascii_case("password") {
+            say("Enter your password")
+        } else {
+            label.to_owned().into()
+        }
+    }
+
+    /// Several accounts may authorize and none is settled on.
+    fn choosing(&self) -> bool {
+        self.phase == Phase::Choosing && self.identities.len() > 1
+    }
+
+    /// The command that is to run.
+    fn command_line(&self, command: &str) -> Div {
+        let look = &self.frame.look;
+        div()
+            .px(px(12.))
+            .py(px(9.))
+            .rounded(px(10.))
+            .bg(color(look.palette.foreground, 0.07))
+            .when_some(self.frame.mono.clone(), |line, family| {
+                line.font_family(family)
+            })
+            .text_size(px(12.5))
+            .line_height(gpui::relative(1.2))
+            .whitespace_nowrap()
+            .truncate()
+            .child(command.to_owned())
+    }
+
+    /// Leaving, and going ahead where something can.
+    fn actions(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let unavailable = self.phase == Phase::Unavailable;
+        let choosing = self.choosing();
+        // Verification keeps Confirm legible while inert.
+        let held = matches!(self.phase, Phase::Verifying | Phase::Preparing);
+        let live = choosing || (self.phase == Phase::Prompting && !self.locked());
+        let mut buttons = vec![
+            self.frame
+                .button(
+                    "cancel",
+                    if unavailable { "Close" } else { "Cancel" },
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
+        ];
+        if !unavailable {
+            let label = if choosing { "Continue" } else { "Confirm" };
+            buttons.push(
+                self.frame
+                    .button("confirm", label, true, live || held)
+                    .when(live, |button| {
+                        button.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm(cx)))
+                    }),
+            );
+        }
+        buttons
+    }
+}
+
+impl Render for Prompt {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_keyboard(window, cx);
+        self.follow_dots(cx);
+        let now = Instant::now();
+        motion::drive(
+            window,
+            self.dots.running(now) || self.pulse.running() || self.shake.running(now),
+        );
+        let placeholder = self.wanted_placeholder();
+        if placeholder != self.shown_placeholder {
+            self.shown_placeholder = placeholder.clone();
+            self.field
+                .update(cx, |field, cx| field.set_placeholder(placeholder, cx));
+        }
+        let content = if self.frame.phone {
+            self.sheet(window, cx)
+        } else {
+            self.columns(window, cx)
+        };
         let card = self.frame.canvas(self.shake.offset(now), content, window);
         card.track_focus(&self.focus)
             .key_context("Dialog")

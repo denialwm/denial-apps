@@ -7,9 +7,17 @@ else. Until 2026-12-22 it was called Browser: the package `vector5` replaces
 `denial-app-browser`, and its first start moves `~/.local/share/denial-browser`
 to `~/.local/share/vector5`.
 
-- **Home**: a search bar and the suggestions. It is ours, drawn with GPUI to
+- **Home**: a search bar and the shortcuts. It is ours, drawn with GPUI to
   Islands (denial/docs/MOBILE_APP_MATERIALS.md), and shows at once while
   Firefox starts behind it.
+- **Shortcuts** (`src/shortcuts.rs`): up to 16 sites. The last tile adds one. A
+  right click, or a finger that rests on one, brings up a menu to edit or
+  remove it, which can be undone. A pointer drags one to another place; a
+  finger moves it from that menu. They are kept in `shortcuts.json`
+  (`src/sites.rs`) from the first change on. A new one gets the icon its
+  website has for a phone's home screen, or else its largest other one
+  (`sendSiteIcon` in `firefox/content/suggest.js`), and the first letter of
+  its name until then.
 - **Page**: the address in the same bar, and Firefox's page from there down
   to the window's edge. A tap on the address goes back to the search field
   with the address in it, selected, so typing replaces it. On a phone the bar
@@ -29,7 +37,12 @@ to `~/.local/share/vector5`.
   and the tab that was closed last. In a wide window it is a menu under the
   button.
 - **Lists**: bookmarks, history, downloads, passwords and extensions, each
-  with a search. The first extension offered is uBlock Origin.
+  with a search. uBlock Origin is there from the first start on: Firefox gets it
+  from Mozilla once (`firefox/policies.json`), and it can be turned off or
+  removed.
+- **Zoom**: Ctrl with +, - and 0, or with the wheel. Each website keeps its own
+  (`firefox/content/zoom.js`). The address says it unless it is the usual one,
+  which a click on it brings back.
 - **Questions**: a dropdown's options, a page's dialogs, sign-ins,
   permissions, dates, colors, files and what a held link offers come up on a
   sheet over the page.
@@ -39,10 +52,17 @@ to `~/.local/share/vector5`.
 - **Settings**: the search engine, strict tracking protection, only secure
   pages, and clearing the browsing data. Firefox keeps them; the screen asks
   it and shows what it answers.
+- **Typing an address**: what goes with it shows under it, and nothing before
+  something is typed. First the visited websites whose name starts with it, up
+  to four, the most visited first (`firefox/content/suggest.js`). Each opens
+  the website's first page: the pages further in are for the history's list.
+  Then up to two past searches. The arrow keys go through them and Enter opens
+  the one they are on. Each has a button that forgets it, which for a website
+  takes all of its pages out of the history and asks first.
+  In a wide window they are on frosted glass.
 - **Search history**: off until it is turned on in the settings. While it is
-  on, `searches.json` keeps what was looked up, never the addresses, and the
-  newest that go with what is typed show under the suggestions while the
-  search has the keyboard. Turning it off deletes the file.
+  on, `searches.json` keeps what was looked up, never the addresses. Turning
+  it off deletes the file.
 - **Selecting**: a finger that rests on a word selects it, in a page or in
   the address. Denial sees the primary selection and shows its own pill over
   it: copy, and in a field also cut, paste and select all.
@@ -56,7 +76,23 @@ From 760 by 600 up (`src/wide.rs`) the tabs are a strip over the address, the
 address is changed over its page, a dropdown or a right click is a menu at
 the pointer, and other questions are a dialog in the middle. Firefox's own
 keys work: Ctrl+T, Ctrl+L, Ctrl+Tab, Ctrl+1 to 9, Ctrl+Shift+T, Ctrl+F and so
-on. Pages are told of a phone, by Firefox for Android's user agent and a
+on.
+
+The strip (`src/strip.rs`) is where each tab is and where it is going: tabs
+grow in and shrink out, are dragged to another place, scroll under the wheel
+once they are as narrow as they get, and keep their width while the pointer
+closes one after another. The tab on screen and the row of the address are
+one lit shape, and it slides to the next tab. A tab has its site's icon, which
+Firefox finds (`setIcon` in `firefox/content/gbrowser.js`) and `src/smooth.rs`
+makes as small as it is drawn, and a line under the header moves while a page
+loads.
+
+On a computer nothing is made for a finger (`Browser::desk`): there is no
+button for the overview of the tabs, downloads have one instead, and what can
+be clicked lights up under the pointer (`src/hover.rs`). A tablet is as wide
+but keeps the button and the size of its controls.
+
+Pages are told of a phone, by Firefox for Android's user agent and a
 phone's layout, only on a device whose device tree says it is a phone or a
 tablet, whatever the window's size.
 
@@ -84,10 +120,14 @@ touches, keys and text input go straight through and nothing is copied. Only
 Firefox's window is answered there: it becomes a subsurface of ours, under
 the bar. That surface lies over ours, so the page is hidden while the home,
 the tabs or the settings show. A sheet (`src/sheet.rs`) or the menu
-(`src/tray.rs`) has the page lie under our window instead, and since no blur of
-ours reaches another surface, its frost is a small blurred picture of the page,
-painted right over what it is of. A wide window's menu is a popup window
-(`src/menu.rs`).
+(`src/tray.rs`, and `src/menu.rs` in a wide window) has the page lie under our
+window instead, and no blur of ours reaches another surface. A phone's sheet
+has a small blurred picture of the page for its frost, painted right over what
+it is of. In a wide window Firefox blurs the page itself under each menu and
+dialog (`Browser::glass`, `firefox/content/glass.js`), so a video goes on moving
+behind them. A right click beside an open menu closes it, and goes on to what is
+there (`Browser::click_under`).
+
 The zoom to and from a card (`src/hero.rs`) moves a picture of the page that
 Firefox draws as the finger comes down on the tabs button (`src/preview.rs`);
 the page and its picture change places under each other, a frame apart, so
@@ -132,6 +172,6 @@ issue, to be tried on a phone first.
 To try a change to `firefox/`, unpack a release beside the built program and
 assemble it: the browser runs the `firefox/firefox` next to it.
 
-The suggestions' icons in `sites/` are those Firefox carries for its own top
+The first shortcuts' icons in `sites/` are those Firefox carries for its own top
 sites (`browser/components/topsites/content/tippytop`); they are their
 owners' trademarks.

@@ -9,6 +9,7 @@ use denial_look::floating;
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TAB_BAR, TOUCH};
 use denial_look::words::tr;
 use denial_look::{INSET, lerp_rgb, motion};
+use denial_look_gpui::input::press_anywhere;
 use denial_look_gpui::{
     Icon, bar_fill, color, control_fill, control_radius, glass_group, icon, solid,
 };
@@ -117,7 +118,7 @@ impl Packages {
             Shown::Tab(tab) => match tab {
                 Tab::Discover => row
                     .child(
-                        div()
+                        press_anywhere(div(), &self.search)
                             .flex_1()
                             .min_w_0()
                             .h(px(TOUCH))

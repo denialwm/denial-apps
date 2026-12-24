@@ -6,7 +6,7 @@ use denial_look::words::fill;
 
 use denial_look::mobile::TOUCH;
 use denial_look::{INSET, motion};
-use denial_look_gpui::input::TextInput;
+use denial_look_gpui::input::{TextInput, press_anywhere};
 use denial_look_gpui::{Icon, color, control_radius, modal_sheet, say, solid};
 use gpui::{
     Context, Div, Entity, Focusable, FontWeight, ObjectFit, SharedString, Stateful, Window, div,
@@ -493,6 +493,8 @@ impl Settings {
                 .rounded(control_radius(&self.look))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(solid(self.look.accent_text))
+                // A press on it is not one on the field around it.
+                .block_mouse_except_scroll()
                 .child(say(label));
             let input = input.clone();
             self.pressable(button, cx, move |this, _, cx| {
@@ -502,7 +504,7 @@ impl Settings {
                 cx.notify();
             })
         });
-        div()
+        press_anywhere(div(), input)
             .mt(px(9.))
             .h(px(TOUCH))
             .flex()

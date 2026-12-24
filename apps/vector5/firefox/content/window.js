@@ -17,12 +17,11 @@
  *      {cmd: "select", tab} (null: none is on screen), {cmd: "close", tab},
  *      {cmd: "hold", tab, value} (it is closed for now, or is not after all),
  *      {cmd: "back" | "forward" | "reload" | "stop", tab},
- *      {cmd: "zoom", tab, value} (steps in or out, or 0 for none),
  *      {cmd: "preview", tab, path, scale},
  *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"},
  *      {cmd: "answer", ...} (see asks.js),
- *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js
- *      and tools.js
+ *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js,
+ *      glass.js, suggest.js, tools.js and zoom.js
  * Out: {event: "location", tab, url, site, back, forward} (`site`: the extension
  *      whose page it is), {event: "title", tab, title},
  *      {event: "loading", tab, on}, {event: "shown", tab},
@@ -33,15 +32,17 @@
  *      {event: "searched", text} (what was loaded is no address: it was
  *      looked up), {event: "cleared"}, {event: "ask"}, {event: "unask"} (see
  *      asks.js), {event: "fullscreen"} (see fullscreen.js), and those of
- *      lists.js and tools.js
+ *      lists.js, suggest.js, tools.js and zoom.js
  */
 
 /* import-globals-from asks.js */
 /* import-globals-from extensions.js */
 /* import-globals-from fullscreen.js */
 /* import-globals-from gbrowser.js */
+/* import-globals-from glass.js */
 /* import-globals-from lists.js */
 /* import-globals-from tools.js */
+/* import-globals-from zoom.js */
 
 "use strict";
 
@@ -65,6 +66,11 @@ if (settings.has("phone")) {
   prefs.setIntPref("dom.ipc.processPrelaunch.fission.number", 1);
   prefs.setIntPref("dom.ipc.processCount.webIsolated", 2);
   prefs.setBoolPref("browser.tabs.unloadOnLowMemory", true);
+} else {
+  // A computer's tabs show their sites' icons (gbrowser.js).
+  Services.prefs
+    .getDefaultBranch("")
+    .setBoolPref("browser.chrome.site_icons", true);
 }
 
 const lazy = {};
@@ -194,6 +200,12 @@ async function command(message) {
         await sendPreview(tab, browser, path, scale);
       }
       break;
+    case "glass":
+      setGlass(name, message.pane);
+      break;
+    case "press":
+      press(message.x, message.y);
+      break;
     case "reload":
       browser?.reload();
       break;
@@ -235,6 +247,15 @@ async function command(message) {
     case "list":
       await showList(message.list, text);
       break;
+    case "suggest":
+      await suggest(text);
+      break;
+    case "forget":
+      await forget(text);
+      break;
+    case "siteIcon":
+      await sendSiteIcon(text);
+      break;
     case "row":
       await rowTapped(message.id, message.action);
       break;
@@ -255,20 +276,6 @@ async function command(message) {
         () => control.send({ event: "cleared" })
       );
       break;
-  }
-}
-
-/** Makes a page larger or smaller, by one of Firefox's own steps. */
-function zoom(browser, by) {
-  if (browser && by) {
-    const steps = [0.3, 0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.2, 1.33, 1.5, 1.7, 2, 2.4, 3, 4, 5];
-    const now = browser.fullZoom;
-    browser.fullZoom =
-      (by > 0
-        ? steps.find(step => step > now + 0.01)
-        : steps.findLast(step => step < now - 0.01)) ?? now;
-  } else if (browser) {
-    browser.fullZoom = 1;
   }
 }
 
@@ -357,6 +364,9 @@ function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
     control.send({ event: "title", tab, title: browser.contentTitle });
     browser.denialTab.say("TabAttrModified", { changed: ["label"] });
   });
+  // The wheel with Control held.
+  browser.addEventListener("DoZoomEnlarge", () => zoom(browser, 1));
+  browser.addEventListener("DoZoomReduce", () => zoom(browser, -1));
   // Its page has closed itself.
   browser.addEventListener("DOMWindowClose", event => {
     event.preventDefault();
@@ -545,6 +555,7 @@ function progress(tab, browser) {
       const { LOCATION_CHANGE_SAME_DOCUMENT } = Ci.nsIWebProgressListener;
       if (webProgress.isTopLevel && !(flags & LOCATION_CHANGE_SAME_DOCUMENT)) {
         PopupNotifications.locationChange(browser);
+        restoreZoom(browser);
       }
       if (webProgress.isTopLevel && location.spec != "about:blank") {
         control.send({

@@ -1711,6 +1711,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "async-io",
+ "cc",
  "denial-look",
  "denial-look-gpui",
  "futures-lite",
@@ -1718,8 +1719,14 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "pkg-config",
+ "raw-window-handle",
+ "rustix",
  "serde",
  "serde_json",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "zbus 5.19.0",
 ]
 
@@ -5432,6 +5439,7 @@ name = "vector5"
 version = "0.6.0"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
  "denial-look",
  "denial-look-gpui",
  "futures-lite",

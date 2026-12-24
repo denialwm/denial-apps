@@ -6,9 +6,8 @@
 //! The tabs and the settings are screens of ours too (`tabs_view`,
 //! `settings_view`): Firefox's page lies over the window, and it is hidden
 //! while they show, and while they slide in and out (`slide`) a picture of it
-//! moves in its place. While a sheet is up (`sheet`), or the menu (`tray`), the
-//! page lies under the window. A wide window's menu is a popup window, which
-//! does come up over it (`menu`).
+//! moves in its place. While a sheet is up (`sheet`), or the menu (`tray`, and
+//! `menu` in a wide window), the page lies under the window.
 //!
 //! On a phone the bar goes up out of sight as a page is scrolled on, and comes
 //! back as it is scrolled back (`Browser::advance_bar`).
@@ -19,30 +18,36 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use denial_look::floating;
 use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
 use denial_look::motion as look_motion;
 use denial_look::{
-    HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Spring, Tween, decelerate, lerp, springs,
+    Appearance, HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Spring, Tween, decelerate,
+    lerp, springs,
 };
-use denial_look_gpui::input::{Submitted, TextInput};
+use denial_look_gpui::input::{self, Submitted, TextInput, press_anywhere};
 use denial_look_gpui::{
-    Icon, backing, color, control_fill, control_radius, glass_group, icon, island, say, solid,
+    Icon, backing, color, control_fill, control_radius, glass_group, icon, island, modal_island,
+    say, solid,
 };
 use denial_look_gpui::{grid_rows, list_state, motion};
 use futures_lite::future;
 use gpui::{
-    AnyView, AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, Context, Div, Entity,
-    FocusHandle, Focusable, Font, FontWeight, ListState, MouseButton, RenderImage, ScrollHandle,
-    SharedString, Stateful, StyleRefinement, Subscription, Task, TouchDragEvent, TouchPhase,
-    WeakEntity, Window, WindowBackgroundAppearance, actions, canvas, div, prelude::*, px,
+    AnyView, AnyWindowHandle, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Div,
+    DragMoveEvent, Entity, FocusHandle, Focusable, Font, FontWeight, HitboxBehavior, ListState,
+    LongPressEvent, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, RenderImage,
+    ScrollHandle, SharedString, Stateful, StyleRefinement, Subscription, Task, TouchDragEvent,
+    TouchPhase, WeakEntity, Window, WindowBackgroundAppearance, actions, canvas, div, prelude::*,
+    px,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::default;
-use crate::engine::{Ask, Engine, Event, How, List, Settings, Sockets};
+use crate::engine::{Ask, Engine, Event, How, List, Pane, Settings, Sockets, Visited};
 use crate::find::Find;
 use crate::hero::{self, CardPlace, Hero};
-use crate::home::{self, COLUMN, Site, sites};
+use crate::home::{self, COLUMN, DeskTile, Dragged, Grid};
+use crate::hover;
 use crate::lists::Listed;
 use crate::menu::{self, Choice, Menu};
 use crate::notice::{self, Act, Notice};
@@ -50,24 +55,32 @@ use crate::page::{Page, Rect};
 use crate::preview;
 use crate::searches::{self, Searches};
 use crate::sheet::Sheet;
+use crate::shortcuts::{Own, Saving};
 use crate::shuffle::{self, Shuffle, Slot};
+use crate::sites::{self, Site, SiteIcon};
 use crate::slide::Slide;
+use crate::strip::Strip;
 use crate::tabs::{self, Tab};
 use crate::tray::{Offer, Tray};
+use crate::wide::Load;
 
 actions!(browser, [Back, Escape]);
 
 /// An icon in the bar.
 const ICON: f32 = 22.0;
 
-/// How many of the past searches show under the suggestions, above the
-/// keyboard.
-const RECENT: usize = 5;
+/// How many of the past searches show while something is typed, under the
+/// visited websites (content/suggest.js says how many of those).
+const RECENT: usize = 2;
+/// Their icons.
+const SUGGESTED_ICON: f32 = 20.0;
 
 /// How long the zoom to the tabs waits for a fresh picture of the page.
 const PICTURE_WAIT: Duration = Duration::from_millis(160);
 /// A picture this new needs no other.
 const FRESH: Duration = Duration::from_millis(1000);
+/// How long the address says that a page has its usual size again.
+const ZOOM_SAID: Duration = Duration::from_millis(1500);
 /// How long the zoom's picture stays under the page that takes its place.
 const HANDOVER: Duration = Duration::from_millis(120);
 
@@ -78,6 +91,8 @@ const GROWS_WITHIN: Duration = Duration::from_millis(120);
 /// How opaque a sheet over the page is while there is nothing blurred to show
 /// through it, and how long that takes to come.
 pub(crate) const UNFROSTED: f32 = 0.97;
+/// The same of a menu or a dialog over what is in our own window.
+const SMOKE: f32 = 0.5;
 const FROST: u64 = 140;
 
 /// How long Firefox may take to leave.
@@ -120,13 +135,31 @@ pub struct Browser {
     pub(crate) look: Rc<Look>,
     font: Font,
     pub(crate) focus_handle: FocusHandle,
-    search: gpui::Entity<TextInput>,
+    pub(crate) search: gpui::Entity<TextInput>,
     /// The search has the keyboard, or had it as the home was left.
-    searching: bool,
+    pub(crate) searching: bool,
     pub(crate) searches: Searches,
-    /// Those of them that go with what is typed.
+    /// What is typed, as long as something is suggested for it.
+    looked_up: String,
+    /// Those of the searches that go with it.
     recent: Vec<SharedString>,
+    /// The visited websites that do.
+    visited: Vec<Visited>,
+    /// The address was typed in as a question came up.
+    pub(crate) typing: bool,
+    /// Which of all these the arrow keys are on.
+    picked: Option<usize>,
+    /// The shortcuts on the home.
     pub(crate) sites: Rc<[Site]>,
+    pub(crate) saving_sites: Saving,
+    /// The one that was removed last, and where it was.
+    pub(crate) removed: Option<(usize, Site)>,
+    /// The one the pointer drags.
+    dragged: u64,
+    /// What we ask ourselves, where that comes up, and how often we did.
+    pub(crate) own: Option<Own>,
+    pub(crate) own_at: Option<gpui::Point<gpui::Pixels>>,
+    pub(crate) own_asks: i64,
     pub(crate) view: View,
     pub(crate) tabs: Vec<Tab>,
     /// The tab on screen; there is always one.
@@ -155,7 +188,19 @@ pub struct Browser {
     pub(crate) across: f32,
     /// The current tab's card comes into sight with the next frame.
     reveal: bool,
-    menu: Option<AnyWindowHandle>,
+    menu: Option<Entity<Menu>>,
+    /// The page's size was just changed: the address says it, also the usual
+    /// one.
+    pub(crate) zoom_said: Option<gpui::Task<()>>,
+    /// Where Firefox blurs its page for what of ours is over it.
+    panes: HashMap<&'static str, Pane>,
+    me: WeakEntity<Self>,
+    /// A frame with the page showing through the window has been on screen.
+    /// Denial's Smithay moves the page under the window at once, and not with
+    /// the window's next frame.
+    pierced: bool,
+    /// Where the page is while it lies under the window.
+    under: Option<Bounds<gpui::Pixels>>,
     /// The same on a phone.
     pub(crate) tray: Option<Tray>,
     frost: Option<Frost>,
@@ -206,7 +251,13 @@ pub struct Browser {
     /// The window has room for what `wide` puts in it.
     pub(crate) wide: bool,
     /// Its pages are a phone's.
-    phone: bool,
+    pub(crate) phone: bool,
+    /// The tabs of a wide window's bar.
+    pub(crate) strip: Strip,
+    /// Its line while a page loads.
+    pub(crate) load: Option<Load>,
+    /// How much its address is typed in: 0 not, 1 it is.
+    pub(crate) typed: Spring,
     saving: Task<()>,
     _settings: Task<()>,
     _events: Task<()>,
@@ -295,13 +346,16 @@ impl Browser {
                 &search,
                 window,
                 |this, search, _: &Submitted, window, cx| {
-                    let text = search.read(cx).text().trim().to_owned();
+                    let text = match this.picked.and_then(|at| this.suggested_at(at)) {
+                        Some(picked) => picked.to_string(),
+                        None => search.read(cx).text().trim().to_owned(),
+                    };
                     if !text.is_empty() {
                         this.open(&text, window, cx);
                     }
                 },
             ),
-            cx.observe(&search, |this, _, cx| this.find_searches(cx)),
+            cx.observe(&search, |this, _, cx| this.suggest(cx)),
             cx.on_focus(&search_focus, window, |this, _, cx| {
                 if this.view == View::Home && !this.searching {
                     this.searching = true;
@@ -360,11 +414,14 @@ impl Browser {
             frost: None,
             slide: None,
             drop_slide: false,
-            arrived: look.tween(0),
+            arrived: look.tween(home::ARRIVES),
             shuffle: None,
             away: look.spring(springs::SETTLE, 0.0),
             dialog: look.spring(springs::SETTLE, 0.0),
             grown: false,
+            strip: Strip::new(&look),
+            load: None,
+            typed: look.spring(springs::SNAPPY, 0.0),
             look,
             keyboard,
             fullscreen: false,
@@ -375,8 +432,18 @@ impl Browser {
             search,
             searching: false,
             searches: Searches::load(),
+            looked_up: String::new(),
             recent: Vec::new(),
-            sites: sites(),
+            visited: Vec::new(),
+            typing: false,
+            picked: None,
+            sites: sites::load(),
+            saving_sites: None,
+            removed: None,
+            dragged: 0,
+            own: None,
+            own_at: None,
+            own_asks: 0,
             view: View::Home,
             current,
             wait: Wait::Nothing,
@@ -394,6 +461,11 @@ impl Browser {
             across: 0.0,
             reveal: false,
             menu: None,
+            zoom_said: None,
+            panes: HashMap::new(),
+            me: cx.weak_entity(),
+            pierced: false,
+            under: None,
             notice: None,
             notice_goes: Task::ready(()),
             closed: Vec::new(),
@@ -428,7 +500,6 @@ impl Browser {
             }),
             _subscriptions: subscriptions,
         };
-        browser.find_searches(cx);
         browser.schedule_previews(cx);
         if let Err(error) = browser.start(events, window) {
             eprintln!("vector5: {error}");
@@ -584,6 +655,7 @@ impl Browser {
     pub fn close(&mut self, cx: &mut App) {
         self.saving = Task::ready(());
         tabs::save(&tabs::saved(&self.tabs));
+        self.save_shortcuts_now();
         let engine = self.engine.take();
         let mut page = self.page.take();
         if let Some(page) = &mut page {
@@ -675,9 +747,7 @@ impl Browser {
                 at.title = title.into();
                 self.save_soon(cx);
                 // Phone Page/Home bars show the host, never the page title.
-                if !self.wide
-                    && matches!(self.view, View::Page | View::Home)
-                    && self.hero.is_none()
+                if !self.wide && matches!(self.view, View::Page | View::Home) && self.hero.is_none()
                 {
                     return;
                 }
@@ -713,6 +783,16 @@ impl Browser {
                     self.bar_goes(cx);
                 }
                 return;
+            }
+            Event::Icon { tab, png } => {
+                let Some(at) = self.tab_mut(tab) else {
+                    return;
+                };
+                let host = at.host.clone();
+                at.icon = Some(tabs::site_icon(png.clone()));
+                let icon = SiteIcon::new(png, true);
+                self.take_site_icon(|site| site.is_at(&host), icon, cx);
+                self.save_soon(cx);
             }
             Event::Shown(tab) => {
                 if self.wait == Wait::Shown {
@@ -776,6 +856,16 @@ impl Browser {
                 }
                 return;
             }
+            Event::SiteIcon { url, png, inset } => {
+                let icon = SiteIcon::new(png, inset);
+                return self.take_site_icon(|site| site.url == url, icon, cx);
+            }
+            Event::Suggested(text, sites) => {
+                if self.looked_up != text {
+                    return;
+                }
+                self.visited = sites;
+            }
             Event::Cleared => self.clearing = Clearing::Done,
             Event::Ask(ask) => match self.asks.iter_mut().find(|other| other.id == ask.id) {
                 Some(other) => {
@@ -831,6 +921,29 @@ impl Browser {
                     tab.starred = on;
                 }
                 return;
+            }
+            Event::Zoomed {
+                tab,
+                percent,
+                asked,
+            } => {
+                let current = tab == self.current;
+                let Some(tab) = self.tab_mut(tab) else {
+                    return;
+                };
+                if tab.zoom == percent && !asked {
+                    return;
+                }
+                tab.zoom = percent;
+                if asked && current {
+                    self.zoom_said = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(ZOOM_SAID).await;
+                        let _ = this.update(cx, |view, cx| {
+                            view.zoom_said = None;
+                            cx.notify();
+                        });
+                    }));
+                }
             }
             Event::Found { tab, at, of } => self.found(tab, at, of),
             Event::Notice { id, text, button } => {
@@ -925,7 +1038,7 @@ impl Browser {
         self.release_image(gone.and_then(|(_, tab)| tab.preview), window, cx);
     }
 
-    fn save_soon(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_soon(&mut self, cx: &mut Context<Self>) {
         self.saving = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let Ok(text) = this.update(cx, |view, _| tabs::saved(&view.tabs)) else {
@@ -1003,12 +1116,16 @@ impl Browser {
         let Some(home) = self.tab(id).map(|tab| tab.at_home) else {
             return;
         };
+        let comes = self.current != id || self.view != View::Home;
         if self.current != id {
             self.reset_bar();
         }
         self.current = id;
         self.focus(window, cx);
         if home {
+            if self.desk() && comes {
+                self.arrived = self.look.tween(home::ARRIVES);
+            }
             return self.go(View::Home, cx);
         }
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
@@ -1156,7 +1273,7 @@ impl Browser {
                 {
                     slide.picture = view.whole.as_ref().map(|(_, whole)| whole.clone());
                 }
-                if view.tray.is_some() || view.sheet.is_some() {
+                if view.over_the_page() {
                     view.make_frost(cx);
                 }
                 if view.opening_tabs {
@@ -1302,7 +1419,7 @@ impl Browser {
     }
 
     /// Says something at the bottom for a few seconds.
-    fn say_notice(
+    pub(crate) fn say_notice(
         &mut self,
         text: SharedString,
         button: Option<(SharedString, Act)>,
@@ -1318,6 +1435,7 @@ impl Browser {
             parent: Window::window_handle(window),
             text,
             button,
+            desk: self.desk(),
             appeared: self.look.tween(menu::APPEAR),
         };
         let options = notice::window_options(window, self.keyboard.to);
@@ -1357,6 +1475,7 @@ impl Browser {
                 }
             }
             Act::Undo => self.reopen(window, cx),
+            Act::Shortcut => self.restore_shortcut(cx),
             Act::Nothing => {}
         }
         self.close_notice(cx);
@@ -1444,6 +1563,7 @@ impl Browser {
             self.save_searches(cx);
         }
         self.recent.clear();
+        self.visited.clear();
         cx.background_spawn(async { preview::keep_only(&[]) })
             .detach();
         if let Some((_, whole)) = self.whole.take() {
@@ -1523,7 +1643,7 @@ impl Browser {
             _ => None,
         };
         self.release_image(old, None, cx);
-        if was == View::Page && view == View::Home && !zooms {
+        if was == View::Page && view == View::Home && !zooms && !self.desk() {
             self.arrived = self.look.tween(look_motion::IN);
         }
         cx.notify();
@@ -1657,14 +1777,19 @@ impl Browser {
         -((BAR * away * gpui::app_zoom()).round() as i32)
     }
 
-    /// Blurs the newest picture of the current page, for the sheet over it.
+    /// Whether something of ours is over the page, or may be.
+    fn over_the_page(&self) -> bool {
+        self.tray.is_some() || self.menu.is_some() || self.sheet.is_some() || self.over_page()
+    }
+
+    /// Blurs the newest picture of the current page, for what is over it.
     fn make_frost(&mut self, cx: &mut Context<Self>) {
         let fresh = self.came.is_some_and(|came| came.elapsed() < FRESH);
         let Some((_, whole)) = self.whole.as_ref().filter(|(tab, _)| *tab == self.current) else {
             return;
         };
-        // An opaque window has no glass.
-        if !fresh || self.frost.is_some() || self.look.window_alpha >= 1.0 {
+        // An opaque window has no glass, and a wide one has Firefox's.
+        if self.wide || !fresh || self.frost.is_some() || self.look.window_alpha >= 1.0 {
             return;
         }
         let (whole, across) = (whole.clone(), self.across);
@@ -1675,7 +1800,7 @@ impl Browser {
             let _ = this.update(cx, |view, cx| {
                 if let Some(picture) = made
                     && view.frost.is_none()
-                    && (view.tray.is_some() || view.sheet.is_some())
+                    && view.over_the_page()
                 {
                     let came = view.look.tween(FROST);
                     view.frost = Some(Frost { picture, came });
@@ -1686,10 +1811,17 @@ impl Browser {
         .detach();
     }
 
-    /// Makes `face`, a sheet at the window's bottom, of frosted glass over the
-    /// page at `place`, which is another surface that no blur of ours reaches:
-    /// a blurred picture of it is in the sheet, right over what it is of.
+    /// Makes `face`, a sheet at a phone's bottom with nothing in it yet, of
+    /// frosted glass over the page at `place`, which is another surface that no
+    /// blur of ours reaches: a blurred picture of it is in the sheet, right
+    /// over what it is of.
     pub(crate) fn frosted(&self, mut face: Div, place: Bounds<gpui::Pixels>) -> Div {
+        let round = px(self.look.group_radius());
+        let corners = gpui::Corners {
+            top_left: round,
+            top_right: round,
+            ..Default::default()
+        };
         face.style().backdrop_blur = None;
         let shown = self
             .frost
@@ -1697,11 +1829,6 @@ impl Browser {
             .map_or(0.0, |frost| frost.came.progress(Instant::now()));
         let palette = &self.look.palette;
         let tint = color(palette.glass, lerp(UNFROSTED, palette.island_floor, shown));
-        let corners = gpui::Corners {
-            top_left: px(self.look.group_radius()),
-            top_right: px(self.look.group_radius()),
-            ..Default::default()
-        };
         let frost = self.frost.as_ref().map(|frost| {
             let picture = frost.picture.clone();
             let size = picture.size(0);
@@ -1723,13 +1850,135 @@ impl Browser {
         });
         face.bg(gpui::transparent_black())
             .children(frost.map(|frost| div().absolute().inset_0().opacity(shown).child(frost)))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded_t(px(self.look.group_radius()))
-                    .bg(tint),
-            )
+            .child(div().absolute().inset_0().rounded_t(round).bg(tint))
+    }
+
+    /// What the suggestions of a wide window are on: frosted glass over the
+    /// page or the home.
+    fn suggested_face(&self) -> Div {
+        let face = modal_island(&self.look);
+        if self.look.window_alpha >= 1.0 || self.under.is_some() {
+            return self.glass(face, "suggested", self.typed.value().clamp(0.0, 1.0));
+        }
+        // The window's backing is under it already.
+        face
+    }
+
+    /// Makes `face`, a wide window's menu or dialog, of frosted glass over
+    /// whatever it is over. Firefox blurs its page under it (`Pane`), which has
+    /// the face's `name` for that, and `shown`, how much of it is there.
+    pub(crate) fn glass(&self, mut face: Div, name: &'static str, shown: f32) -> Div {
+        let palette = &self.look.palette;
+        // It would darken the glass's rim, and the page beside it.
+        face = face.shadow(Vec::new());
+        if self.look.window_alpha >= 1.0 {
+            face.style().backdrop_blur = None;
+            return face.bg(self.sheet_fill());
+        }
+        if let Some(page) = self.under {
+            face.style().backdrop_blur = None;
+            let browser = self.me.clone();
+            let radius = self.look.group_radius();
+            let pane = canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let zoom = window.scale_factor();
+                    let at = bounds.origin - page.origin;
+                    let pane = Pane {
+                        x: f32::from(at.x) * zoom,
+                        y: f32::from(at.y) * zoom,
+                        width: f32::from(bounds.size.width) * zoom,
+                        height: f32::from(bounds.size.height) * zoom,
+                        radius: radius * zoom,
+                        // That of our own is two standard deviations.
+                        blur: floating::BACKDROP_BLUR / 2.0 * zoom,
+                        shown,
+                    };
+                    let _ = browser.update(cx, |view, _| view.set_pane(name, Some(pane)));
+                },
+            );
+            return face
+                .bg(color(palette.glass, palette.island_floor))
+                .child(pane.absolute().inset_0());
+        }
+        match self.look.appearance {
+            // The home's white tiles may be under it: they are spread wide and
+            // darkened for the text to be read over them.
+            Appearance::Dark => face
+                .backdrop_blur(px(2.0 * floating::BACKDROP_BLUR))
+                .bg(self.sheet_fill().alpha(SMOKE)),
+            Appearance::Light => face,
+        }
+    }
+
+    fn set_pane(&mut self, name: &'static str, pane: Option<Pane>) {
+        let old = match pane {
+            Some(pane) => self.panes.insert(name, pane),
+            None => self.panes.remove(name),
+        };
+        if old != pane
+            && let Some(engine) = &self.engine
+        {
+            engine.glass(name, pane.as_ref());
+        }
+    }
+
+    /// Has the page no longer blurred for what is gone.
+    fn clear_panes(&mut self) {
+        let over = self.under.is_some();
+        for (name, there) in [
+            ("menu", self.menu.is_some()),
+            ("sheet", self.sheet.is_some()),
+            ("suggested", self.over_page() && self.suggesting()),
+        ] {
+            if !(over && there) {
+                self.set_pane(name, None);
+            }
+        }
+    }
+
+    /// A right click beside a menu: that goes at once, and what is there gets
+    /// the click, as if there had been no menu.
+    pub(crate) fn click_under(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        self.answer(None, None, window, cx);
+        self.sheet = None;
+        cx.notify();
+        let zoom = gpui::app_zoom();
+        let place = at.map(|along| along * zoom);
+        if self.under.is_some_and(|page| at.y >= page.origin.y) {
+            if let (Some(page), Some(engine)) = (&self.page, &self.engine) {
+                let (x, y) = page.point_at(place.x.into(), place.y.into());
+                let scale = window.scale_factor() / zoom;
+                engine.press(x * scale, y * scale);
+            }
+            return;
+        }
+        // Once what was under the menu is what is there.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let button = MouseButton::Right;
+                let down = MouseDownEvent {
+                    button,
+                    position: place,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                let up = MouseUpEvent {
+                    button,
+                    position: place,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
+            });
+        });
     }
 
     /// Goes to a screen. The page rests under the home and the settings.
@@ -1824,32 +2073,70 @@ impl Browser {
         window.focus(&self.search.focus_handle(cx), cx);
     }
 
-    /// Finds the past searches that go with what is typed: all of them while
-    /// the address is as it was put there. The page may have moved on since.
-    pub(crate) fn find_searches(&mut self, cx: &mut Context<Self>) {
-        if !self.searches.on() {
-            if !self.recent.is_empty() {
-                self.recent.clear();
-                cx.notify();
-            }
+    /// Finds what goes with what is typed: nothing until something is, or
+    /// while the address is as it was put there.
+    fn suggest(&mut self, cx: &mut Context<Self>) {
+        let typed = self.search.read(cx).text().trim();
+        let untouched = !self.searching || (self.editing && self.given.trim() == typed);
+        let typed = if untouched { "" } else { typed };
+        if self.looked_up == typed {
             return;
         }
-        let typed = self.search.read(cx).text().trim();
-        let untouched = self.editing && self.given.trim() == typed;
-        let next = self
-            .searches
-            .with(if untouched { "" } else { typed }, RECENT);
+        self.looked_up = typed.to_owned();
+        self.picked = None;
+        if self.looked_up.is_empty() {
+            self.visited.clear();
+        } else if let Some(engine) = &self.engine {
+            engine.suggest(&self.looked_up);
+        }
+        self.find_searches(cx);
+        cx.notify();
+    }
+
+    /// Finds the past searches among them.
+    pub(crate) fn find_searches(&mut self, cx: &mut Context<Self>) {
+        let next = if self.looked_up.is_empty() {
+            Vec::new()
+        } else {
+            self.searches.with(&self.looked_up, RECENT)
+        };
         if self.recent != next {
             self.recent = next;
             cx.notify();
         }
     }
 
+    /// What the suggestion at `index` opens.
+    fn suggested_at(&self, index: usize) -> Option<SharedString> {
+        match self.visited.get(index) {
+            Some(site) => Some(site.url.clone()),
+            None => self.recent.get(index - self.visited.len()).cloned(),
+        }
+    }
+
+    /// The arrow keys go through the suggestions, and between the last and the
+    /// first through what is typed.
+    fn step_suggested(&mut self, down: bool, cx: &mut Context<Self>) {
+        if !self.suggesting() || self.sheet.is_some() {
+            return;
+        }
+        let count = self.visited.len() + self.recent.len();
+        self.picked = match self.picked {
+            None if down => Some(0),
+            None => Some(count - 1),
+            Some(at) if down => Some(at + 1).filter(|at| *at < count),
+            Some(at) => at.checked_sub(1),
+        };
+        // The text's own use of the key.
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// Denial's Back gesture and Escape: out of the menu, the dialog, the
     /// settings or the tabs; the page before; the tab that opened this one;
     /// the tab's home; then the window closes.
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.is_some() {
+        if self.menu_up(cx) {
             return self.close_menu(cx);
         }
         if self.tray.as_ref().is_some_and(|tray| !tray.leaving()) {
@@ -1885,10 +2172,8 @@ impl Browser {
     /// Escape: out of whatever is up, but it is no way back: a page has uses
     /// of its own for it.
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        let up = self.menu.is_some()
-            || self.tray.is_some()
-            || self.sheet.is_some()
-            || self.find.is_some();
+        let up =
+            self.menu_up(cx) || self.tray.is_some() || self.sheet.is_some() || self.find.is_some();
         let stays = match self.view {
             View::Page => true,
             View::Home => !self.editing,
@@ -1950,69 +2235,64 @@ impl Browser {
         } else {
             Choice::Star
         };
-        let buttons = vec![
-            (Choice::Back, page || self.editing),
-            (
-                Choice::Forward,
-                if tab.at_home {
-                    !tab.url.is_empty()
-                } else {
-                    page && tab.can_go_forward
-                },
-            ),
-            (reload, page),
-            (star, page),
-            (Choice::Share, page),
-        ];
-        let mut choices = vec![Choice::NewTab, Choice::PrivateTab];
-        if !self.closed.is_empty() {
-            choices.push(Choice::Reopen);
-        }
-        choices.extend(
-            [
-                List::Bookmarks,
-                List::History,
-                List::Downloads,
-                List::Passwords,
-                List::Extensions,
+        // On a computer these are in the bar, or in the address.
+        let buttons = if self.desk() {
+            Vec::new()
+        } else {
+            let forward = if tab.at_home {
+                !tab.url.is_empty()
+            } else {
+                page && tab.can_go_forward
+            };
+            vec![
+                (Choice::Back, page || self.editing),
+                (Choice::Forward, forward),
+                (reload, page),
+                (star, page),
+                (Choice::Share, page),
             ]
-            .map(Choice::List),
-        );
+        };
+        let mut tabs = vec![Choice::NewTab, Choice::PrivateTab];
+        if !self.closed.is_empty() {
+            tabs.push(Choice::Reopen);
+        }
+        let lists = [
+            List::Bookmarks,
+            List::History,
+            List::Downloads,
+            List::Passwords,
+            List::Extensions,
+        ];
+        let mut choices = vec![tabs, lists.map(Choice::List).to_vec()];
         if page {
-            choices.push(Choice::Find);
+            let mut on_page = vec![Choice::Find];
+            if self.desk() {
+                on_page.extend([star, Choice::Share]);
+            }
             if self.phone {
-                choices.push(if tab.desktop {
+                on_page.push(if tab.desktop {
                     Choice::PhoneSite
                 } else {
                     Choice::DesktopSite
                 });
             }
+            choices.push(on_page);
         }
-        choices.push(Choice::Settings);
+        choices.push(vec![Choice::Settings]);
         let menu = Menu {
             look: self.look.clone(),
             font: self.font.clone(),
             browser: cx.entity().downgrade(),
-            parent: Window::window_handle(window),
             buttons,
             choices,
-            top: self.status_top + self.strip(),
-            wide: self.wide,
+            top: self.page_top() + 2.0,
+            desk: self.desk(),
+            goes: None,
             appeared: self.look.tween(menu::APPEAR),
         };
-        let opened = cx.open_window(menu::window_options(window), move |_, cx| cx.new(|_| menu));
-        cx.spawn(async move |this, cx| {
-            let opened = match opened.await {
-                Ok(opened) => opened,
-                Err(error) => return eprintln!("vector5: the menu: {error}"),
-            };
-            let kept = this.update(cx, |view, _| view.menu.replace(opened.into()));
-            // Two taps in a row opened two.
-            if let Ok(Some(other)) = kept {
-                let _ = other.update(cx, |_, window, _| window.remove_window());
-            }
-        })
-        .detach();
+        self.menu = Some(cx.new(|_| menu));
+        self.close_notice(cx);
+        cx.notify();
     }
 
     fn open_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2079,11 +2359,17 @@ impl Browser {
 
     pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.close_tray(cx);
-        if let Some(menu) = self.menu.take() {
-            cx.defer(move |cx| {
-                let _ = menu.update(cx, |_, window, _| window.remove_window());
-            });
+        if let Some(menu) = &self.menu {
+            menu.update(cx, |menu, _| menu.leave());
+            cx.notify();
         }
+    }
+
+    /// Whether the menu of a wide window is up, and not on its way out.
+    pub(crate) fn menu_up(&self, cx: &App) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|menu| !menu.read(cx).leaving())
     }
 
     pub(crate) fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
@@ -2130,7 +2416,8 @@ impl Browser {
 
     /// How far down a page starts under the address.
     pub(crate) fn page_top(&self) -> f32 {
-        self.status_top + INSET + self.strip() + GROUP_HEIGHT + INSET
+        let gap = if self.wide { 0.0 } else { INSET };
+        self.status_top + self.bar_height() + gap
     }
 
     /// Where the page goes, under the bar and down to the window's edge, in
@@ -2177,7 +2464,7 @@ impl Browser {
         div()
             .id(id)
             .flex_none()
-            .size(px(TOUCH))
+            .size(px(self.control()))
             .flex()
             .items_center()
             .justify_center()
@@ -2192,9 +2479,12 @@ impl Browser {
             }))
     }
 
-    /// Shows the pointer over it, where there is one. A finger would leave it
-    /// so.
+    /// Shows the pointer over it, where there is one, under what it gets from
+    /// here on. A finger would leave it so.
     pub(crate) fn hovers(&self, element: Stateful<Div>) -> Stateful<Div> {
+        if self.desk() {
+            return hover::glows(element, &self.look);
+        }
         let under = color(self.look.palette.foreground, HOVER_FILL);
         element.when(self.wide, |element| {
             element.hover(move |style| style.bg(under))
@@ -2206,7 +2496,7 @@ impl Browser {
     }
 
     /// The button to the tabs, with how many there are.
-    fn tabs_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn tabs_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = solid(self.look.palette.foreground);
         let count: SharedString = match self.tabs.len() {
             count @ 0..100 => count.to_string().into(),
@@ -2249,7 +2539,7 @@ impl Browser {
         .inset_0()
     }
 
-    fn menu_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn menu_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = solid(self.look.palette.foreground);
         self.press("menu", cx, |this, window, cx| this.open_menu(window, cx))
             .child(icon(Icon::MoreVertical, px(ICON), foreground))
@@ -2338,9 +2628,15 @@ impl Browser {
             && let Some(ask) = wanted.cloned()
         {
             let look = self.look.clone();
+            // The question has the keyboard, and then the address again.
+            self.typing = self.search.focus_handle(cx).is_focused(window);
+            if self.typing {
+                window.focus(&self.focus_handle, cx);
+            }
             let mut sheet = Sheet::new(ask, &look, window, cx);
             if self.wide {
-                sheet.wide(&look, self.pointed(window));
+                let own = self.own_at.take();
+                sheet.wide(&look, own.unwrap_or_else(|| self.pointed(window)));
             }
             self.sheet = Some(sheet);
             self.make_frost(cx);
@@ -2349,20 +2645,22 @@ impl Browser {
             // One frame more than it moves takes it away.
             motion::drive(window, sheet.moving() || sheet.leaving());
         }
-        let over_page = self.over_page();
+        let (covered, over_page) = (self.over_the_page(), self.over_page());
         if let Some(page) = &mut self.page {
-            page.cover(self.sheet.is_some() || self.tray.is_some() || over_page);
+            // Until the window shows the page through it, as it does from the
+            // frame before on, it would be over it with its backing.
+            page.cover(covered && (self.pierced || !page.shown()));
             // A field that loses the keyboard gives up its question.
             let asks = |sheet: &Sheet| !sheet.ask.in_field;
             page.type_here(
                 over_page
                     || self.find.is_some()
                     || self.tray.is_some()
+                    || self.menu.is_some()
                     || self.sheet.as_ref().is_some_and(asks),
             );
         }
-        if self.sheet.is_none()
-            && self.tray.is_none()
+        if !self.over_the_page()
             && let Some(frost) = self.frost.take()
         {
             self.release_image(Some(frost.picture), Some(window), cx);
@@ -2380,12 +2678,12 @@ impl Browser {
 
     /// The bar: the search field on the home, the address on a page, the
     /// title of any other screen.
-    fn bar(&self, tabs: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn bar(&self, tabs: f32, cx: &mut Context<Self>) -> Div {
         let secondary = solid(self.look.palette.secondary);
         let field = div()
             .flex_1()
             .min_w_0()
-            .h(px(TOUCH))
+            .h(px(self.control()))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -2397,7 +2695,7 @@ impl Browser {
             .flex()
             .items_center()
             .gap(px(4.))
-            .px(px(4.));
+            .px(px(if self.wide { 8. } else { 4. }));
         let title = |title| {
             div()
                 .flex_1()
@@ -2430,8 +2728,8 @@ impl Browser {
                 Some(find) => self.find_bar(find, row, cx),
                 None => row,
             },
+            (View::Home | View::Page, Some(tab)) if self.wide => self.address_row(view, tab, cx),
             (View::Page, Some(tab)) => row
-                .when(self.wide, |row| row.children(self.page_buttons(view, cx)))
                 .child(
                     field
                         .id("address")
@@ -2450,8 +2748,7 @@ impl Browser {
                             px(18.),
                             secondary,
                         ))
-                        .child(div().flex_1().min_w_0().truncate().child(tab.host.clone()))
-                        .children(self.wide.then(|| self.star(tab, cx))),
+                        .child(div().flex_1().min_w_0().truncate().child(tab.host.clone())),
                 )
                 .child(self.tabs_button(cx))
                 .child(self.menu_button(cx)),
@@ -2465,34 +2762,40 @@ impl Browser {
             (View::Settings, _) => row.child(self.back_button(cx)).child(title("Settings")),
             (View::List, _) => {
                 let search = self.listed.as_ref().map(|listed| listed.search.clone());
+                let desk = self.desk();
                 row.child(self.back_button(cx))
+                    .when(desk, |row| row.child(div().flex_1()))
                     .children(search.map(|search| {
-                        let focus = search.focus_handle(cx);
-                        field
+                        press_anywhere(field, &search)
                             .id("list-search")
-                            .on_click(move |_, window, cx| window.focus(&focus, cx))
+                            .when(desk, |field| {
+                                self.hovers(field.flex_basis(px(self.under_address())))
+                            })
                             .child(icon(Icon::Search, px(18.), secondary))
                             .child(div().flex_1().min_w_0().child(search))
                     }))
+                    // As wide as the button, for the field to be in the middle.
+                    .when(desk, |row| {
+                        row.child(div().flex_1().min_w(px(self.control())))
+                    })
             }
-            (View::Home | View::Page, _) => {
-                let search = self.search.focus_handle(cx);
-                row.when(self.wide, |row| row.children(self.page_buttons(view, cx)))
-                    .child(
-                        field
-                            .id("search")
-                            .on_click(move |_, window, cx| window.focus(&search, cx))
-                            .child(icon(Icon::Search, px(ICON), secondary))
-                            .child(div().flex_1().min_w_0().child(self.search.clone())),
-                    )
-                    .child(self.tabs_button(cx))
-                    .child(self.menu_button(cx))
-            }
+            (View::Home | View::Page, _) => row
+                .child(
+                    press_anywhere(field, &self.search)
+                        .id("search")
+                        .child(icon(Icon::Search, px(ICON), secondary))
+                        .child(div().flex_1().min_w_0().child(self.search.clone())),
+                )
+                .child(self.tabs_button(cx))
+                .child(self.menu_button(cx)),
         };
         let row = row.opacity(faded.clamp(0.0, 1.0));
         // Only blur behind the bar when scrolling content or the tab grid can
         // appear behind it in our window's framebuffer.
         let blur_bar = tabs > 0.0 || matches!(view, View::Tabs | View::Settings | View::List);
+        if self.wide {
+            return self.header(row, blur_bar, cx);
+        }
         let mut group = glass_group(&self.look);
         if !blur_bar {
             group.style().backdrop_blur = None;
@@ -2506,16 +2809,9 @@ impl Browser {
             .top(px(self.status_top + INSET + up))
             .left(px(INSET))
             .right(px(INSET))
-            .h(px(self.strip() + GROUP_HEIGHT))
+            .h(px(GROUP_HEIGHT))
             .opacity(there.max(0.0))
-            .child(
-                group
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .children(self.wide.then(|| self.tab_strip(window, cx)))
-                    .child(div().flex_1().min_h_0().child(row)),
-            )
+            .child(group.size_full().child(row))
     }
 
     fn back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2526,96 +2822,196 @@ impl Browser {
 
     /// Where the first island of a screen that scrolls under the bar starts.
     pub(crate) fn screen_top(&self) -> f32 {
-        self.status_top + INSET + self.strip() + GROUP_HEIGHT + ISLAND_GAP
+        self.status_top + self.bar_height() + ISLAND_GAP
     }
 
-    /// The past searches, each with a button that forgets it.
-    fn recent(&self, cx: &mut Context<Self>) -> Div {
-        let radius = control_radius(&self.look);
-        let pressed = color(self.look.palette.foreground, PRESSED_FILL);
+    /// Whether something that goes with what is typed is there to show.
+    fn suggesting(&self) -> bool {
+        self.searching && !(self.visited.is_empty() && self.recent.is_empty())
+    }
+
+    /// The visited websites and the past searches that go with what is typed,
+    /// on `face`, each with a button that forgets it.
+    fn suggested(&self, face: Div, cx: &mut Context<Self>) -> Div {
         let secondary = solid(self.look.palette.secondary);
-        let rows = self.recent.iter().enumerate().map(|(index, search)| {
-            let (again, gone) = (search.clone(), search.clone());
-            div()
+        let mut rows = Vec::with_capacity(self.visited.len() + self.recent.len());
+        for site in &self.visited {
+            let host = site.face.host.clone();
+            let text = div()
                 .flex()
-                .items_center()
+                .gap(px(10.))
                 .child(
                     div()
-                        .id(("recent", index))
+                        .flex_none()
+                        .max_w_full()
+                        .truncate()
+                        .child(host.clone()),
+                )
+                .child(
+                    div()
                         .flex_1()
                         .min_w_0()
-                        .h(px(TOUCH))
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .px(px(8.))
-                        .rounded(radius)
-                        .cursor_pointer()
-                        .active(move |style| style.bg(pressed))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.open(&again, window, cx)),
-                        )
-                        .child(icon(Icon::Recent, px(18.), secondary))
-                        .child(div().flex_1().min_w_0().truncate().child(search.clone())),
-                )
-                .child(
-                    div()
-                        .id(("forget", index))
-                        .size(px(TOUCH))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(radius)
-                        .cursor_pointer()
-                        .active(move |style| style.bg(pressed))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.searches.remove(&gone) {
-                                this.save_searches(cx);
-                            }
-                            this.find_searches(cx);
-                        }))
-                        .child(icon(Icon::Close, px(16.), secondary)),
-                )
-        });
-        island(&self.look)
-            .w_full()
+                        .truncate()
+                        .text_color(secondary)
+                        .child(site.title.clone()),
+                );
+            rows.push(self.suggestion(
+                rows.len(),
+                self.face(&site.face, SUGGESTED_ICON),
+                text,
+                site.url.clone(),
+                move |this, _| {
+                    if let Some(engine) = &this.engine {
+                        engine.forget(&host);
+                    }
+                },
+                cx,
+            ));
+        }
+        for search in &self.recent {
+            let gone = search.clone();
+            rows.push(self.suggestion(
+                rows.len(),
+                icon(Icon::Recent, px(SUGGESTED_ICON), secondary),
+                div().truncate().child(search.clone()),
+                search.clone(),
+                move |this, cx| {
+                    if this.searches.remove(&gone) {
+                        this.save_searches(cx);
+                    }
+                    this.find_searches(cx);
+                },
+                cx,
+            ));
+        }
+        face.w_full()
             // The search keeps the keyboard while one is forgotten.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .p(px(8.))
             .flex()
             .flex_col()
+            .children(rows)
+    }
+
+    /// A row of `suggested`, which opens `open`.
+    fn suggestion(
+        &self,
+        index: usize,
+        icon_of: impl IntoElement,
+        text: Div,
+        open: SharedString,
+        forget: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let radius = control_radius(&self.look);
+        let foreground = self.look.palette.foreground;
+        let pressed = color(foreground, PRESSED_FILL);
+        let picked = self.picked == Some(index);
+        let secondary = solid(self.look.palette.secondary);
+        // A pointer needs less room than a finger.
+        let height = if self.desk() { self.control() } else { TOUCH };
+        div()
+            .flex()
+            .items_center()
             .child(
                 div()
+                    .id(("suggested", index))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(height))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
                     .px(px(8.))
-                    .pt(px(8.))
-                    .pb(px(4.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(solid(self.look.accent_text))
-                    .child(say("Recent searches").to_uppercase()),
+                    .rounded(radius)
+                    .cursor_pointer()
+                    .when(picked, |row| row.bg(color(foreground, hover::HOVER)))
+                    .map(|row| self.hovers(row))
+                    .active(move |style| style.bg(pressed))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open(&open, window, cx)))
+                    .child(icon_of)
+                    .child(text.flex_1().min_w_0()),
             )
-            .children(rows)
+            .child(
+                div()
+                    .id(("forget", index))
+                    .size(px(height))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(radius)
+                    .cursor_pointer()
+                    .map(|cross| self.hovers(cross))
+                    .active(move |style| style.bg(pressed))
+                    .on_click(cx.listener(move |this, _, _, cx| forget(this, cx)))
+                    .child(icon(Icon::Close, px(16.), secondary)),
+            )
     }
 
     /// What is over the page while its address is changed.
     fn over(&self, cx: &mut Context<Self>) -> Div {
-        let recent = (self.searching && !self.recent.is_empty()).then(|| self.recent(cx));
         div()
             .size_full()
-            .pt(px(self.screen_top()))
+            .relative()
+            .child(
+                // The bar keeps its color.
+                div()
+                    .absolute()
+                    .inset_0()
+                    .top(px(self.page_top()))
+                    .bg(self.page_dim()),
+            )
+            .child(self.under_typed(cx))
+    }
+
+    /// Brings a shortcut's menu up for a finger that rests on what this is in.
+    fn held(&self, key: u64, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let browser = cx.entity().downgrade();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+                    if phase.bubble()
+                        && event.phase == TouchPhase::Started
+                        && hitbox.is_hovered(window)
+                    {
+                        // Claims the touch, which ends in no tap.
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        let at = event.start_position;
+                        let _ = browser.update(cx, |view, cx| view.ask_shortcut(key, at, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// What is suggested under the address of a wide window, over whatever is
+    /// there.
+    fn under_typed(&self, cx: &mut Context<Self>) -> Div {
+        let suggested = self
+            .suggesting()
+            .then(|| self.suggested(self.suggested_face(), cx));
+        let typed = self.typed.value().clamp(0.0, 1.0);
+        div()
+            .size_full()
+            .pt(px(self.page_top() + 2.0 - 8.0 * (1.0 - typed)))
             .px(px(CONTENT_EDGE))
             .flex()
             .justify_center()
+            // It is as high as what is in it.
+            .items_start()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.stop_editing(window, cx)),
             )
-            .children(recent.map(|recent| {
-                recent
-                    // No blur of ours reaches the page under it.
-                    .bg(color(self.look.palette.glass, 0.97))
-                    .max_w(px(COLUMN))
+            .children(suggested.map(|suggested| {
+                suggested
+                    .opacity(typed)
+                    .max_w(px(self.under_address()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             }))
     }
@@ -2624,15 +3020,32 @@ impl Browser {
         if self.over_page() {
             return self.over(cx);
         }
+        if self.desk() {
+            return self.desk_home(cx);
+        }
         let radius = control_radius(&self.look);
         let pressed = color(self.look.palette.foreground, PRESSED_FILL);
-        let suggestions = home::suggestions(&self.look, &self.sites, 1.0, 1.0, |tile, index| {
-            let url = self.sites[index].url;
-            tile.id(("site", index))
+        let shortcuts = home::shortcuts(&self.look, &self.sites, 1.0, 1.0, |tile, index| {
+            let site = self.sites.get(index).cloned();
+            let key = site.as_ref().map_or(0, |site| site.key);
+            tile.id(("site", key))
+                .relative()
+                .min_w_0()
                 .rounded(radius)
                 .cursor_pointer()
                 .active(move |style| style.bg(pressed))
-                .on_click(cx.listener(move |this, _, window, cx| this.open(url, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| match &site {
+                    Some(site) => this.open(&site.url, window, cx),
+                    None => this.edit_shortcut(None, cx),
+                }))
+                .when(key > 0, |tile| {
+                    tile.on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        if event.is_right_click() {
+                            this.ask_shortcut(key, event.position(), cx);
+                        }
+                    }))
+                    .child(self.held(key, cx))
+                })
                 .into_any_element()
         });
         let zoomed = self.hero.as_ref().is_some_and(|hero| hero.home);
@@ -2669,11 +3082,114 @@ impl Browser {
                                 "Private tab. Its history, searches and sign-ins are not kept",
                             )))
                     }))
-                    .child(suggestions.when(zoomed, |island| island.invisible()))
-                    .when(self.searching && !self.recent.is_empty(), |home| {
-                        home.child(self.recent(cx))
+                    // Under the address, or the keyboard would be over them.
+                    .child(if self.suggesting() {
+                        self.suggested(island(&self.look), cx)
+                    } else {
+                        shortcuts.when(zoomed, |island| island.invisible())
                     }),
             )
+    }
+}
+
+impl Browser {
+    /// The home of a computer's window: the sites in one row, in the middle.
+    fn desk_home(&self, cx: &mut Context<Self>) -> Div {
+        let now = Instant::now();
+        let private = self.current_tab().is_some_and(|tab| tab.private);
+        let come = |index: usize| {
+            let (delay, millis) = home::arrival(index);
+            decelerate(self.arrived.segment(delay, millis).progress(now))
+        };
+        let count = home::places(&self.sites);
+        let grid = Grid::new(count, self.across - 2.0 * CONTENT_EDGE);
+        let browser = cx.entity().downgrade();
+        let tiles = (0..count).map(|index| {
+            let site = self.sites.get(index).cloned();
+            let key = site.as_ref().map(|site| site.key);
+            let url = site.as_ref().map(|site| site.url.clone());
+            let (opens, asks) = (browser.clone(), browser.clone());
+            DeskTile {
+                look: self.look.clone(),
+                site,
+                index,
+                grid,
+                come: come(index + 1),
+                held: key == Some(self.dragged) && cx.has_active_drag(),
+                opens: Rc::new(move |_, window, cx| {
+                    let _ = opens.update(cx, |this, cx| match &url {
+                        Some(url) => this.open(url, window, cx),
+                        None => this.edit_shortcut(None, cx),
+                    });
+                }),
+                asks: Rc::new(move |at, _, cx| {
+                    let _ = asks.update(cx, |this, cx| this.ask_shortcut(key.unwrap_or(0), at, cx));
+                }),
+            }
+        });
+        // They are at the places the grid says, so that they can slide.
+        let tiles = div()
+            .mt(px(34.))
+            .flex_none()
+            .relative()
+            .w(px(grid.width()))
+            .h(px(grid.height()))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<Dragged>, _, cx| {
+                    let key = event.drag(cx).0;
+                    let at = event.event.position - event.bounds.origin;
+                    if this.dragged != key {
+                        this.dragged = key;
+                        cx.notify();
+                    }
+                    this.move_shortcut(key, grid.at(at.x.into(), at.y.into()), cx);
+                }),
+            )
+            .children(tiles);
+        let note = self
+            .failure
+            .clone()
+            .or_else(|| private.then(|| say("Its history, searches and sign-ins are not kept")));
+        let first = come(0);
+        let zoomed = self.hero.as_ref().is_some_and(|hero| hero.home);
+        let page = div()
+            .size_full()
+            .pt(px(self.page_top()))
+            .px(px(CONTENT_EDGE))
+            .flex()
+            .flex_col()
+            .items_center()
+            // A little over the middle, where the eye is.
+            .child(div().flex_grow(2.0))
+            .child(
+                home::mark(&self.look, private)
+                    .relative()
+                    .top(px((1.0 - first) * look_motion::IN_RISE))
+                    .opacity(first),
+            )
+            .children(note.map(|note| {
+                div()
+                    .mt(px(14.))
+                    .max_w(px(COLUMN))
+                    .text_color(solid(self.look.palette.secondary))
+                    .opacity(first)
+                    .child(note)
+            }))
+            .child(tiles)
+            .child(div().flex_grow(3.0))
+            .when(zoomed, |page| page.invisible());
+        div()
+            .size_full()
+            .relative()
+            .child(page)
+            .child(div().absolute().inset_0().child(self.under_typed(cx)))
+    }
+
+    /// What a menu or a list over the page is filled with. It is another
+    /// surface than the page, whose blur does not reach it: nearly opaque keeps
+    /// the text readable.
+    pub(crate) fn sheet_fill(&self) -> gpui::Hsla {
+        home::sheet_fill(&self.look)
     }
 }
 
@@ -2682,6 +3198,10 @@ impl Render for Browser {
         self.wide = Self::is_wide(window);
         self.across = window.viewport_size().width.into();
         self.advance_tray(window);
+        if self.menu.as_ref().is_some_and(|menu| menu.read(cx).gone()) {
+            self.menu = None;
+        }
+        motion::drive(window, self.menu.is_some() && !self.menu_up(cx));
         self.advance_sheet(window, cx);
         self.advance_bar(window);
         self.advance_slide(window, cx);
@@ -2706,8 +3226,7 @@ impl Render for Browser {
             page.place(rect);
         }
         // Where the page is under the window, it shows through it.
-        let through = (self.sheet.is_some() || self.tray.is_some() || self.over_page())
-            && self.page.as_ref().is_some_and(Page::shown);
+        let through = self.over_the_page() && self.page.as_ref().is_some_and(Page::shown);
         let columns = Self::columns(window);
         if self.columns != columns {
             self.columns = columns;
@@ -2726,12 +3245,23 @@ impl Render for Browser {
             self.searching =
                 self.view == View::Home && self.search.focus_handle(cx).is_focused(window);
         }
+        self.advance_header(window);
         let zoom = gpui::app_zoom();
         let place = |side: i32| px(side as f32 / zoom);
         let place = Bounds::new(
             gpui::point(place(rect.x), place(rect.y + self.bar_shift())),
             gpui::size(place(rect.width), place(rect.height)),
         );
+        self.under = through.then_some(place);
+        if !through {
+            self.pierced = false;
+        } else if !self.pierced {
+            cx.on_next_frame(window, |view, _, cx| {
+                view.pierced = view.under.is_some();
+                cx.notify();
+            });
+        }
+        self.clear_panes();
         // How much of the tabs shows: all, none, or as the zoom has it.
         let tabs = match &self.hero {
             Some(hero) => hero.at().clamp(0.0, 1.0),
@@ -2760,6 +3290,12 @@ impl Render for Browser {
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::key))
             .on_key_down(cx.listener(Self::sheet_key))
+            .capture_action(cx.listener(|this, _: &input::Down, _, cx| {
+                this.step_suggested(true, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &input::Up, _, cx| {
+                this.step_suggested(false, cx);
+            }))
             .relative()
             .size_full()
             .map(|root| {
@@ -2798,6 +3334,7 @@ impl Render for Browser {
                     self.pane(),
                     self.look.clone(),
                     self.sites.clone(),
+                    self.screen_top() - self.page_top(),
                 )
             }))
             // What the settings or a list push out.
@@ -2832,8 +3369,7 @@ impl Render for Browser {
                 |root| root.child(self.home(cx).opacity(home_fade)),
             )
             .children(
-                (!self.fullscreen && self.bar_shift() > -BAR as i32)
-                    .then(|| self.bar(tabs, window, cx)),
+                (!self.fullscreen && self.bar_shift() > -BAR as i32).then(|| self.bar(tabs, cx)),
             )
             .children(
                 (asks || self.dialog.value() > 0.01)
@@ -2843,9 +3379,9 @@ impl Render for Browser {
                 let over = through && self.look.window_alpha < 1.0;
                 self.tray_element(tray, over.then_some(place), window, cx)
             }))
+            .children((self.menu.clone()).map(|menu| div().absolute().inset_0().child(menu)))
             .children(self.sheet.as_ref().map(|sheet| {
-                let place = through.then_some(place);
-                self.sheet_element(sheet, self.keyboard.height(), place, window, cx)
+                self.sheet_element(sheet, self.keyboard.height(), self.under, window, cx)
             }))
     }
 }
@@ -2902,7 +3438,6 @@ impl Render for ContentScreen {
 #[cfg(test)]
 mod tests {
     use super::is_phone_from;
-    use crate::home::sites;
 
     #[test]
     fn phone_mode_follows_shell_profile_and_chassis_type() {
@@ -2913,21 +3448,5 @@ mod tests {
         assert!(!is_phone_from(None, None));
         assert!(!is_phone_from(None, Some("desktop")));
         assert!(!is_phone_from(Some(b"laptop\0"), Some("desktop")));
-    }
-
-    #[test]
-    fn a_tab_has_its_sites_icon() {
-        let at = |host| {
-            let sites = sites();
-            sites
-                .iter()
-                .find(|site| site.is_at(host))
-                .map(|site| site.name)
-        };
-        assert_eq!(at("google.com"), Some("Google"));
-        assert_eq!(at("m.youtube.com"), Some("YouTube"));
-        assert_eq!(at("youtube.com"), Some("YouTube"));
-        assert_eq!(at("notgoogle.com"), None);
-        assert_eq!(at(""), None);
     }
 }

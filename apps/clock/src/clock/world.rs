@@ -13,7 +13,7 @@ use denial_clock::tz::{WORLD_CITIES, local_datetime, local_timezone_name, zone_d
 use denial_look::mobile::{GESTURE_INSET, TOUCH};
 use denial_look::words::tr;
 use denial_look::{Look, Tween, ease_out_cubic, motion as look_motion};
-use denial_look_gpui::input::TextInput;
+use denial_look_gpui::input::{TextInput, press_anywhere};
 use denial_look_gpui::motion::{self, Reveal};
 use denial_look_gpui::{
     Icon, Item, Segment, control_fill, control_radius, icon, island, island_list, keep_count,
@@ -457,7 +457,7 @@ impl WorldClockView {
             ));
 
         let search_box = div().px(px(18.)).pb(px(10.)).child(
-            div()
+            press_anywhere(div(), &self.search_input)
                 .h(px(TOUCH))
                 .px(px(12.))
                 .rounded(control_radius(&look))

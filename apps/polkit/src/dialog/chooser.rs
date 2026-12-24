@@ -2,7 +2,7 @@
 //! of its dialog socket. The portal remembers the answer; this shows the
 //! apps it offers and relays the one picked, once or always.
 
-use denial_look_gpui::input::{Submitted, TextInput};
+use denial_look_gpui::input::{Submitted, TextInput, press_anywhere};
 use denial_look_gpui::{color, say, solid};
 use gpui::{
     ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ObjectFit, Stateful,
@@ -248,7 +248,7 @@ impl Chooser {
 
     fn search(&self) -> Div {
         self.frame
-            .toolbar(div())
+            .toolbar(press_anywhere(div(), &self.field))
             .w_full()
             .h(px(FIELD_HEIGHT))
             .flex()
@@ -336,11 +336,6 @@ impl Render for Chooser {
                     .button("cancel", say("Cancel"), false, true)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
             ]
-        } else if self.frame.phone {
-            buttons
-                .into_iter()
-                .map(|button| button.flex_1().min_w_0())
-                .collect()
         } else {
             buttons.into()
         };

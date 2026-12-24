@@ -16,6 +16,8 @@ use crate::browser::{Browser, Clearing};
 
 const PAD: f32 = 16.0;
 
+use crate::hover::Toggle;
+
 impl Browser {
     pub(crate) fn settings_screen(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(settings) = &self.settings else {
@@ -210,6 +212,7 @@ impl Browser {
             .when(segment.first, |row| row.rounded_t(radius))
             .when(segment.last, |row| row.rounded_b(radius))
             .cursor_pointer()
+            .map(|row| self.hovers(row))
             .active(move |style| style.bg(pressed))
             .child(
                 div()
@@ -229,20 +232,7 @@ impl Browser {
     }
 
     pub(crate) fn toggle(&self, on: bool) -> Div {
-        let (track, knob) = if on {
-            (solid(self.look.accent), self.look.on_accent)
-        } else {
-            (control_fill(&self.look), self.look.palette.secondary)
-        };
-        div()
-            .w(px(45.))
-            .h(px(26.))
-            .p(px(3.))
-            .flex()
-            .when(on, |toggle| toggle.justify_end())
-            .rounded_full()
-            .bg(track)
-            .child(div().size(px(20.)).rounded_full().bg(solid(knob)))
+        div().child(Toggle::new(self.look.clone(), on))
     }
 
     pub(crate) fn clear_dialog(&self, up: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -260,6 +250,7 @@ impl Browser {
                 .text_color(text)
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
+                .map(|button| self.hovers(button))
                 .child(say(label))
         };
         let cancel = button("cancel", "Cancel", control_fill(&self.look), foreground).on_click(
@@ -289,6 +280,13 @@ impl Browser {
             .p(px(24.))
             .child(
                 modal_island(&self.look)
+                    .map(|face| {
+                        if self.wide {
+                            self.glass(face, "clear", up)
+                        } else {
+                            face
+                        }
+                    })
                     .relative()
                     .top(px((1.0 - up) * motion::IN_RISE))
                     .opacity(up)

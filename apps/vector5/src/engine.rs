@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use denial_look_gpui::Icon;
 use gpui::SharedString;
 use serde_json::{Value, json};
 
 use crate::picker::{Pick, parse_day};
-use crate::tabs::{Tab, data_directory};
+use crate::tabs::{Face, Tab, data_directory, site_icon};
 
 /// What Firefox says of its tabs.
 pub enum Event {
@@ -42,6 +43,11 @@ pub enum Event {
         tab: i64,
         on: bool,
     },
+    /// The icon of a tab's site, as a PNG.
+    Icon {
+        tab: i64,
+        png: Vec<u8>,
+    },
     /// The selected tab can be seen.
     Shown(i64),
     /// A page opened a tab of its own.
@@ -62,6 +68,15 @@ pub enum Event {
     Settings(Settings),
     /// What was typed is no address: this was searched for.
     Searched(String),
+    /// The icon found for a site, and whether it is a shape and not a whole
+    /// tile.
+    SiteIcon {
+        url: String,
+        png: Vec<u8>,
+        inset: bool,
+    },
+    /// The visited websites that go with this text.
+    Suggested(String, Vec<Visited>),
     /// The browsing data is deleted.
     Cleared,
     /// A page or Firefox asks something, or asks it otherwise.
@@ -86,6 +101,12 @@ pub enum Event {
     Starred {
         tab: i64,
         on: bool,
+    },
+    /// How large a tab's page is, and whether that was asked for just now.
+    Zoomed {
+        tab: i64,
+        percent: u16,
+        asked: bool,
     },
     /// What is looked for in a tab's page is there `of` times, and the one
     /// shown is the `at`th.
@@ -170,6 +191,28 @@ pub struct Entry {
     pub progress: Option<f32>,
     /// Over the ones after it, and no row itself.
     pub heading: bool,
+}
+
+/// Where the page is blurred, in the screen's pixels. See content/glass.js.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Pane {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub radius: f32,
+    pub blur: f32,
+    pub shown: f32,
+}
+
+/// A website of the history. See content/suggest.js.
+#[derive(Clone)]
+pub struct Visited {
+    pub url: SharedString,
+    /// Its first page's title, if that is known.
+    pub title: SharedString,
+    /// Its name and its icon.
+    pub face: Face,
 }
 
 /// Where an address opens.
@@ -366,6 +409,28 @@ impl Engine {
         self.send(json!({ "cmd": "preview", "tab": tab, "path": path, "scale": scale }));
     }
 
+    /// Has the page blurred where a menu's glass is over it, or no longer.
+    pub fn glass(&self, name: &str, pane: Option<&Pane>) {
+        let pane = pane.map(|pane| {
+            json!({
+                "x": pane.x,
+                "y": pane.y,
+                "width": pane.width,
+                "height": pane.height,
+                "radius": pane.radius,
+                "blur": pane.blur,
+                "shown": pane.shown,
+            })
+        });
+        self.send(json!({ "cmd": "glass", "name": name, "pane": pane }));
+    }
+
+    /// Clicks the page with the right button, at a point of it in the screen's
+    /// pixels.
+    pub fn press(&self, x: f32, y: f32) {
+        self.send(json!({ "cmd": "press", "x": x, "y": y }));
+    }
+
     /// Makes a tab's page a step larger or smaller, or as it is.
     pub fn zoom(&self, tab: i64, by: i32) {
         self.send(json!({ "cmd": "zoom", "tab": tab, "value": by }));
@@ -393,6 +458,22 @@ impl Engine {
     /// None is followed after `None`.
     pub fn list(&self, list: Option<List>, text: &str) {
         self.send(json!({ "cmd": "list", "list": list.map(List::name), "text": text }));
+    }
+
+    /// Asks for the visited websites that go with `text`:
+    /// `Event::Suggested`.
+    pub fn suggest(&self, text: &str) {
+        self.send(json!({ "cmd": "suggest", "text": text }));
+    }
+
+    /// Asks whether to take a website out of the history.
+    pub fn forget(&self, host: &str) {
+        self.send(json!({ "cmd": "forget", "text": host }));
+    }
+
+    /// Has a site's icon looked for: `Event::SiteIcon`.
+    pub fn site_icon(&self, url: &str) {
+        self.send(json!({ "cmd": "siteIcon", "text": url }));
     }
 
     /// A tap on a row of the list, or on what is at its end.
@@ -596,6 +677,10 @@ fn parse(line: &str) -> Option<Event> {
             tab: tab()?,
             on: on("on")?,
         },
+        "icon" => Event::Icon {
+            tab: tab()?,
+            png: STANDARD.decode(value["png"].as_str()?).ok()?,
+        },
         "shown" => Event::Shown(tab()?),
         "scrolled" => Event::Scrolled {
             tab: tab()?,
@@ -623,6 +708,19 @@ fn parse(line: &str) -> Option<Event> {
             version: text("version")?.into(),
         }),
         "searched" => Event::Searched(text("text")?),
+        "suggested" => Event::Suggested(
+            text("text")?,
+            value["sites"]
+                .as_array()?
+                .iter()
+                .map(parse_visited)
+                .collect(),
+        ),
+        "siteIcon" => Event::SiteIcon {
+            url: text("url")?,
+            png: STANDARD.decode(value["png"].as_str()?).ok()?,
+            inset: on("inset")?,
+        },
         "cleared" => Event::Cleared,
         "ask" => Event::Ask(Box::new(parse_ask(&value)?)),
         "fullscreen" => Event::Fullscreen(on("on")?),
@@ -646,6 +744,11 @@ fn parse(line: &str) -> Option<Event> {
             tab: tab()?,
             on: on("on")?,
         },
+        "zoom" => Event::Zoomed {
+            tab: tab()?,
+            percent: value["percent"].as_u64()?.try_into().ok()?,
+            asked: on("asked")?,
+        },
         "found" => Event::Found {
             tab: tab()?,
             at: value["at"].as_i64()?,
@@ -662,6 +765,21 @@ fn parse(line: &str) -> Option<Event> {
 
 fn shared(value: &Value) -> SharedString {
     value.as_str().unwrap_or_default().to_owned().into()
+}
+
+fn parse_visited(site: &Value) -> Visited {
+    let png = site["png"]
+        .as_str()
+        .and_then(|png| STANDARD.decode(png).ok());
+    Visited {
+        url: shared(&site["url"]),
+        title: shared(&site["title"]),
+        face: Face {
+            host: shared(&site["host"]),
+            icon: png.map(site_icon),
+            ..Face::default()
+        },
+    }
 }
 
 /// The icons by the names Firefox's side has for them.
@@ -816,6 +934,10 @@ mod tests {
             ),
             Some(Event::List(List::History, rows))
                 if rows[0].heading && rows[1].end == Some(Icon::Close)
+        ));
+        assert!(matches!(
+            parse(r#"{"event":"icon","tab":2,"png":"AQID"}"#),
+            Some(Event::Icon { tab: 2, png }) if png == [1, 2, 3]
         ));
         assert!(parse(r#"{"event":"loading","on":false}"#).is_none());
         assert!(parse("nonsense").is_none());

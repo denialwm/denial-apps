@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use denial_look_gpui::input::{Submitted, TextInput};
+use denial_look_gpui::input::{Submitted, TextInput, press_anywhere};
 use denial_look_gpui::{Icon, color, icon, say, solid};
 use gpui::{
     App, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
@@ -674,7 +674,7 @@ impl Files {
 
     fn name_field(&self) -> Div {
         self.frame
-            .toolbar(div())
+            .toolbar(press_anywhere(div(), &self.field))
             .w_full()
             .h(px(FIELD_HEIGHT))
             .flex()
@@ -850,14 +850,6 @@ impl Render for Files {
                 .button("accept", accept, true, ready)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.accept(window, cx))),
         ];
-        let buttons: Vec<Stateful<Div>> = if self.frame.phone {
-            buttons
-                .into_iter()
-                .map(|button| button.flex_1().min_w_0())
-                .collect()
-        } else {
-            buttons.into()
-        };
         content = content.child(self.frame.buttons(buttons));
         self.frame
             .canvas(0.0, content, window)

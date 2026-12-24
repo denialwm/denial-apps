@@ -36,10 +36,10 @@ Works on both wide desktop windows and phones:
 - **Denial wallpaper**: set any photo as Denial's wallpaper directly from the
   viewer (`$XDG_STATE_HOME/denial/wallpaper`), kicking off `wallpaper-depth` in
   the background when installed.
-- **Lightweight videos**: video files appear in the timeline, Videos view and
-  albums with a play badge; thumbnails are extracted when `ffmpegthumbnailer`
-  or `ffmpeg` is available on `PATH`, and tapping Play opens the video in the
-  system's default player without adding heavy library dependencies.
+- **Videos**: play in the viewer, with sound, a scrubber and mute, and the same
+  swipes and zoom as photos. A video opened from another app starts by itself;
+  the bars go after three seconds, and hiding the window pauses it. See "How
+  videos play".
 
 ## Keyboard shortcuts
 
@@ -47,6 +47,9 @@ Works on both wide desktop windows and phones:
 |---|---|
 | `Left` / `Right` | Previous / next item in viewer |
 | `=` / `+` / `-` / `0` | Zoom in / out / reset in viewer, or adjust grid density on desktop |
+| `Space` | Play or pause the video |
+| `Shift+Left` / `Shift+Right` | Back / forward 5 seconds in the video |
+| `m` | Mute or unmute videos |
 | `f` | Toggle favorite in viewer |
 | `i` | Toggle photo info panel |
 | `e` | Open basic photo editor |
@@ -54,7 +57,33 @@ Works on both wide desktop windows and phones:
 | `Ctrl+F` | Focus search field |
 | `Escape` / `Back` | Close sheet, editor, viewer, search, album or window |
 
+## How videos play
+
+`src/video/` plays them, and GPUI draws nothing for a picture:
+
+- `media.c` reads and decodes with FFmpeg, on the first decoder that opens:
+  the phone's own (V4L2), the graphics card's (VA-API), the CPU's. When one
+  makes no picture, or the compositor does not take its format, the next one
+  starts over.
+- `surface.rs` gives each picture to the compositor on a surface under
+  Gallery's window, in the DMA-BUF the decoder wrote; only the CPU's decoder
+  copies, into shared memory. The compositor is told the matrix, the range and
+  whether it is HDR. The surface keeps the display on while a video plays.
+- `player.rs` shows each picture at its time. The clock follows what
+  `audio.c`, a PipeWire stream, says is heard right now.
+- `gallery/playback.rs` is the viewer's side. It leaves the video's place in
+  the window empty and paints only around it, so nothing may lie between, not
+  even the grid. Our blur does not see the video either: bars over it are only
+  tinted, and sheets are opaque. While the page is swiped or zoomed, the
+  surface moves with the window's frames.
+- `still.rs` makes thumbnails and the picture shown until a video plays.
+
+Not there yet: subtitles, trimming, picture in picture, and X11.
+
 ## Running and building
+
+The build needs FFmpeg, PipeWire and libdrm with their headers.
+
 
 ```bash
 cargo run --release -p gallery
