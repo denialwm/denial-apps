@@ -2,12 +2,15 @@
 //! Only a page that is another website's, or one that a page opened, has a
 //! slim bar, which says whose it is and leads back.
 
+use std::time::Instant;
+
 use denial_look::PRESSED_FILL;
 use denial_look::mobile::CONTENT_EDGE;
-use denial_look_gpui::{Icon, color, control_fill, control_radius, icon, say, solid};
+use denial_look_gpui::{Icon, color, control_fill, control_radius, say, solid};
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px};
 
 use crate::browser::{Browser, View};
+use crate::hover::spinner;
 use crate::instance::Request;
 use crate::menu::Choice;
 use crate::notice::Act;
@@ -40,24 +43,17 @@ impl Browser {
 
     /// The slim bar.
     pub(crate) fn app_bar(&self, tab: &Tab, row: Div, cx: &mut Context<Self>) -> Div {
-        let secondary = solid(self.look.palette.secondary);
         let back = if tab.can_go_back {
             Icon::Back
         } else {
             Icon::Close
-        };
-        let kind = if tab.loading {
-            Icon::Progress
-        } else if tab.secure {
-            Icon::Lock
-        } else {
-            Icon::Language
         };
         row.child(self.button("app-back", back, cx, |this, window, cx| {
             this.choose(Choice::Back, window, cx)
         }))
         .child(
             div()
+                .id("app-address")
                 .flex_1()
                 .min_w_0()
                 .h(px(self.control()))
@@ -67,7 +63,7 @@ impl Browser {
                 .px(px(11.))
                 .rounded(control_radius(&self.look))
                 .bg(control_fill(&self.look))
-                .child(icon(kind, px(18.), secondary))
+                .child(self.page_icon(tab))
                 .child(div().flex_1().min_w_0().truncate().child(tab.host.clone())),
         )
         .child(
@@ -119,6 +115,16 @@ impl Browser {
                 }))
                 .child(say("Reload"))
         });
+        // It has its room from the start, and shows if the page takes a while.
+        let loads = (!self.desk() && self.failure.is_none() && !stopped).then(|| {
+            let come = self
+                .waits
+                .map_or(0.0, |waits| waits.progress(Instant::now()));
+            div()
+                .size(px(26.))
+                .opacity(come)
+                .child(spinner(px(26.), solid(self.look.accent_text)))
+        });
         div()
             .size_full()
             .px(px(CONTENT_EDGE))
@@ -143,6 +149,7 @@ impl Browser {
             )
             .children(note)
             .children(again)
+            .children(loads)
     }
 
     /// Asks what the current page is called as an app: `Event::WebApp`.

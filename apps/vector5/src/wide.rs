@@ -2,7 +2,7 @@
 //! side over the address, the buttons beside it, what a page asks at the
 //! pointer, and the keys of a computer.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use denial_look::mobile::{GROUP_HEIGHT, TOUCH};
 use denial_look::{Appearance, INSET, Tween, ease_out_cubic, floating, lerp, lerp_rgb};
@@ -11,7 +11,7 @@ use denial_look_gpui::{Icon, color, icon, motion, say, solid};
 use gpui::{
     Action, AnyElement, App, Bounds, BoxShadow, Context, Div, FileDropEvent, FontWeight, Hsla,
     IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path,
-    PathBuilder, Pixels, ScrollEvent, SharedString, Stateful, Window, canvas, div, point,
+    PathBuilder, Pixels, ScrollEvent, SharedString, Stateful, Task, Window, canvas, div, point,
     prelude::*, px,
 };
 
@@ -70,6 +70,8 @@ pub struct Load {
     began: Tween,
     /// Where it was as the page was there, and the way from there.
     ends: Option<(f32, Tween)>,
+    /// Brings the next frame while it hardly moves.
+    creeps: Task<()>,
 }
 
 impl Load {
@@ -86,6 +88,11 @@ impl Load {
         }
     }
 }
+
+/// A line slower than this much of the window in `CREEPS` is drawn that often,
+/// and not with every frame.
+const HARDLY: f32 = 0.002;
+const CREEPS: Duration = Duration::from_millis(33);
 
 /// What a key does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -264,10 +271,13 @@ impl Browser {
     }
 
     /// Moves what moves in the bar on to this frame.
-    pub(crate) fn advance_header(&mut self, window: &mut Window) {
-        if !self.wide || self.app.is_some() {
+    pub(crate) fn advance_header(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app.is_some() {
             self.load = None;
             return;
+        }
+        if !self.wide {
+            return self.advance_load(window, cx);
         }
         let now = Instant::now();
         let room = self.across - 2.0 * EDGE - NEW - NEW_GAP;
@@ -286,7 +296,13 @@ impl Browser {
         }
         self.typed.advance(now);
         moving |= !self.typed.at_rest();
+        motion::drive(window, moving);
+        self.advance_load(window, cx);
+    }
 
+    /// Moves on what says that the page loads.
+    fn advance_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
         let loading = self
             .current_tab()
             .is_some_and(|tab| tab.loading && !tab.at_home);
@@ -309,16 +325,22 @@ impl Browser {
                 tab: self.current,
                 began: self.look.tween(LOADS),
                 ends: None,
+                creeps: Task::ready(()),
             });
         }
-        if let Some(load) = &self.load {
+        if let Some(load) = &mut self.load {
             match &load.ends {
-                None => moving |= load.began.running(now),
-                Some((_, ends)) if ends.running(now) => moving = true,
-                Some(_) => self.load = None,
+                None if !load.began.running(now) => {}
+                None if load.at(now + CREEPS).0 - load.at(now).0 < HARDLY => {
+                    load.creeps = cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(CREEPS).await;
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
+                Some((_, ends)) if !ends.running(now) => self.load = None,
+                _ => motion::drive(window, true),
             }
         }
-        motion::drive(window, moving);
     }
 
     /// What the row of tabs is on: in dark the window's own backing, as deep as
@@ -416,6 +438,27 @@ impl Browser {
                     .bg(color(self.look.palette.foreground, 0.09)),
             )
             .children(self.load_line())
+    }
+
+    /// The address on a phone fills up while its page loads.
+    pub(crate) fn load_fill(&self) -> Option<Div> {
+        let (at, clear) = self.load.as_ref()?.at(Instant::now());
+        let accent = self.look.accent_text;
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(gpui::relative(at))
+                .rounded(self.control_radius())
+                .opacity(clear)
+                .bg(gpui::linear_gradient(
+                    90.,
+                    gpui::linear_color_stop(color(accent, 0.08), 0.),
+                    gpui::linear_color_stop(color(accent, 0.30), 1.),
+                )),
+        )
     }
 
     fn load_line(&self) -> Option<Div> {
@@ -1079,6 +1122,7 @@ mod tests {
             tab: 1,
             began: look.tween(LOADS),
             ends: None,
+            creeps: Task::ready(()),
         };
         let (soon, _) = load.at(now + Duration::from_millis(500));
         let (later, _) = load.at(now + Duration::from_secs(60));

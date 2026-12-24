@@ -15,6 +15,7 @@ use gpui::{
 use crate::browser::Browser;
 use crate::hero;
 use crate::home;
+use crate::hover::spinner;
 use crate::tabs::Tab;
 
 /// The narrowest card, and one in a wide window, whose pages are wide too.
@@ -235,7 +236,14 @@ impl Browser {
                     .items_center()
                     .gap(px(8.))
                     .pl(px(10.))
-                    .child(self.face(&tab.face(), TILE))
+                    .child(if tab.loading {
+                        div()
+                            .flex_none()
+                            .size(px(TILE))
+                            .child(spinner(px(TILE), solid(self.look.accent_text)))
+                    } else {
+                        self.face(&tab.face(), TILE)
+                    })
                     .child(
                         div()
                             .flex_1()

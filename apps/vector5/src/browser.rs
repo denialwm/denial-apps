@@ -32,15 +32,16 @@ use denial_look_gpui::{
 };
 use denial_look_gpui::{grid_rows, list_state, motion};
 use gpui::{
-    AnyView, AnyWindowHandle, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Div,
-    DragMoveEvent, Entity, FocusHandle, Focusable, Font, FontWeight, HitboxBehavior, ListState,
-    LongPressEvent, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, RenderImage,
-    ScrollHandle, SharedString, Stateful, StyleRefinement, Subscription, Task, TouchDragEvent,
-    TouchPhase, WeakEntity, Window, WindowBackgroundAppearance, actions, canvas, div, prelude::*,
+    AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent, Entity,
+    FocusHandle, Focusable, Font, FontWeight, HitboxBehavior, ListState, LongPressEvent,
+    MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, RenderImage, ScrollHandle,
+    SharedString, Stateful, StyleRefinement, Subscription, Task, TouchDragEvent, TouchPhase,
+    WeakEntity, Window, WindowBackgroundAppearance, WindowHandle, actions, canvas, div, prelude::*,
     px,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
+use crate::alive::{self, Count, Swap};
 use crate::carried::Carried;
 use crate::default;
 use crate::engine::{Ask, Engine, Entry, Event, How, List, Pane, Settings, Visited};
@@ -214,6 +215,14 @@ pub struct Browser {
     drop_slide: bool,
     /// The home came to the screen.
     arrived: Tween,
+    /// It makes room for a page, on a phone.
+    leaves: Option<Tween>,
+    /// What stands for a page that is not there yet comes.
+    pub(crate) waits: Option<Tween>,
+    /// What goes with what is typed was there, in place of the shortcuts.
+    suggested: bool,
+    /// The bar's row came, from the right (1) or the left (-1).
+    turned: (Tween, f32),
     /// The cards make room, or take it.
     pub(crate) shuffle: Option<Shuffle>,
     /// How far the bar went for the page: 0 it is there, 1 it is gone.
@@ -222,7 +231,7 @@ pub struct Browser {
     /// the bar went.
     grown: bool,
     /// What is said at the bottom, and what takes it away.
-    notice: Option<(AnyWindowHandle, Act)>,
+    notice: Option<(WindowHandle<Notice>, Act)>,
     notice_goes: Task<()>,
     /// The tabs that were closed, with their place, the last one last.
     closed: Vec<(usize, Tab)>,
@@ -464,6 +473,10 @@ impl Browser {
             slide: None,
             drop_slide: false,
             arrived: look.tween(home::ARRIVES),
+            leaves: None,
+            waits: None,
+            suggested: false,
+            turned: (look.tween(0), 1.0),
             shuffle: None,
             away: look.spring(springs::SETTLE, 0.0),
             dialog: look.spring(springs::SETTLE, 0.0),
@@ -1571,15 +1584,16 @@ impl Browser {
             button,
             desk: self.desk(),
             appeared: self.look.tween(menu::APPEAR),
+            goes: None,
         };
-        let options = notice::window_options(window, self.keyboard.to);
+        let options = notice::window_options(window, self.keyboard.to, self.desk());
         let opened = cx.open_window(options, move |_, cx| cx.new(|_| notice));
         self.notice_goes = cx.spawn(async move |this, cx| {
             let opened = match opened.await {
                 Ok(opened) => opened,
                 Err(error) => return eprintln!("vector5: a notice: {error}"),
             };
-            let kept = this.update(cx, |view, _| view.notice = Some((opened.into(), act)));
+            let kept = this.update(cx, |view, _| view.notice = Some((opened, act)));
             if kept.is_err() {
                 return;
             }
@@ -1595,9 +1609,23 @@ impl Browser {
         if act == Act::Undo {
             self.let_go();
         }
-        cx.defer(move |cx| {
+        if self.desk() || self.look.reduced_motion() {
+            return cx.defer(move |cx| {
+                let _ = notice.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+        let goes = self.look.tween(look_motion::OUT);
+        cx.spawn(async move |_, cx| {
+            let _ = notice.update(cx, |notice, _, cx| {
+                notice.goes = Some(goes);
+                cx.notify();
+            });
+            while goes.running(Instant::now()) {
+                cx.background_executor().timer(HANDOVER).await;
+            }
             let _ = notice.update(cx, |_, window, _| window.remove_window());
-        });
+        })
+        .detach();
     }
 
     /// The button of a notice, which goes.
@@ -1849,7 +1877,67 @@ impl Browser {
         if was == View::Page && view == View::Home && !zooms && !self.desk() {
             self.arrived = self.look.tween(look_motion::IN);
         }
+        let opens = was == View::Home && view == View::Page && !zooms;
+        self.leaves = (opens && self.moves_home() && !self.suggesting())
+            .then(|| self.look.tween(look_motion::OUT));
         cx.notify();
+    }
+
+    /// Whether the home is a phone's, which moves as a whole.
+    fn moves_home(&self) -> bool {
+        self.app.is_none() && !self.desk()
+    }
+
+    /// Another row comes into the bar.
+    pub(crate) fn bar_turns(&mut self, from: f32) {
+        if !self.desk() {
+            self.turned = (self.look.tween(look_motion::IN), from);
+        }
+    }
+
+    /// Whether there is nothing yet where the page will be.
+    fn waiting(&self) -> bool {
+        self.view == View::Page
+            && self.slide.is_none()
+            && self.failure.is_none()
+            && self.hero.as_ref().is_none_or(Hero::is_bare)
+            && self.page.as_ref().is_some_and(|page| !page.shown())
+    }
+
+    /// Moves on what stands for a page, and what is on the home.
+    fn advance_home(&mut self, window: &mut Window) {
+        let now = Instant::now();
+        if !self.desk() && self.waiting() {
+            self.waits.get_or_insert_with(|| alive::waits(&self.look));
+        } else {
+            self.waits = None;
+        }
+        self.leaves = self.leaves.filter(|leaves| leaves.running(now));
+        let runs = [self.waits, self.leaves, Some(self.turned.0)];
+        motion::drive(window, runs.iter().flatten().any(|one| one.running(now)));
+        let suggested = self.view == View::Home && self.suggesting();
+        if suggested != self.suggested {
+            self.suggested = suggested;
+            if self.view == View::Home && self.moves_home() && !self.over_page() {
+                self.arrived = self.look.tween(look_motion::IN);
+            }
+        }
+    }
+
+    /// What says whether the page loads, or whose it is.
+    pub(crate) fn page_icon(&self, tab: &Tab) -> Swap {
+        let secondary = solid(self.look.palette.secondary);
+        let (kind, glyph) = if tab.loading {
+            let turns = hover::spinner(px(18.), solid(self.look.accent_text));
+            return Swap::new(self.look.clone(), 0, turns);
+        } else if tab.private {
+            (1, Icon::Private)
+        } else if tab.secure {
+            (2, Icon::Lock)
+        } else {
+            (3, Icon::Language)
+        };
+        Swap::new(self.look.clone(), kind, icon(glyph, px(18.), secondary))
     }
 
     /// Moves the slide on, and lets the page and its picture change places at
@@ -2854,25 +2942,8 @@ impl Browser {
 
     /// The button to the tabs, with how many there are.
     pub(crate) fn tabs_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let foreground = solid(self.look.palette.foreground);
-        let count: SharedString = match self.tabs.len() {
-            count @ 0..100 => count.to_string().into(),
-            _ => "99".into(),
-        };
         self.press("tabs", cx, |this, window, cx| this.open_tabs(window, cx))
-            .child(
-                div()
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .border(px(1.8))
-                    .border_color(foreground)
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::BOLD)
-                    .child(count),
-            )
+            .child(Count::new(self.look.clone(), self.tabs.len()))
             .child(self.pictures(cx))
     }
 
@@ -3095,19 +3166,9 @@ impl Browser {
                         .id("address")
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)))
-                        .child(icon(
-                            if tab.loading {
-                                Icon::Progress
-                            } else if tab.private {
-                                Icon::Private
-                            } else if tab.secure {
-                                Icon::Lock
-                            } else {
-                                Icon::Language
-                            },
-                            px(18.),
-                            secondary,
-                        ))
+                        .relative()
+                        .children(self.load_fill())
+                        .child(self.page_icon(tab))
                         .child(div().flex_1().min_w_0().truncate().child(tab.host.clone())),
                 )
                 .child(self.tabs_button(cx))
@@ -3152,7 +3213,12 @@ impl Browser {
                 .child(self.tabs_button(cx))
                 .child(self.menu_button(cx)),
         };
-        let row = row.opacity(faded.clamp(0.0, 1.0));
+        let (turned, from) = self.turned;
+        let left = 1.0 - decelerate(turned.progress(Instant::now()));
+        let row = row
+            .relative()
+            .left(px(left * from * look_motion::IN_RISE))
+            .opacity((faded * (1.0 - left)).clamp(0.0, 1.0));
         // Only blur behind the bar when scrolling content or the tab grid can
         // appear behind it in our window's framebuffer.
         let blur_bar = tabs > 0.0 || matches!(view, View::Tabs | View::Settings | View::List);
@@ -3611,7 +3677,8 @@ impl Render for Browser {
             self.searching =
                 self.view == View::Home && self.search.focus_handle(cx).is_focused(window);
         }
-        self.advance_header(window);
+        self.advance_header(window, cx);
+        self.advance_home(window);
         let zoom = gpui::app_zoom();
         let place = |side: i32| px(side as f32 / zoom);
         let place = Bounds::new(
@@ -3708,6 +3775,28 @@ impl Render for Browser {
                 self.app.is_some() && self.view == View::Page && !through && self.slide.is_none(),
                 |root| root.child(div().absolute().inset_0().child(self.splash(cx))),
             )
+            .children(self.leaves.map(|leaves| {
+                let left = 1.0 - leaves.progress(Instant::now());
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(self.home(cx).opacity(left))
+            }))
+            .children(self.waits.filter(|_| self.app.is_none()).and_then(|waits| {
+                let face = self.face(&self.current_tab()?.face(), alive::RING_FACE);
+                Some(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(place.origin.y)
+                        .h(place.size.height)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(alive::ring(&self.look, face, waits)),
+                )
+            }))
             // What the settings or a list push out.
             .children(self.slide.as_ref().filter(|_| slid < 1.0).map(|slide| {
                 let base = div().absolute().inset_0().left(-across * slid).w(across);

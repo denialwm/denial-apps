@@ -8,13 +8,14 @@ use denial_look::mobile::{GESTURE_INSET, ISLAND_GAP, TOUCH};
 use denial_look::{Look, PRESSED_FILL};
 use denial_look_gpui::input::TextInput;
 use denial_look_gpui::{
-    Item, Segment, chip, color, control_fill, icon, island, island_list, list_state, say, solid,
+    Item, Segment, chip, color, icon, island, island_list, list_state, say, solid,
 };
 use gpui::{
     AnyElement, Context, Div, Entity, ListState, SharedString, Subscription, Task, Window, div,
     prelude::*, px,
 };
 
+use crate::alive::Progress;
 use crate::browser::{Browser, View};
 use crate::engine::{Entry, List};
 use crate::tabs::Tab;
@@ -252,7 +253,7 @@ impl Browser {
                     .gap(px(2.))
                     .child(div().truncate().child(row.title.clone()))
                     .children((!row.detail.is_empty()).then(|| detail(&self.look, &row.detail)))
-                    .children(row.progress.map(|at| progress(&self.look, at))),
+                    .children(row.progress.map(|at| Progress::new(self.look.clone(), at))),
             )
             .children(row.end.map(|glyph| {
                 self.press(("end", id as usize), cx, move |this, _, _| tap(this, true))
@@ -269,20 +270,4 @@ pub(crate) fn detail(look: &Look, text: &SharedString) -> Div {
         .text_size(px(12.))
         .text_color(solid(look.palette.secondary))
         .child(say(text.clone()))
-}
-
-/// How far a download is.
-pub(crate) fn progress(look: &Look, at: f32) -> Div {
-    div()
-        .mt(px(4.))
-        .h(px(4.))
-        .rounded_full()
-        .bg(control_fill(look))
-        .child(
-            div()
-                .h_full()
-                .w(gpui::relative(at.clamp(0.0, 1.0)))
-                .rounded_full()
-                .bg(solid(look.accent)),
-        )
 }

@@ -11,10 +11,11 @@ use gpui::{
     Context, Font, MouseButton, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px,
 };
 
+use crate::alive::Progress;
 use crate::browser::Browser;
 use crate::engine::{Entry, List};
 use crate::hover::glows;
-use crate::lists::{detail, progress};
+use crate::lists::detail;
 use crate::tabs::Screen;
 
 /// How long it takes to appear, and how far it drops meanwhile.
@@ -248,7 +249,7 @@ impl Menu {
                     .text_size(px(14.))
                     .child(div().truncate().child(one.title.clone()))
                     .children((!one.detail.is_empty()).then(|| detail(&self.look, &one.detail)))
-                    .children(one.progress.map(|at| progress(&self.look, at))),
+                    .children(one.progress.map(|at| Progress::new(self.look.clone(), at))),
             )
             .children(button)
     }

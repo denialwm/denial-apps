@@ -1,3 +1,4 @@
+mod alive;
 mod app_view;
 mod browser;
 mod carried;
