@@ -9,7 +9,7 @@ use gpui::{Context, Div, SharedString, div, prelude::*, px};
 
 use super::parts::{ICON, ROW_GAP, TILE};
 use super::{Layer, Screen, Settings};
-use crate::catalog::{self, Content, GROUPS, Page};
+use crate::catalog::{self, Content, GROUPS, Page, Sub};
 
 /// A row's tile where the list is the whole window; beside a page it is
 /// `TILE`, which leaves the names more of the list's width.
@@ -250,7 +250,7 @@ impl Settings {
                         (self.wide && ix == 0, ix + 1 == count),
                     );
                     let page = *page;
-                    let disclosure = section.disclosure;
+                    let (disclosure, sub) = (section.disclosure, section.screen);
                     if layer.live() {
                         let row = self.tappable(row, cx, move |this, window, cx| {
                             if let Some(title) = disclosure
@@ -258,7 +258,14 @@ impl Settings {
                             {
                                 cx.notify();
                             }
-                            this.open(Screen::Page(page), window, cx)
+                            let screen = match sub {
+                                Some(Sub::Wallpapers) => {
+                                    this.show_videos();
+                                    Screen::Wallpapers
+                                }
+                                None => Screen::Page(page),
+                            };
+                            this.open(screen, window, cx)
                         });
                         self.hovered(row)
                     } else {

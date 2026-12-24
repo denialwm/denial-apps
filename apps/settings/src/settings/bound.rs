@@ -264,20 +264,21 @@ impl Settings {
                 .into();
         }
         if item.key == "style.wallpaper" {
-            return wallpaper::name(
-                self.wallpapers
-                    .current
-                    .as_deref()
-                    .unwrap_or(wallpaper::DENIAL),
-            )
-            .into();
+            let now = &self.wallpapers.now;
+            let home = wallpaper::name(&now.home.resource);
+            return match &now.lock {
+                Some(lock) => fill(
+                    "{home} · Lock screen: {lock}",
+                    &[("home", &home), ("lock", &wallpaper::name(&lock.resource))],
+                )
+                .into(),
+                None => home.into(),
+            };
         }
         if item.key == "monitor.wallpaper" {
+            let shown = self.wallpapers.monitor.as_ref();
             return wallpaper::name(
-                self.wallpapers
-                    .monitor
-                    .as_deref()
-                    .unwrap_or(wallpaper::DENIAL),
+                shown.map_or(wallpaper::DENIAL, |picture| &picture.resource),
             )
             .into();
         }

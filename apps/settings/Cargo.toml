@@ -11,6 +11,8 @@ async-io = "2.6"
 denial-look = { path = "../../libraries/denial-look" }
 # The plugin manager, run here: Settings starts no program for it.
 denial-plugins = { path = "../../libraries/denial-plugins" }
+# What shows on the home and lock screens, and setting it.
+denial-wallpaper = { path = "../../libraries/denial-wallpaper" }
 denial-look-gpui = { path = "../../libraries/denial-look-gpui" }
 # Packages' service: which package installed an app, and when it went.
 denial-packages = { path = "../../libraries/denial-packages" }

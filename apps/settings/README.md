@@ -285,28 +285,42 @@ where its value lives (`src/settings/bound.rs`):
   PIN proven to it. Either way the PIN is asked again after five minutes or
   once the screen closes. The count on the Security page is fprintd's list.
   While the phone is locked Denial holds the reader.
-- The wallpaper (`src/wallpaper.rs`): Denial's own and the pictures in the
-  wallpaper folder (`$DENIAL_WALLPAPER_DIR`, else `~/Pictures/Wallpapers`, as
-  the shell has it), three to a row on a screen of their own, from
-  thumbnails kept in `$XDG_CACHE_HOME/denial/settings/wallpapers`. Under
-  them, Wallhaven's (`src/wallhaven.rs`), asked as the shell's picker asks:
-  safe for work, the month's toplist when the field is empty, else the best
-  matches, at least the screen's size, the screen's shape first, with
-  `WALLHAVEN_API_KEY` when set. More reads the next page; Wallhaven's small
-  pictures are kept in `$XDG_CACHE_HOME/denial/settings/wallhaven`. A tap
-  downloads the picture into the wallpaper folder as `wallhaven-<id>`, the
-  shell's name for it, showing the share received, then sets it. Above them
-  all, the shown wallpaper's placement: a small screen with the picture
-  placed in it (from a whole copy kept in the same cache), and sliders for
-  its zoom (100 to 400 percent, enlarged about the point its position
-  names, past covering the screen) and its position left and right, up and
-  down. The shell's file takes them as `zoom`, `alignmentX` and
-  `alignmentY` when the finger lets go; the built-in panel's own placement
-  goes, and each monitor keeps its own. A
-  new wallpaper starts centred at 100 percent. A tap
-  rewrites the shell's `$XDG_STATE_HOME/denial/wallpaper`, which the shell
-  follows, and when `wallpaper-depth` is installed starts the lock screen's
-  depth mask of the new picture, as the shell's picker does.
+- The wallpapers (`src/settings/wallpapers.rs`, `src/wallpaper.rs`), set
+  through `libraries/denial-wallpaper`, which Gallery shares and which says
+  what each pick writes and in which order. On a phone the screen starts
+  with the home and the lock screen side by side as they look, the lock
+  screen's with its clock (`src/settings/lock_preview.rs`), and a picture
+  picked under them asks Home screen, Lock screen or Both. A tap on one opens
+  it alone: its picture where it sits, sliders for its zoom (100 to 400
+  percent, enlarged about the point its position names, past covering the
+  screen) and its position left and right, up and down, kept when the finger
+  lets go, "Same as home" for the lock screen, and the same pictures, which
+  there go to that screen unasked. On a desktop one screen switches between
+  the desktop and the lock screen; the monitor beside a phone has one of its
+  own.
+  - Local: Denial's own and the pictures in the wallpaper folder
+    (`$DENIAL_WALLPAPER_DIR`, else `~/Pictures/Wallpapers`, as the shell has
+    it), three to a row in the screen's shape, from thumbnails kept in
+    `$XDG_CACHE_HOME/denial/settings/wallpapers`.
+  - Videos, only where `video-wallpaper` is on `PATH`: the videos of that
+    folder and of `~/Videos`, and "Add a file" for one from anywhere. A tile
+    shows the still a video had made when it was the wallpaper, or Gallery's
+    thumbnail, else the video's name: the player is asked for a still of the
+    video tapped and no other, because each one wakes a phone's video
+    hardware. It says when the device cannot play the video. "Pause live
+    wallpaper under apps" is here too; without the player it stands over the
+    tabs, for another program's moving wallpaper.
+  - Wallhaven's (`src/wallhaven.rs`), asked as the shell's picker asks: safe
+    for work, the month's toplist when the field is empty, else the best
+    matches, at least the screen's size, the screen's shape first, with
+    `WALLHAVEN_API_KEY` when set. More reads the next page; Wallhaven's small
+    pictures are kept in `$XDG_CACHE_HOME/denial/settings/wallhaven`. A tap
+    downloads the picture into the wallpaper folder as `wallhaven-<id>`, the
+    shell's name for it, showing the share received, then sets it.
+
+  The screens are virtual lists (`list_item` in `src/settings.rs`): only the
+  rows near the screen are drawn. Settings ends once a wallpaper it was
+  setting is set, also when its window closes sooner.
 - The plugins (`src/plugins.rs`, `src/settings/plugins.rs`), listed where
   `denial-plugins` is installed (`$DENIAL_PLUGINS_BINARY`, else in `PATH`).
   Settings links the manager, `libraries/denial-plugins`, and runs its

@@ -1951,6 +1951,25 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Could not save your profile", "无法保存个人资料"),
     ("e.g. MOZ_ENABLE_WAYLAND", "例如 MOZ_ENABLE_WAYLAND"),
     ("e.g. 1", "例如 1"),
+    // The wallpaper screens.
+    ("Videos", "视频"),
+    ("Video", "视频"),
+    ("Picture", "图片"),
+    ("Both", "主屏幕和锁屏"),
+    ("Same as home", "与主屏幕相同"),
+    ("Showing the same as home", "当前与主屏幕相同"),
+    ("Set as wallpaper", "设为壁纸"),
+    ("A video fills the screen", "视频会铺满屏幕"),
+    ("Add a file", "添加文件"),
+    ("MP4, M4V or MOV", "MP4、M4V 或 MOV"),
+    ("Choose a video", "选择视频"),
+    ("Choose an MP4, M4V or MOV video", "请选择 MP4、M4V 或 MOV 视频"),
+    ("Videos in the wallpaper folder and in Videos show here", "壁纸文件夹和“视频”文件夹中的视频会显示在这里"),
+    ("Checking…", "正在检查…"),
+    ("Setting…", "正在设置…"),
+    ("This video cannot be a wallpaper", "这个视频不能用作壁纸"),
+    ("The file's name has a line break in it", "文件名中包含换行符"),
+    ("{home} · Lock screen: {lock}", "{home} · 锁屏：{lock}"),
 ];
 
 #[cfg(test)]

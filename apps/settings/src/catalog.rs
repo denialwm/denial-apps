@@ -86,6 +86,15 @@ pub struct Section {
     /// Not on the phone yet: the island says this instead of its items,
     /// which stay here for when it is.
     pub pending: Option<&'static str>,
+    /// The screen that shows them, for settings the page only leads to:
+    /// search finds them here and opens it.
+    pub screen: Option<Sub>,
+}
+
+/// A screen of its own that holds settings of a page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sub {
+    Wallpapers,
 }
 
 pub struct Item {
@@ -232,6 +241,7 @@ const fn section(title: &'static str, items: &'static [Item]) -> Section {
         items,
         pending: None,
         disclosure: None,
+        screen: None,
     }
 }
 
@@ -242,12 +252,18 @@ const fn lead(items: &'static [Item]) -> Section {
         items,
         pending: None,
         disclosure: None,
+        screen: None,
     }
 }
 
 impl Section {
     const fn under(mut self, disclosure: &'static str) -> Self {
         self.disclosure = Some(disclosure);
+        self
+    }
+
+    const fn on(mut self, screen: Sub) -> Self {
+        self.screen = Some(screen);
         self
     }
 
@@ -770,13 +786,19 @@ pub static GROUPS: &[Group] = &[
                 icon: Icon::Palette,
                 summary: "Wallpaper, accent, glass",
                 content: Content::Settings(&[
+                    section(
+                        "Wallpaper",
+                        &[
+                            item("style.pauseWallpaper", "Pause live wallpaper under apps", Kind::Toggle(false))
+                                .detail("A moving wallpaper stops while an app is open, even a translucent one")
+                                .denial("appearance.pauseLiveWallpaperUnderApps"),
+                        ],
+                    )
+                    .on(Sub::Wallpapers),
                     lead(&[
                         item("style.wallpaper", "Wallpaper", Kind::Opens)
                             .icon(Icon::Photos)
                             .from(Source::Own),
-                        item("style.pauseWallpaper", "Pause live wallpaper under apps", Kind::Toggle(false))
-                            .detail("A moving wallpaper stops while an app is open, even a translucent one")
-                            .denial("appearance.pauseLiveWallpaperUnderApps"),
                         item(
                             "style.accent",
                             "Accent colour",
