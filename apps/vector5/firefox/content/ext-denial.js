@@ -6,16 +6,22 @@
 
 /* global Window, windowTracker */
 
-// Extensions see the window of Denial's browser as a browser's window. Its
-// `gBrowser` (gbrowser.js) has what they ask of one.
+// Extensions see the windows of Denial's browser as a browser's windows. Their
+// `gBrowser` (gbrowser.js) has what they ask of one. What they open goes to the
+// browser's own before a web app's.
 
 {
-  const TYPE = "navigator:denial";
+  const { DenialHooks } = ChromeUtils.importESModule(
+    "chrome://denial/content/DenialHooks.sys.mjs"
+  );
   const { isBrowserWindow } = windowTracker;
   const { topWindow, topNonPBWindow } = Object.getOwnPropertyDescriptors(
     Object.getPrototypeOf(Object.getPrototypeOf(windowTracker))
   );
-  const ours = () => Services.wm.getMostRecentWindow(TYPE);
+  const ours = () => DenialHooks.main();
+  const isOurs = window =>
+    window.document.documentElement.getAttribute("windowtype") ==
+    "navigator:denial";
   const { getTopNormalWindow } = windowTracker;
 
   // ext-browserAction.js comes when the first extension with a button does. The
@@ -29,12 +35,12 @@
       browserAction = type;
       const { openPopup, updateWindow } = type.prototype;
       type.prototype.updateWindow = function (window) {
-        if (window != ours()) {
+        if (!isOurs(window)) {
           updateWindow.call(this, window);
         }
       };
       type.prototype.openPopup = async function (window, ...args) {
-        if (window != ours()) {
+        if (!isOurs(window)) {
           await openPopup.call(this, window, ...args);
           return;
         }
@@ -59,12 +65,12 @@
       pageAction = type;
       const { handleClick, updateButton } = type.prototype;
       type.prototype.updateButton = function (window) {
-        if (window != ours()) {
+        if (!isOurs(window)) {
           updateButton.call(this, window);
         }
       };
       type.prototype.handleClick = async function (window, clickInfo) {
-        if (window != ours()) {
+        if (!isOurs(window)) {
           await handleClick.call(this, window, clickInfo);
           return;
         }
@@ -119,17 +125,22 @@
         const origGet = api.windows.get;
         const origUpdate = api.windows.update;
         const origRemove = api.windows.remove;
+        const popupWindowFor = windowId =>
+          [...DenialHooks.windows].find(w => w.getExtensionPopupInfo?.(windowId));
         api.windows.get = async (windowId, getInfo) => {
-          const info = ours()?.getExtensionPopupInfo?.(windowId);
+          const info = popupWindowFor(windowId)?.getExtensionPopupInfo?.(windowId);
           return info ?? origGet(windowId, getInfo);
         };
         api.windows.update = async (windowId, updateInfo) => {
-          const info = ours()?.updateExtensionPopup?.(windowId, updateInfo);
+          const info = popupWindowFor(windowId)?.updateExtensionPopup?.(
+            windowId,
+            updateInfo
+          );
           return info ?? origUpdate(windowId, updateInfo);
         };
         api.windows.remove = async windowId => {
-          const win = ours();
-          if (win?.getExtensionPopupInfo?.(windowId)) {
+          const win = popupWindowFor(windowId);
+          if (win) {
             win.closeExtensionPopup();
             return;
           }
@@ -203,7 +214,7 @@
     Object.defineProperty(Window.prototype, "activeTab", {
       configurable: true,
       get() {
-        if (this.window == ours() && !this.window.gBrowser.selectedTab) {
+        if (isOurs(this.window) && !this.window.gBrowser.selectedTab) {
           return null;
         }
         return activeTabDesc.get.call(this);
@@ -214,10 +225,7 @@
   Object.defineProperties(windowTracker, {
     isBrowserWindow: {
       value(window) {
-        return (
-          window.document.documentElement.getAttribute("windowtype") == TYPE ||
-          isBrowserWindow.call(this, window)
-        );
+        return isOurs(window) || isBrowserWindow.call(this, window);
       },
     },
     topWindow: {

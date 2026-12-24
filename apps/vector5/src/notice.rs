@@ -1,24 +1,26 @@
 //! What just happened, said at the bottom for a few seconds, with a button to
-//! do something about it. It is a popup window, since Firefox's
-//! page lies over ours.
+//! do something about it. When Firefox's page lies over our window it lives in
+//! a popup window with Firefox blurring the page beneath it (`glass.js`); over
+//! our own screens it draws inline with GPUI's backdrop blur.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TOUCH};
-use denial_look::{INSET, Look, PRESSED_FILL, Spring, SpringParams};
-use denial_look_gpui::{color, control_radius, motion, say, shadow, solid};
+use denial_look::{INSET, Look, PRESSED_FILL, Spring, SpringParams, floating};
+use denial_look_gpui::{color, control_radius, island, modal_island, motion, say, shadow, solid};
 use gpui::{
-    AnyWindowHandle, Bounds, Context, Font, FontWeight, Pixels, SharedString, Size, WeakEntity,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, canvas, div,
-    point,
+    AnyWindowHandle, Bounds, Context, Div, Entity, Font, FontWeight, MouseButton, Pixels,
+    SharedString, Size, Stateful, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowKind, WindowOptions, canvas, div, point,
     popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
     prelude::*,
     px, size,
 };
 
 use crate::browser::Browser;
+use crate::engine::Pane;
 use crate::home::sheet_fill;
 use crate::hover::glows;
 
@@ -55,6 +57,8 @@ pub enum Act {
     Undo,
     /// Brings back the shortcut that was removed.
     Shortcut,
+    /// Opens the web app that was added.
+    WebApp,
     Nothing,
 }
 
@@ -117,70 +121,93 @@ impl Layout {
             pad_bottom,
         }
     }
+
+    pub fn card_left(&self) -> f32 {
+        self.window_left + self.pad_left
+    }
+
+    pub fn card_right(&self) -> f32 {
+        self.card_left() + self.card_max_width
+    }
+
+    pub fn card_top(&self) -> f32 {
+        self.window_top + self.pad_top
+    }
+
+    fn travel(&self) -> f32 {
+        self.pad_bottom.min(TRAVEL)
+    }
 }
 
-pub struct Notice {
+/// Shared state of an active notice so its animation, theme and content stay
+/// continuous whether it renders inline over GPUI or in a popup over Firefox.
+pub struct NoticeState {
     look: Rc<Look>,
     font: Font,
-    browser: WeakEntity<Browser>,
-    parent: AnyWindowHandle,
     text: SharedString,
     button: Option<(SharedString, Act)>,
-    /// There is a pointer to show.
     desk: bool,
-    layout: Layout,
     /// 0 is out below, 1 in place.
     at: Spring,
     /// The first frame has drawn, so the enter spring has started.
     started: bool,
     leaving: bool,
-    removing: bool,
-    /// The card's resting rectangle, last published as the window's input
-    /// region so the transparent margin passes clicks through to the page.
-    input_rect: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
-impl Notice {
-    #[allow(clippy::too_many_arguments)]
+impl NoticeState {
     pub fn new(
         look: Rc<Look>,
         font: Font,
-        browser: WeakEntity<Browser>,
-        parent: AnyWindowHandle,
         text: SharedString,
         button: Option<(SharedString, Act)>,
         desk: bool,
-        layout: Layout,
     ) -> Self {
         let at = look.spring(spring_params(), 0.0);
         Self {
             look,
             font,
-            browser,
-            parent,
             text,
             button,
             desk,
-            layout,
             at,
             started: false,
             leaving: false,
-            removing: false,
-            input_rect: Rc::new(Cell::new(None)),
         }
+    }
+
+    pub fn act(&self) -> Act {
+        self.button.as_ref().map_or(Act::Nothing, |(_, act)| *act)
+    }
+
+    pub fn take_act(&mut self) -> Act {
+        match &mut self.button {
+            Some((_, act)) => std::mem::replace(act, Act::Nothing),
+            None => Act::Nothing,
+        }
+    }
+
+    pub fn restyle(&mut self, look: Rc<Look>, font: Font, cx: &mut Context<Self>) {
+        if self.look.duration_scale != look.duration_scale {
+            self.at = look.spring(spring_params(), self.at.value());
+        }
+        self.look = look;
+        self.font = font;
+        cx.notify();
     }
 
     /// Replaces what the notice says in place, catching it mid-exit or giving
     /// it a small nudge when it is already resting. Returns false once the
-    /// window is already being removed.
+    /// notice has already finished leaving.
     pub fn replace(
         &mut self,
         look: Rc<Look>,
+        font: Font,
         text: SharedString,
         button: Option<(SharedString, Act)>,
+        desk: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.removing {
+        if self.gone() {
             return false;
         }
         let now = Instant::now();
@@ -188,9 +215,10 @@ impl Notice {
             self.at = look.spring(spring_params(), self.at.value());
         }
         self.look = look;
+        self.font = font;
         self.text = text;
         self.button = button;
-        self.input_rect.set(None);
+        self.desk = desk;
         let was_leaving = std::mem::replace(&mut self.leaving, false);
         if self.started {
             self.at.set_target(1.0, now);
@@ -202,30 +230,76 @@ impl Notice {
         true
     }
 
-    /// Starts the exit motion and lets pointer input pass through at once.
-    pub fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Starts the exit motion.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
         if self.leaving {
             return;
         }
         self.leaving = true;
-        if !self.started {
-            self.removing = true;
-            window.remove_window();
-            return;
-        }
-        self.input_rect.set(None);
-        window.set_input_region(Some(&[]));
-        self.at.set_target(0.0, Instant::now());
-        if self.gone() {
-            self.removing = true;
-            window.remove_window();
-            return;
+        if self.started {
+            self.at.set_target(0.0, Instant::now());
         }
         cx.notify();
     }
 
-    fn gone(&self) -> bool {
-        self.leaving && (self.at.at_rest() || self.at.value() <= 0.004)
+    pub fn advance(&mut self, window: &mut Window) -> (f32, f32) {
+        let now = Instant::now();
+        if !self.started {
+            self.started = true;
+            if !self.leaving {
+                self.at.set_target(1.0, now);
+            }
+        }
+        let at = self.at.advance(now);
+        if !self.gone() {
+            motion::drive(window, !self.at.at_rest());
+        }
+        (at, at.clamp(0.0, 1.0))
+    }
+
+    pub fn gone(&self) -> bool {
+        self.leaving && (!self.started || self.at.at_rest() || self.at.value() <= 0.004)
+    }
+}
+
+/// The popup window that carries a notice whenever Firefox's subsurface sits
+/// over the browser's window.
+pub struct Notice {
+    state: Entity<NoticeState>,
+    browser: WeakEntity<Browser>,
+    parent: AnyWindowHandle,
+    layout: Layout,
+    removing: bool,
+    input_cleared: bool,
+    /// The card's resting rectangle, last published as the window's input
+    /// region so the transparent margin passes clicks through to the page.
+    input_rect: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Notice {
+    pub fn new(
+        state: Entity<NoticeState>,
+        browser: WeakEntity<Browser>,
+        parent: AnyWindowHandle,
+        layout: Layout,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input_rect = Rc::new(Cell::new(None));
+        let reset = input_rect.clone();
+        cx.observe(&state, move |_, _, cx| {
+            reset.set(None);
+            cx.notify();
+        })
+        .detach();
+        Self {
+            state,
+            browser,
+            parent,
+            layout,
+            removing: false,
+            input_cleared: false,
+            input_rect,
+        }
     }
 }
 
@@ -262,62 +336,211 @@ pub fn window_options(parent: &Window, layout: Layout) -> WindowOptions {
     }
 }
 
+fn card_shell(
+    face: Div,
+    look: &Look,
+    layout: Layout,
+    desk: bool,
+    shown: f32,
+    text: SharedString,
+    button: Option<Stateful<Div>>,
+) -> Div {
+    let height = layout.card_height;
+    let button_height = if desk { DESK_BUTTON } else { TOUCH };
+    let button_pad = (height - button_height) / 2.0;
+    let card_right_pad = if button.is_some() { button_pad } else { 16.0 };
+    let min_width = if button.is_some() {
+        DESK_MIN_WIDTH
+    } else {
+        DESK_PLAIN_MIN_WIDTH
+    };
+    face.relative()
+        .h(px(height))
+        .when(desk, |card| {
+            card.min_w(px(min_width.min(layout.card_max_width)))
+                .max_w(px(layout.card_max_width))
+        })
+        .when(!desk, |card| card.w_full())
+        .flex()
+        .items_center()
+        .gap(px(if desk { 14. } else { 8. }))
+        .pl(px(16.))
+        .pr(px(card_right_pad))
+        .opacity(shown)
+        .rounded(px(look.group_radius()))
+        .child(div().flex_auto().min_w_0().truncate().child(text))
+        .children(button)
+}
+
+fn button_shell(look: &Rc<Look>, desk: bool, label: SharedString) -> Stateful<Div> {
+    let button_height = if desk { DESK_BUTTON } else { TOUCH };
+    let pressed = color(look.palette.foreground, PRESSED_FILL);
+    div()
+        .id("act")
+        .flex_none()
+        .h(px(button_height))
+        .px(px(14.))
+        .flex()
+        .items_center()
+        .rounded(control_radius(look))
+        .cursor_pointer()
+        .map(|button| if desk { glows(button, look) } else { button })
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(solid(look.accent_text))
+        .active(move |style| style.bg(pressed))
+        .child(say(label))
+}
+
+/// Renders the active notice directly inside the browser window when GPUI draws
+/// over the screen (Home, Settings, Lists, Tabs, or covered page), so GPUI's
+/// backdrop blur frosts live content behind it.
+pub fn inline(
+    state: &Entity<NoticeState>,
+    browser: &Browser,
+    layout: Layout,
+    viewport_width: f32,
+    window: &mut Window,
+    cx: &mut Context<Browser>,
+) -> Option<Div> {
+    let (at, shown) = state.update(cx, |state, _| state.advance(window));
+    let (look, font, text, button, desk, leaving, gone) = {
+        let state = state.read(cx);
+        (
+            state.look.clone(),
+            state.font.clone(),
+            state.text.clone(),
+            state.button.clone(),
+            state.desk,
+            state.leaving,
+            state.gone(),
+        )
+    };
+    if gone {
+        return None;
+    }
+    let offset_y = (1.0 - at) * layout.travel();
+    let base = island(&look)
+        .backdrop_blur(px(floating::BACKDROP_BLUR))
+        .when(!leaving, |face| face.occlude());
+    let mut face = browser.glass(base, "notice", shown);
+    if look.window_alpha >= 1.0 {
+        face = face.shadow(shadow(&look));
+    }
+    if !leaving {
+        face = face.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    }
+    let button = button.map(|(label, act)| {
+        let button = button_shell(&look, desk, label);
+        button.when(!leaving, |button| {
+            button.on_click(cx.listener(move |browser, _, window, cx| {
+                browser.act(act, window, cx);
+            }))
+        })
+    });
+    let card = card_shell(face, &look, layout, desk, shown, text, button);
+    let slot = div()
+        .absolute()
+        .top(px(layout.card_top() + offset_y))
+        .font(font)
+        .text_size(px(if desk { 14. } else { 15. }))
+        .text_color(solid(look.palette.foreground));
+    let slot = if desk {
+        let right = (viewport_width - layout.card_right()).max(0.0);
+        slot.right(px(right))
+    } else {
+        slot.left(px(layout.card_left()))
+            .w(px(layout.card_max_width))
+    };
+    Some(slot.child(card))
+}
+
 impl Render for Notice {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
-        if !self.started {
-            self.started = true;
-            if !self.leaving {
-                self.at.set_target(1.0, now);
-            }
-        }
-        let at = self.at.advance(now);
-        if self.gone() {
+        let (at, shown) = self.state.update(cx, |state, _| state.advance(window));
+        let (look, font, text, button, desk, leaving, gone) = {
+            let state = self.state.read(cx);
+            (
+                state.look.clone(),
+                state.font.clone(),
+                state.text.clone(),
+                state.button.clone(),
+                state.desk,
+                state.leaving,
+                state.gone(),
+            )
+        };
+        if gone {
             if !self.removing {
                 self.removing = true;
-                cx.defer_in(window, |_, window, _| window.remove_window());
+                self.input_rect.set(None);
+                window.set_input_region(Some(&[]));
+                let browser = self.browser.clone();
+                let state_id = self.state.entity_id();
+                cx.defer_in(window, move |_, window, cx| {
+                    window.remove_window();
+                    let _ = browser.update(cx, |browser, cx| browser.finish_notice(state_id, cx));
+                });
+            }
+            return div().size_full();
+        }
+        if leaving {
+            if !self.input_cleared {
+                self.input_cleared = true;
+                self.input_rect.set(None);
+                window.set_input_region(Some(&[]));
             }
         } else {
-            motion::drive(window, !self.at.at_rest());
+            self.input_cleared = false;
         }
-        let shown = at.clamp(0.0, 1.0);
-        let travel = self.layout.pad_bottom.min(TRAVEL);
-        let offset_y = (1.0 - at) * travel;
-        let palette = &self.look.palette;
-        let pressed = color(palette.foreground, PRESSED_FILL);
-        let height = self.layout.card_height;
-        let button_height = if self.desk { DESK_BUTTON } else { TOUCH };
-        let button_pad = (height - button_height) / 2.0;
-        let card_right_pad = if self.button.is_some() {
-            button_pad
-        } else {
-            16.0
-        };
-        let min_width = if self.button.is_some() {
-            DESK_MIN_WIDTH
-        } else {
-            DESK_PLAIN_MIN_WIDTH
-        };
-        let notice = cx.entity().downgrade();
+        let offset_y = (1.0 - at) * self.layout.travel();
+        let state = self.state.downgrade();
+        let browser = self.browser.clone();
         let input_rect = self.input_rect.clone();
-        let pad_top = self.layout.pad_top;
-        let leaving = self.leaving;
+        let layout = self.layout;
+        let radius = look.group_radius();
+        let frosted = look.window_alpha < 1.0;
         let track = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
-                if leaving {
-                    return;
+                if !leaving {
+                    let resting =
+                        Bounds::new(point(bounds.origin.x, px(layout.pad_top)), bounds.size);
+                    if input_rect.get() != Some(resting) {
+                        input_rect.set(Some(resting));
+                        let state = state.clone();
+                        window.defer(cx, move |window, cx| {
+                            if state
+                                .read_with(cx, |this, _| !this.leaving)
+                                .unwrap_or(false)
+                            {
+                                window.set_input_region(Some(&[resting]));
+                            }
+                        });
+                    }
                 }
-                let resting = Bounds::new(point(bounds.origin.x, px(pad_top)), bounds.size);
-                if input_rect.get() != Some(resting) {
-                    input_rect.set(Some(resting));
-                    let notice = notice.clone();
-                    window.defer(cx, move |window, cx| {
-                        if notice
-                            .read_with(cx, |this, _| !this.leaving)
-                            .unwrap_or(false)
-                        {
-                            window.set_input_region(Some(&[resting]));
+                if frosted {
+                    let app_zoom = gpui::app_zoom();
+                    let scale = window.scale_factor();
+                    let popup_x = (layout.window_left * app_zoom).round() / app_zoom;
+                    let popup_y = (layout.window_top * app_zoom).round() / app_zoom;
+                    let card_x = popup_x + f32::from(bounds.origin.x);
+                    let card_y = popup_y + f32::from(bounds.origin.y);
+                    let pane_w = f32::from(bounds.size.width) * scale;
+                    let pane_h = f32::from(bounds.size.height) * scale;
+                    let pane_radius = radius * scale;
+                    let blur = floating::BACKDROP_BLUR / 2.0 * scale;
+                    let _ = browser.update(cx, |browser, _| {
+                        if let Some(page) = browser.page_place() {
+                            let pane = Pane {
+                                x: (card_x - f32::from(page.origin.x)) * scale,
+                                y: (card_y - f32::from(page.origin.y)) * scale,
+                                width: pane_w,
+                                height: pane_h,
+                                radius: pane_radius,
+                                blur,
+                                shown,
+                            };
+                            browser.set_pane("notice", Some(pane));
                         }
                     });
                 }
@@ -325,88 +548,50 @@ impl Render for Notice {
         )
         .absolute()
         .inset_0();
-        let card = div()
-            .relative()
-            .h(px(height))
-            .when(self.desk, |card| {
-                card.min_w(px(min_width.min(self.layout.card_max_width)))
-                    .max_w(px(self.layout.card_max_width))
-            })
-            .when(!self.desk, |card| card.w_full())
-            .flex()
-            .items_center()
-            .gap(px(if self.desk { 14. } else { 8. }))
-            .pl(px(16.))
-            .pr(px(card_right_pad))
-            .opacity(shown)
-            .rounded(px(self.look.group_radius()))
-            .bg(if self.desk {
-                sheet_fill(&self.look)
-            } else {
-                color(palette.glass, 0.97)
-            })
-            .border(px(denial_look::floating::EDGE_WIDTH))
-            .border_color(color(palette.foreground, palette.edge_alpha))
-            .shadow(shadow(&self.look))
-            .child(track)
-            .child(
-                div()
-                    .flex_auto()
-                    .min_w_0()
-                    .truncate()
-                    .child(self.text.clone()),
-            )
-            .children(self.button.clone().map(|(label, act)| {
-                div()
-                    .id("act")
-                    .flex_none()
-                    .h(px(button_height))
-                    .px(px(14.))
-                    .flex()
-                    .items_center()
-                    .rounded(control_radius(&self.look))
-                    .cursor_pointer()
-                    .map(|button| {
-                        if self.desk {
-                            glows(button, &self.look)
-                        } else {
-                            button
-                        }
-                    })
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(solid(self.look.accent_text))
-                    .active(move |style| style.bg(pressed))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.leaving {
-                            return;
-                        }
-                        let browser = this.browser.clone();
-                        let parent = this.parent;
-                        this.leave(window, cx);
-                        cx.defer(move |cx| {
-                            let _ = parent.update(cx, |_, window, cx| {
-                                let _ =
-                                    browser.update(cx, |browser, cx| browser.act(act, window, cx));
-                            });
-                        });
-                    }))
-                    .child(say(label))
-            }));
+        let mut face = modal_island(&look);
+        face.style().backdrop_blur = None;
+        if frosted {
+            face = face
+                .shadow(Vec::new())
+                .bg(color(look.palette.glass, look.palette.island_floor));
+        } else {
+            face = face.bg(sheet_fill(&look));
+        }
+        let button = button.map(|(label, act)| {
+            button_shell(&look, desk, label).on_click(cx.listener(move |this, _, window, cx| {
+                let already_leaving = this.state.read(cx).leaving;
+                if already_leaving {
+                    return;
+                }
+                this.state.update(cx, |state, cx| state.leave(cx));
+                this.input_cleared = true;
+                this.input_rect.set(None);
+                window.set_input_region(Some(&[]));
+                let browser = this.browser.clone();
+                let parent = this.parent;
+                cx.defer(move |cx| {
+                    let _ = parent.update(cx, |_, window, cx| {
+                        let _ = browser.update(cx, |browser, cx| browser.act(act, window, cx));
+                    });
+                });
+            }))
+        });
+        let card = card_shell(face.child(track), &look, layout, desk, shown, text, button);
         div()
             .size_full()
             .relative()
-            .font(self.font.clone())
-            .text_size(px(if self.desk { 14. } else { 15. }))
-            .text_color(solid(palette.foreground))
+            .font(font)
+            .text_size(px(if desk { 14. } else { 15. }))
+            .text_color(solid(look.palette.foreground))
             .child(
                 div()
                     .absolute()
-                    .left(px(self.layout.pad_left))
-                    .right(px(self.layout.pad_right))
-                    .top(px(self.layout.pad_top + offset_y))
-                    .h(px(height))
+                    .left(px(layout.pad_left))
+                    .right(px(layout.pad_right))
+                    .top(px(layout.pad_top + offset_y))
+                    .h(px(layout.card_height))
                     .flex()
-                    .when(self.desk, |slot| slot.justify_end())
+                    .when(desk, |slot| slot.justify_end())
                     .child(card),
             )
     }
@@ -424,6 +609,7 @@ mod tests {
         let card_bottom = layout.window_top + layout.pad_top + layout.card_height;
         assert_eq!(card_right, 1280.0 - DESK_EDGE);
         assert_eq!(card_bottom, 860.0 - DESK_EDGE);
+        assert_eq!(layout.card_right(), card_right);
         assert_eq!(layout.card_max_width, DESK_WIDEST);
         assert_eq!(layout.card_height, DESK_HEIGHT);
         assert!(layout.window_left >= 0.0);

@@ -20,7 +20,6 @@ ChromeUtils.defineESModuleGetters(this, {
   AddonManager: "resource://gre/modules/AddonManager.sys.mjs",
   AddonRepository: "resource://gre/modules/addons/AddonRepository.sys.mjs",
   ExtensionData: "resource://gre/modules/Extension.sys.mjs",
-  ExtensionParent: "resource://gre/modules/ExtensionParent.sys.mjs",
   ExtensionPermissions: "resource://gre/modules/ExtensionPermissions.sys.mjs",
 });
 
@@ -39,19 +38,38 @@ const PRIVATE = {
 };
 
 const extensions = {
-  async rows(text) {
+  icons: new Map(),
+
+  /** An extension's own icon, as a row has it. */
+  async iconOf({ id, version, iconURL }) {
+    const which = `${id} ${version}`;
+    if (iconURL && !this.icons.has(which)) {
+      this.icons.set(which, await pngOf(iconURL).catch(() => null));
+    }
+    return this.icons.get(which);
+  },
+
+  /** `brief`: only those that do something. */
+  async rows(text, refresh, brief) {
     startExtensions();
     const all = (await AddonManager.getAddonsByTypes(["extension"]))
       .filter(addon => !addon.isSystem && !addon.hidden)
+      .filter(addon => !brief || addon.isActive)
       .sort((a, b) => a.name.localeCompare(b.name));
     const has = id => all.some(addon => addon.id == id);
-    const rows = all.map(addon => ({
-      title: addon.name,
-      detail: addon.isActive ? addon.description : "Off",
-      icon: "extension",
-      end: "more",
-      addon,
-    }));
+    const rows = await Promise.all(
+      all.map(async addon => ({
+        title: addon.name,
+        detail: addon.isActive ? addon.description : "Off",
+        icon: "extension",
+        png: await this.iconOf(addon),
+        end: "more",
+        addon,
+      }))
+    );
+    if (brief) {
+      return rows;
+    }
     const others = SUGGESTED.filter(({ id }) => !has(id)).map(one => ({
       ...one,
       icon: "extension",
@@ -252,12 +270,13 @@ const EXTENSION_ASKS = {
   },
 };
 
-const extensionAsked = (subject, topic) =>
-  Promise.resolve(EXTENSION_ASKS[topic](subject.wrappedJSObject)).catch(
-    console.error
-  );
-for (const topic of Object.keys(EXTENSION_ASKS)) {
-  Services.obs.addObserver(extensionAsked, topic);
+for (const [topic, answer] of Object.entries(EXTENSION_ASKS)) {
+  follow(topic, subject => {
+    // One of our windows asks.
+    if (DenialHooks.current() == window) {
+      Promise.resolve(answer(subject.wrappedJSObject)).catch(console.error);
+    }
+  });
 }
 
 const extensionChanged = () => listChanged("extensions");
@@ -269,16 +288,17 @@ function startExtensions() {
     return;
   }
   extensionsStarted = true;
-  AddonManager.addAddonListener({
+  const listener = {
     onEnabled: extensionChanged,
     onDisabled: extensionChanged,
     onInstalled: extensionChanged,
     onUninstalled: extensionChanged,
-  });
-
-  // Those that are there already wait for a window to start in.
-  ExtensionParent.browserPaintedPromise = Promise.resolve();
-  Services.obs.notifyObservers(null, "extensions-late-startup");
+  };
+  AddonManager.addAddonListener(listener);
+  window.addEventListener("unload", () =>
+    AddonManager.removeAddonListener(listener)
+  );
+  DenialHooks.startExtensions();
 }
 
 // What extensions' own calls use of the window.

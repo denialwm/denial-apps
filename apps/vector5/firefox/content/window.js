@@ -5,7 +5,10 @@
 /**
  * `firefox --chrome chrome://denial/content/window.xhtml?control=SOCKET` opens
  * this window, for Denial's browser to show inside its own. On a phone
- * `&phone` is in it too.
+ * `&phone` is in it too, and `&app=URL` in the window of the web app that starts
+ * there. Each window of Denial's browser has one, all in one Firefox: the first
+ * opens the others. Its title is the name of its socket, by which Denial's
+ * browser knows which is which.
  *
  * Web pages in tabs, one of them shown, driven by Denial's browser over the
  * Unix socket: one JSON object per line each way. A tab is a number: Denial's
@@ -14,6 +17,7 @@
  *
  * In:  {cmd: "load", tab, text, private, desktop} (makes the tab if there is
  *      none),
+ *      {cmd: "window", text} (opens another window: its address),
  *      {cmd: "select", tab} (null: none is on screen), {cmd: "close", tab},
  *      {cmd: "hold", tab, value} (it is closed for now, or is not after all),
  *      {cmd: "back" | "forward" | "reload" | "stop", tab},
@@ -23,18 +27,22 @@
  *      {cmd: "removeEngine", name}, {cmd: "clear"},
  *      {cmd: "answer", ...} (see asks.js),
  *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of ext-popup.js,
- *      lists.js, glass.js, pip.js, suggest.js, tools.js and zoom.js
- * Out: {event: "location", tab, url, site, back, forward} (`site`: the extension
- *      whose page it is), {event: "title", tab, title},
+ *      lists.js, glass.js, move.js, pip.js, site.js, suggest.js, tools.js,
+ *      webapp.js and zoom.js
+ * Out: {event: "location", tab, url, site, outside, back, forward} (`site`: the
+ *      extension whose page it is, `outside`: it is not of the web app's
+ *      website), {event: "title", tab, title},
  *      {event: "loading", tab, on}, {event: "shown", tab},
  *      {event: "preview", tab, path, width, height},
  *      {event: "opened", tab, from, popup, behind}, {event: "closed", tab},
  *      {event: "gone", tab} (its process died: its page has to load again),
- *      {event: "settings", engines, engine, strict, httpsOnly, version},
+ *      {event: "settings", engines, engine, strict, httpsOnly, zoom,
+ *      version},
  *      {event: "searched", text} (what was loaded is no address: it was
  *      looked up), {event: "cleared"}, {event: "ask"}, {event: "unask"} (see
  *      asks.js), {event: "fullscreen"} (see fullscreen.js), and those of
- *      ext-popup.js, lists.js, pip.js, suggest.js, tools.js and zoom.js
+ *      ext-popup.js, lists.js, move.js, pip.js, site.js, suggest.js, tools.js,
+ *      webapp.js and zoom.js
  */
 
 /* import-globals-from asks.js */
@@ -44,13 +52,15 @@
 /* import-globals-from gbrowser.js */
 /* import-globals-from glass.js */
 /* import-globals-from lists.js */
+/* import-globals-from move.js */
 /* import-globals-from pip.js */
+/* import-globals-from shared.js */
+/* import-globals-from site.js */
 /* import-globals-from tools.js */
+/* import-globals-from webapp.js */
 /* import-globals-from zoom.js */
 
 "use strict";
-
-const settings = new URLSearchParams(location.search);
 
 /** On a phone a page is laid out for one, and told it is touched by a finger. */
 if (settings.has("phone")) {
@@ -135,8 +145,8 @@ class Control {
     try {
       bytes = this.reader.readByteArray(this.input.available());
     } catch {
-      // Denial's browser is gone, and with it the window this page is in.
-      Services.startup.quit(Ci.nsIAppStartup.eForceQuit);
+      // The window of Denial's browser is gone that this page is in.
+      DenialHooks.leave(window);
       return;
     }
     this.pending += this.decoder.decode(new Uint8Array(bytes), {
@@ -176,17 +186,29 @@ async function command(message) {
           setDesktop(browser, true);
         }
       }
-      browser.fixupAndLoadURIString(text, {
-        loadFlags:
-          nav.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP |
-          nav.LOAD_FLAGS_FIXUP_SCHEME_TYPOS,
-        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
-      });
+      loadText(browser, text);
       if (tab === shown) {
         show(tab);
       }
       if (!message.private && searchedFor(text)) {
         control.send({ event: "searched", text });
+      }
+      break;
+    case "window":
+      DenialHooks.open(text);
+      break;
+    case "adopt":
+      await adoptTab(message);
+      break;
+    case "duplicate":
+      await duplicateTab(message);
+      break;
+    case "dragPicture":
+      await sendDragPicture(message);
+      break;
+    case "webApp":
+      if (browser) {
+        await askWebApp(browser, text);
       }
       break;
     case "select":
@@ -272,7 +294,18 @@ async function command(message) {
       }
       break;
     case "list":
-      await showList(message.list, text);
+      await showList("screen", message.list && { list: message.list, text });
+      break;
+    case "brief":
+      await showList(
+        "brief",
+        message.list && { list: message.list, most: message.most }
+      );
+      break;
+    case "site":
+      if (browser) {
+        await showSite(browser);
+      }
       break;
     case "suggest":
       await suggest(text);
@@ -284,7 +317,11 @@ async function command(message) {
       await sendSiteIcon(text);
       break;
     case "row":
-      await rowTapped(message.id, message.action);
+      await rowTapped(
+        message.brief ? "brief" : "screen",
+        message.id,
+        message.action
+      );
       break;
     case "star":
       await bookmarks.toggle(tab);
@@ -304,6 +341,15 @@ async function command(message) {
       );
       break;
   }
+}
+
+function loadText(browser, text) {
+  browser.fixupAndLoadURIString(text, {
+    loadFlags:
+      nav.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP |
+      nav.LOAD_FLAGS_FIXUP_SCHEME_TYPOS,
+    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+  });
 }
 
 /** Whether what was typed is looked up, and no address. */
@@ -350,12 +396,12 @@ async function makePrivatePlace() {
 }
 
 /** Makes a tab, waiting for the place of a private one if need be. */
-function addTab(tab, { isPrivate }) {
+function addTab(tab, { isPrivate, ...options }) {
   return isPrivate
     ? makePrivatePlace().then(({ contentDocument }) =>
-        makeTab(tab, contentDocument)
+        makeTab(tab, contentDocument, options)
       )
-    : makeTab(tab, document);
+    : makeTab(tab, document, options);
 }
 
 function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
@@ -411,6 +457,10 @@ function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
       browser.preserveLayers(true);
     }
   });
+  if (window.denialApp) {
+    // Its pages know that they are an app's.
+    browser.browsingContext.displayMode = "standalone";
+  }
   browser.docShellIsActive = false;
   browser.denialTab.say("TabOpen");
   return browser;
@@ -488,6 +538,8 @@ function hold(browser, on) {
     dropAsks(browser);
     closePipForBrowser(browser);
     browser.browsingContext.mediaController?.mute();
+    stopSharing(browser, "screen");
+    stopSharing(browser, "devices");
   } else {
     browser.browsingContext.mediaController?.unmute();
   }
@@ -568,6 +620,7 @@ async function sendSettings() {
     engine: SearchService.defaultEngine.name,
     strict: Services.prefs.getStringPref(SETTINGS.strict, "") == "strict",
     httpsOnly: Services.prefs.getBoolPref(SETTINGS.httpsOnly),
+    zoom: Math.round(usualZoom * 100),
     version: Services.appinfo.version,
   });
 }
@@ -646,7 +699,23 @@ async function set(name, value) {
     case "httpsOnly":
       Services.prefs.setBoolPref(SETTINGS.httpsOnly, value);
       break;
+    case "zoom":
+      stepUsualZoom(value);
+      break;
   }
+}
+
+function sayLocation(tab, browser, location) {
+  control.send({
+    event: "location",
+    tab,
+    url: location.spec,
+    site: WebExtensionPolicy.getByURI(location)?.name,
+    outside: isOutside(location),
+    back: browser.canGoBack,
+    forward: browser.canGoForward,
+  });
+  bookmarks.say(tab).catch(console.error);
 }
 
 function progress(tab, browser) {
@@ -662,17 +731,10 @@ function progress(tab, browser) {
         PopupNotifications.locationChange(browser);
         restoreZoom(browser);
         reportPip(browser);
+        fixSize(browser);
       }
       if (webProgress.isTopLevel && location.spec != "about:blank") {
-        control.send({
-          event: "location",
-          tab,
-          url: location.spec,
-          site: WebExtensionPolicy.getByURI(location)?.name,
-          back: browser.canGoBack,
-          forward: browser.canGoForward,
-        });
-        bookmarks.say(tab).catch(console.error);
+        sayLocation(tab, browser, location);
       }
       gBrowser.tell("onLocationChange", browser, ...arguments);
     },
@@ -688,6 +750,7 @@ function progress(tab, browser) {
           control.send({ event: "loading", tab, on: true });
         } else if (flags & listener.STATE_STOP) {
           control.send({ event: "loading", tab, on: false });
+          fixSize(browser);
           // A page that Back brings back whole does not say its title again.
           control.send({ event: "title", tab, title: browser.contentTitle });
         }
@@ -744,19 +807,23 @@ const pageOpener = {
 
   // Firefox loads the page itself in what these two make.
   createContentWindow(uri, info, where) {
+    leaveApp(uri, info);
     return this.open(where, info).browsingContext;
   },
 
   createContentWindowInFrame(uri, params, where) {
+    leaveApp(uri, params.openWindowInfo);
     return this.open(where, params.openWindowInfo);
   },
 
   openURI(uri, info, where, flags, principal, policyContainer) {
+    leaveApp(uri, info);
     const browser = this.open(where, info);
     return this.load(browser, uri, principal, policyContainer).browsingContext;
   },
 
   openURIInFrame(uri, params, where) {
+    leaveApp(uri, params.openWindowInfo);
     return this.load(
       this.open(where, params.openWindowInfo),
       uri,
@@ -773,6 +840,10 @@ const pageOpener = {
 
 /** A link clicked with the middle button, or with Control held. */
 window.openLinkIn = (url, where, params) => {
+  if (isOutside(Services.io.newURI(url))) {
+    openPage(url, "new");
+    return;
+  }
   const behind =
     (where == "tab") ==
     Services.prefs.getBoolPref("browser.tabs.loadInBackground");
@@ -800,22 +871,6 @@ window.addEventListener("AppCommand", ({ command: name }) => {
   }
 });
 
-ChromeUtils.registerWindowActor("Denial", {
-  parent: { esModuleURI: "chrome://denial/content/DenialParent.sys.mjs" },
-  child: {
-    esModuleURI: "chrome://denial/content/DenialChild.sys.mjs",
-    events: {
-      // Firefox has none of these for its system group.
-      pointerdown: { capture: true, passive: true },
-      resize: { capture: true, mozSystemGroup: true },
-      contextmenu: { mozSystemGroup: true },
-    },
-  },
-  allFrames: true,
-  messageManagerGroups: ["browsers"],
-  safeForUntrustedWebProcess: true,
-});
-
 // Keep the shown tab's compositor layers while the window is occluded or
 // minimized (as Firefox's Tabbrowser.on_visibilitychange does), so restoring
 // the window does not composite a blank chrome frame before the content
@@ -835,9 +890,7 @@ window.addEventListener(
     window.browserDOMWindow = pageOpener;
     control = new Control(settings.get("control"));
     ChromeUtils.idleDispatch(() => {
-      installAskHooks();
-      installLoginHooks();
-      installToolHooks();
+      DenialHooks.install();
       installPipHooks();
       startExtensions();
       downloads.start().catch(console.error);

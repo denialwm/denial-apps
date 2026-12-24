@@ -143,9 +143,29 @@ impl Browser {
             .into_any_element(),
         );
 
+        let mut zoom =
+            |id, glyph, by: i64| self.button(id, glyph, cx, move |this, _, _| this.set("zoom", by));
+        let zoom_row = self.plain_row(
+            "zoom",
+            say("Default zoom"),
+            Some(say("Websites you zoom yourself keep their own")),
+            div()
+                .flex()
+                .items_center()
+                .child(zoom("zoom-out", Icon::Minus, -1))
+                .child(
+                    div()
+                        .w(px(52.))
+                        .text_center()
+                        .child(format!("{}%", settings.zoom)),
+                )
+                .child(zoom("zoom-in", Icon::Plus, 1)),
+        );
+
         let strict_on = settings.strict;
         let https_only_on = settings.https_only;
         let searches_on = self.searches.on();
+        let closed_on = self.closed.on();
         let clear_state = match self.clearing {
             Clearing::Running => say("Clearing"),
             Clearing::Done => say("Cleared"),
@@ -156,7 +176,7 @@ impl Browser {
                 "strict",
                 say("Strict tracking protection"),
                 Some(say("Blocks more trackers. Some pages may not work")),
-                Segment::at(0, 4),
+                Segment::at(0, 5),
                 self.toggle(strict_on),
             )
             .on_click(cx.listener(move |this, _, _, _| this.set("strict", !strict_on)))
@@ -165,7 +185,7 @@ impl Browser {
                 "https-only",
                 say("Only secure pages"),
                 Some(say("Asks before it opens a page without HTTPS")),
-                Segment::at(1, 4),
+                Segment::at(1, 5),
                 self.toggle(https_only_on),
             )
             .on_click(cx.listener(move |this, _, _, _| this.set("httpsOnly", !https_only_on)))
@@ -174,7 +194,7 @@ impl Browser {
                 "searches",
                 say("Search history"),
                 Some(say("Kept on this device. Turning it off deletes it")),
-                Segment::at(2, 4),
+                Segment::at(2, 5),
                 self.toggle(searches_on),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -184,10 +204,19 @@ impl Browser {
             }))
             .into_any_element(),
             self.setting_row(
+                "closed",
+                say("Reopen closed tabs"),
+                Some(say("Until the browser closes. Turning it off forgets them")),
+                Segment::at(3, 5),
+                self.toggle(closed_on),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.keep_closed(!closed_on, cx)))
+            .into_any_element(),
+            self.setting_row(
                 "clear",
                 say("Clear browsing data"),
                 Some(say("Cookies, site data, cache and history")),
-                Segment::at(3, 4),
+                Segment::at(4, 5),
                 div()
                     .text_color(solid(self.look.palette.secondary))
                     .child(clear_state),
@@ -241,6 +270,8 @@ impl Browser {
             .child(section(vec![default_row.into_any_element()], None))
             .child(caption("Search engine"))
             .child(section(engine_rows, Some(PAD)))
+            .child(caption("Pages"))
+            .child(section(vec![zoom_row.into_any_element()], None))
             .child(caption("Privacy"))
             .child(section(privacy_rows, Some(PAD)))
             .child(caption("About"))
@@ -395,6 +426,35 @@ impl Browser {
     ) -> Stateful<Div> {
         let radius = px(self.look.group_radius());
         let pressed = color(self.look.palette.foreground, PRESSED_FILL);
+        let row = self
+            .plain_row_custom(id, title, detail, end)
+            .when(segment.first, |row| row.rounded_t(radius))
+            .when(segment.last, |row| row.rounded_b(radius))
+            .cursor_pointer();
+        self.hovers(row).active(move |style| style.bg(pressed))
+    }
+
+    /// One that does nothing itself.
+    fn plain_row(
+        &self,
+        id: impl Into<ElementId>,
+        title: SharedString,
+        detail: Option<SharedString>,
+        end: Div,
+    ) -> Stateful<Div> {
+        let secondary = solid(self.look.palette.secondary);
+        let detail =
+            detail.map(|detail| div().text_size(px(12.)).text_color(secondary).child(detail));
+        self.plain_row_custom(id, title, detail, end)
+    }
+
+    fn plain_row_custom(
+        &self,
+        id: impl Into<ElementId>,
+        title: SharedString,
+        detail: Option<Div>,
+        end: Div,
+    ) -> Stateful<Div> {
         div()
             .id(id)
             .min_h(px(TOUCH + 6.0))
@@ -403,11 +463,6 @@ impl Browser {
             .gap(px(12.))
             .px(px(PAD))
             .py(px(10.))
-            .when(segment.first, |row| row.rounded_t(radius))
-            .when(segment.last, |row| row.rounded_b(radius))
-            .cursor_pointer()
-            .map(|row| self.hovers(row))
-            .active(move |style| style.bg(pressed))
             .child(
                 div()
                     .flex_1()

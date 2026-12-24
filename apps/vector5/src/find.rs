@@ -48,6 +48,7 @@ impl Browser {
             found: None,
             _subscriptions: subscriptions,
         });
+        self.bar_turns(1.0);
         cx.notify();
     }
 
@@ -58,6 +59,7 @@ impl Browser {
         if let Some(engine) = &self.engine {
             engine.find(find.tab, "", false);
         }
+        self.bar_turns(-1.0);
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }

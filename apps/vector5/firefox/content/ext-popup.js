@@ -16,6 +16,10 @@
 
 "use strict";
 
+ChromeUtils.defineESModuleGetters(this, {
+  ExtensionParent: "resource://gre/modules/ExtensionParent.sys.mjs",
+});
+
 const EXT_POPUP_MAX_WIDTH = 800;
 const EXT_POPUP_MAX_HEIGHT = 600;
 const EXT_POPUP_MIN_WIDTH = 160;
@@ -418,5 +422,6 @@ function updateExtensionPopup(windowId, { width, height } = {}) {
 window.openExtensionPopup = openExtensionPopup;
 window.closeExtensionPopup = closeExtensionPopup;
 window.isExtensionPopupOpen = isExtensionPopupOpen;
+window.isExtensionPopupBrowser = isExtensionPopupBrowser;
 window.getExtensionPopupInfo = getExtensionPopupInfo;
 window.updateExtensionPopup = updateExtensionPopup;

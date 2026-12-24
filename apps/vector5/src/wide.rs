@@ -2,32 +2,34 @@
 //! side over the address, the buttons beside it, what a page asks at the
 //! pointer, and the keys of a computer.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use denial_look::mobile::{GROUP_HEIGHT, TOUCH};
 use denial_look::{Appearance, INSET, Tween, ease_out_cubic, floating, lerp, lerp_rgb};
 use denial_look_gpui::input::press_anywhere;
-use denial_look_gpui::{Icon, color, icon, motion, solid};
+use denial_look_gpui::{Icon, color, icon, motion, say, solid};
 use gpui::{
-    Action, App, Bounds, BoxShadow, Context, Div, FontWeight, Hsla, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels,
-    ScrollEvent, SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
+    Action, AnyElement, App, Bounds, BoxShadow, Context, Div, FileDropEvent, FontWeight, Hsla,
+    IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path,
+    PathBuilder, Pixels, ScrollEvent, SharedString, Stateful, Task, Window, canvas, div, point,
+    prelude::*, px,
 };
 
 use crate::browser::{Browser, View};
-use crate::engine::List;
+use crate::engine::{List, Sharing};
 use crate::hover::{Glow, spinner};
 use crate::menu::Choice;
 use crate::sites;
 use crate::smooth::smooth;
 use crate::strip::Place;
 use crate::tabs::{Face, Tab};
+use crate::windows::Windows;
 
 /// The smallest window with these. A phone on its side is too low for them.
 const WIDE: f32 = 760.0;
 const HIGH: f32 = 600.0;
 /// The row of tabs, and a tab, which stands on the row's lower end.
-const STRIP: f32 = 44.0;
+pub(crate) const STRIP: f32 = 44.0;
 const TAB: f32 = 37.0;
 /// The tabs' distance from the window's edge.
 const EDGE: f32 = 12.0;
@@ -45,6 +47,8 @@ const ROUNDEST: f32 = 11.0;
 /// how large a pointer's buttons are.
 const TOOLBAR: f32 = 50.0;
 const CONTROL: f32 = 36.0;
+/// Between two of them.
+const GAP: f32 = 4.0;
 /// The address is no wider, and so much wider while it is typed in.
 const FIELD: f32 = 720.0;
 const TYPED: f32 = 72.0;
@@ -66,6 +70,8 @@ pub struct Load {
     began: Tween,
     /// Where it was as the page was there, and the way from there.
     ends: Option<(f32, Tween)>,
+    /// Brings the next frame while it hardly moves.
+    creeps: Task<()>,
 }
 
 impl Load {
@@ -82,6 +88,11 @@ impl Load {
         }
     }
 }
+
+/// A line slower than this much of the window in `CREEPS` is drawn that often,
+/// and not with every frame.
+const HARDLY: f32 = 0.002;
+const CREEPS: Duration = Duration::from_millis(33);
 
 /// What a key does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -179,7 +190,7 @@ impl Browser {
 
     /// How high the bar is, with the gap over a phone's.
     pub(crate) fn bar_height(&self) -> f32 {
-        if self.wide {
+        if self.wide && self.app.is_none() {
             STRIP + self.toolbar()
         } else {
             INSET + GROUP_HEIGHT
@@ -201,6 +212,16 @@ impl Browser {
 
     pub(crate) fn key(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
         let on_page = self.view == View::Page;
+        // An app has one page, of one size.
+        let apps = matches!(
+            key.0,
+            Does::Choice(Choice::Reload | Choice::Find | Choice::Back | Choice::Forward)
+                | Does::CloseTab
+                | Does::Fullscreen
+        );
+        if self.app.is_some() && !apps {
+            return;
+        }
         match key.0 {
             Does::Choice(Choice::Reload | Choice::Star | Choice::Find | Choice::Back)
                 if !on_page => {}
@@ -248,9 +269,10 @@ impl Browser {
     }
 
     /// Goes to a tab without the zoom from its card.
-    fn switch(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn switch(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.close_extension_popup();
-        if self.current == id && self.view == View::Page {
+        let screen = self.has_screen_tabs() && matches!(self.view, View::Settings | View::List);
+        if self.current == id && (self.view == View::Page || screen) {
             return;
         }
         self.ask_picture();
@@ -260,10 +282,13 @@ impl Browser {
     }
 
     /// Moves what moves in the bar on to this frame.
-    pub(crate) fn advance_header(&mut self, window: &mut Window) {
-        if !self.wide {
+    pub(crate) fn advance_header(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app.is_some() {
             self.load = None;
             return;
+        }
+        if !self.wide {
+            return self.advance_load(window, cx);
         }
         let now = Instant::now();
         let room = self.across - 2.0 * EDGE - NEW - NEW_GAP;
@@ -282,7 +307,13 @@ impl Browser {
         }
         self.typed.advance(now);
         moving |= !self.typed.at_rest();
+        motion::drive(window, moving);
+        self.advance_load(window, cx);
+    }
 
+    /// Moves on what says that the page loads.
+    fn advance_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
         let loading = self
             .current_tab()
             .is_some_and(|tab| tab.loading && !tab.at_home);
@@ -305,16 +336,22 @@ impl Browser {
                 tab: self.current,
                 began: self.look.tween(LOADS),
                 ends: None,
+                creeps: Task::ready(()),
             });
         }
-        if let Some(load) = &self.load {
+        if let Some(load) = &mut self.load {
             match &load.ends {
-                None => moving |= load.began.running(now),
-                Some((_, ends)) if ends.running(now) => moving = true,
-                Some(_) => self.load = None,
+                None if !load.began.running(now) => {}
+                None if load.at(now + CREEPS).0 - load.at(now).0 < HARDLY => {
+                    load.creeps = cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(CREEPS).await;
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
+                Some((_, ends)) if !ends.running(now) => self.load = None,
+                _ => motion::drive(window, true),
             }
         }
-        motion::drive(window, moving);
     }
 
     /// What the row of tabs is on: in dark the window's own backing, as deep as
@@ -414,6 +451,27 @@ impl Browser {
             .children(self.load_line())
     }
 
+    /// The address on a phone fills up while its page loads.
+    pub(crate) fn load_fill(&self) -> Option<Div> {
+        let (at, clear) = self.load.as_ref()?.at(Instant::now());
+        let accent = self.look.accent_text;
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(gpui::relative(at))
+                .rounded(self.control_radius())
+                .opacity(clear)
+                .bg(gpui::linear_gradient(
+                    90.,
+                    gpui::linear_color_stop(color(accent, 0.08), 0.),
+                    gpui::linear_color_stop(color(accent, 0.30), 1.),
+                )),
+        )
+    }
+
     fn load_line(&self) -> Option<Div> {
         let shown = self.view == View::Page || self.view == View::Home;
         let (at, clear) = self.load.as_ref().filter(|_| shown)?.at(Instant::now());
@@ -503,7 +561,7 @@ impl Browser {
                     solid(self.look.palette.foreground),
                 )),
             )
-            .children(strip.dragging().then(|| Self::watch_drag(cx)))
+            .children((strip.dragging() || Windows::carrying(cx)).then(|| Self::watch_drag(cx)))
     }
 
     fn open_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -518,11 +576,22 @@ impl Browser {
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
-                let dropping = browser.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                let (dropping, ending) = (browser.clone(), browser.clone());
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase.capture() {
-                        let _ = browser.update(cx, |this, cx| this.drag_tab(event, cx));
+                        let _ = browser.update(cx, |this, cx| this.drag_tab(event, window, cx));
                     }
+                });
+                // The system's drag, which `carry` starts.
+                window.on_mouse_event(move |event: &FileDropEvent, phase, window, cx| {
+                    if !phase.capture() {
+                        return;
+                    }
+                    let _ = ending.update(cx, |this, cx| match event {
+                        FileDropEvent::Exited => this.carry_off(window, cx),
+                        FileDropEvent::Ended => this.end_carry(window, cx),
+                        _ => {}
+                    });
                 });
                 window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
                     if phase.capture() {
@@ -538,10 +607,24 @@ impl Browser {
         .size_0()
     }
 
-    fn drag_tab(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn drag_tab(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+        let y = y - self.status_top;
+        // How far from the row the pointer is.
+        let off = (-y).max(y - STRIP).max(-x).max(x - self.across);
         if event.pressed_button != Some(MouseButton::Left) {
             self.strip.drop();
-        } else if let Some((id, to)) = self.strip.drag(f32::from(event.position.x) - EDGE)
+        } else if Windows::carries_other(window, cx) {
+            if off <= 0.0 {
+                self.take_over(x - EDGE, window, cx);
+            }
+        } else if self.tab_is_away() {
+            if off <= 0.0 {
+                self.put_back(x - EDGE, window, cx);
+            }
+        } else if self.carry(off, window, cx) {
+            // It is out of the row.
+        } else if let Some((id, to)) = self.strip.drag(x - EDGE)
             && let Some(from) = self.tabs.iter().position(|tab| tab.id == id)
             && from != to
         {
@@ -629,13 +712,17 @@ impl Browser {
                     .gap(px(9.))
                     .pl(px(12.))
                     .pr(px(CROSS_ZONE - CROSS))
-                    .child(if place.face.loading {
+                    .child(if let Some(sharing) = place.face.sharing {
+                        icon(sharing.face().1, px(FACE), solid(self.look.accent_text))
+                            .into_any_element()
+                    } else if place.face.loading {
                         div()
                             .flex_none()
                             .size(px(FACE))
                             .child(spinner(px(FACE), solid(self.look.accent_text)))
+                            .into_any_element()
                     } else {
-                        self.face(&place.face, FACE)
+                        self.face(&place.face, FACE).into_any_element()
                     })
                     .child(
                         div()
@@ -672,6 +759,13 @@ impl Browser {
                         this.close_tab(id, window, cx)
                     }),
                 )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_tab_menu(id, f32::from(event.position.x), cx);
+                    }),
+                )
                 .map(|tab| {
                     if !desk {
                         // A finger that goes on scrolls.
@@ -689,6 +783,7 @@ impl Browser {
                             }
                             this.switch(id, window, cx);
                             this.strip.take(id, x);
+                            this.carried = None;
                             cx.notify();
                         }),
                     )
@@ -707,10 +802,10 @@ impl Browser {
             .justify_center()
             .rounded(radius);
         if face.at_home || face.private {
-            let glyph = if face.private {
-                Icon::Private
-            } else {
-                Icon::Home
+            let glyph = match face.screen {
+                Some(screen) => screen.choice().face().1,
+                None if face.private => Icon::Private,
+                None => Icon::Home,
             };
             return tile.child(icon(
                 glyph,
@@ -736,21 +831,33 @@ impl Browser {
 
     /// The buttons, and the address in the middle between them.
     pub(crate) fn address_row(&self, view: View, tab: &Tab, cx: &mut Context<Self>) -> Div {
+        let middle = self.address(view, tab, cx).into_any_element();
+        self.toolbar_row(self.page_buttons(view, cx), middle, cx)
+    }
+
+    fn toolbar_row(
+        &self,
+        buttons: Vec<Stateful<Div>>,
+        middle: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let desk = self.desk();
-        let gap = 4.0;
-        let side = 3.0 * self.control() + 2.0 * gap;
+        let side = 3.0 * self.control() + 2.0 * GAP;
         let end = div()
             .flex_none()
             .flex()
             .justify_end()
-            .gap(px(gap))
+            .gap(px(GAP))
             .when(desk, |end| {
-                end.w(px(side)).child(self.button(
-                    "downloads",
-                    Icon::Update,
-                    cx,
-                    |this, window, cx| this.choose(Choice::List(List::Downloads), window, cx),
-                ))
+                end.w(px(side))
+                    .child(
+                        self.button("extensions", Icon::Extension, cx, |this, _, _| {
+                            this.open_brief(List::Extensions)
+                        }),
+                    )
+                    .child(self.button("downloads", Icon::Update, cx, |this, _, _| {
+                        this.open_brief(List::Downloads)
+                    }))
             })
             .when(!desk, |end| end.child(self.tabs_button(cx)))
             .child(self.menu_button(cx));
@@ -765,8 +872,8 @@ impl Browser {
                     .flex_none()
                     .w(px(side))
                     .flex()
-                    .gap(px(gap))
-                    .children(self.page_buttons(view, cx)),
+                    .gap(px(GAP))
+                    .children(buttons),
             )
             .child(
                 div()
@@ -774,9 +881,51 @@ impl Browser {
                     .min_w_0()
                     .flex()
                     .justify_center()
-                    .child(self.address(view, tab, cx)),
+                    .child(middle),
             )
             .child(end)
+    }
+
+    /// The same for a tab with the settings or a list: no page's buttons, and
+    /// the search in the list.
+    pub(crate) fn screen_row(
+        &self,
+        view: View,
+        row: Div,
+        field: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let search = self.listed.as_ref().filter(|_| view == View::List);
+        let middle = match search.map(|listed| listed.search.clone()) {
+            Some(search) => {
+                let secondary = solid(self.look.palette.secondary);
+                let field = press_anywhere(field, &search).id("list-search");
+                field
+                    .when(self.desk(), |field| {
+                        self.hovers(field.flex_none().w_full().max_w(px(FIELD)))
+                    })
+                    .child(icon(Icon::Search, px(18.), secondary))
+                    .child(div().flex_1().min_w_0().child(search))
+                    .into_any_element()
+            }
+            None => div()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(say("Settings"))
+                .into_any_element(),
+        };
+        if self.wide {
+            return self.toolbar_row(Vec::new(), middle, cx);
+        }
+        row.child(div().flex_1().min_w_0().flex().px(px(4.)).child(middle))
+            .child(self.tabs_button(cx))
+            .child(self.menu_button(cx))
+    }
+
+    /// How far the button of a list is from the window's right end.
+    pub(crate) fn beside_menu(&self, list: List) -> f32 {
+        let after = if list == List::Extensions { 2.0 } else { 1.0 };
+        8.0 + after * (self.control() + GAP)
     }
 
     fn address(&self, view: View, tab: &Tab, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -824,7 +973,14 @@ impl Browser {
         };
         field
             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)))
-            .child(icon(kind, px(16.), secondary))
+            .pl(px(6.))
+            .gap(px(3.))
+            .child(
+                self.press("site", cx, Self::show_site)
+                    .size(px(28.))
+                    .child(icon(kind, px(16.), secondary)),
+            )
+            .children(tab.sharing.map(|sharing| self.shares(sharing, cx)))
             .child(
                 div()
                     .flex_1()
@@ -847,11 +1003,37 @@ impl Browser {
                             .child(tab.path.clone()),
                     ),
             )
-            .children((tab.zoom != 100 || self.zoom_said.is_some()).then(|| self.zoomed(tab, cx)))
+            .children((tab.zoomed || self.zoom_said.is_some()).then(|| self.zoomed(tab, cx)))
             .children(
                 (!self.phone && (tab.pip || tab.pip_available)).then(|| self.pip_button(tab, cx)),
             )
             .child(self.star(tab, cx))
+    }
+
+    /// Shows what there is to know of the page's website, under the address.
+    fn show_site(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = window.mouse_position().x;
+        self.own_at = Some(point(at, px(self.page_top() + 2.0)));
+        self.choose(Choice::Site, window, cx);
+    }
+
+    /// What the page gets of the device, in the address. A click shows how to
+    /// take it back.
+    fn shares(&self, sharing: Sharing, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (label, glyph) = sharing.face();
+        let accent = self.look.accent_text;
+        self.press("shares", cx, Self::show_site)
+            .w_auto()
+            .h(px(24.))
+            .px(px(9.))
+            .mr(px(5.))
+            .gap(px(6.))
+            .rounded(px(12.))
+            .bg(color(accent, 0.16))
+            .text_size(px(12.5))
+            .text_color(solid(accent))
+            .child(icon(glyph, px(14.), solid(accent)))
+            .child(say(label))
     }
 
     /// How large the page is, in the address. A click makes it as it was.
@@ -1021,6 +1203,7 @@ mod tests {
             tab: 1,
             began: look.tween(LOADS),
             ends: None,
+            creeps: Task::ready(()),
         };
         let (soon, _) = load.at(now + Duration::from_millis(500));
         let (later, _) = load.at(now + Duration::from_secs(60));
