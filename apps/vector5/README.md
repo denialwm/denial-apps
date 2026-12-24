@@ -49,9 +49,9 @@ to `~/.local/share/vector5`.
 - **Private tabs**: a tab whose history, cookies and searches go with it.
 - **Links**: other apps' open here once it is the default browser, and links
   for other apps go to them.
-- **Settings**: the search engine, strict tracking protection, only secure
-  pages, and clearing the browsing data. Firefox keeps them; the screen asks
-  it and shows what it answers.
+- **Settings**: the search engine (including custom search engines with `%s`),
+  strict tracking protection, only secure pages, and clearing the browsing
+  data. Firefox keeps them; the screen asks it and shows what it answers.
 - **Typing an address**: what goes with it shows under it, and nothing before
   something is typed. First the visited websites whose name starts with it, up
   to four, the most visited first (`firefox/content/suggest.js`). Each opens

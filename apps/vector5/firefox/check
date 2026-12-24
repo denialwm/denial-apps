@@ -45,6 +45,25 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
             raise SystemExit("Firefox left")
 
         do({"cmd": "settings"}, "settings")
+        added = do(
+            {"cmd": "addEngine", "name": "Example", "url": "https://example.com/search?q=%s"},
+            "settings",
+            engine="Example",
+        )
+        assert {"name": "Example", "url": "https://example.com/search?q=%s"} in added["engines"]
+        edited = do(
+            {
+                "cmd": "editEngine",
+                "was": "Example",
+                "name": "Example Two",
+                "url": "https://example.org/?q=%s",
+            },
+            "settings",
+            engine="Example Two",
+        )
+        assert {"name": "Example Two", "url": "https://example.org/?q=%s"} in edited["engines"]
+        removed = do({"cmd": "removeEngine", "name": "Example Two"}, "settings")
+        assert all(one["name"] != "Example Two" for one in removed["engines"])
         do({"cmd": "load", "tab": 1, "text": PAGE}, "title", tab=1, title="Hello")
         do({"cmd": "select", "tab": 1}, "shown", tab=1)
         do({"cmd": "find", "tab": 1, "text": "word"}, "found", tab=1)

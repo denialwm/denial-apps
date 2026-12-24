@@ -134,9 +134,17 @@ pub enum Event {
     Stopped,
 }
 
+/// One search engine Firefox knows. `url` is present for custom engines added
+/// by the user, with `%s` where the search words go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchEngine {
+    pub name: SharedString,
+    pub url: Option<SharedString>,
+}
+
 /// The settings, which Firefox keeps.
 pub struct Settings {
-    pub engines: Vec<SharedString>,
+    pub engines: Vec<SearchEngine>,
     pub engine: SharedString,
     /// Strict tracking protection.
     pub strict: bool,
@@ -454,6 +462,23 @@ impl Engine {
         self.send(json!({ "cmd": "set", "name": name, "value": value.into() }));
     }
 
+    /// Adds a custom search engine and makes it the default; the settings come
+    /// back as they are then.
+    pub fn add_engine(&self, name: &str, url: &str) {
+        self.send(json!({ "cmd": "addEngine", "name": name, "url": url }));
+    }
+
+    /// Updates an existing custom search engine; the settings come back as they
+    /// are then.
+    pub fn edit_engine(&self, was: &str, name: &str, url: &str) {
+        self.send(json!({ "cmd": "editEngine", "was": was, "name": name, "url": url }));
+    }
+
+    /// Removes a custom search engine; the settings come back as they are then.
+    pub fn remove_engine(&self, name: &str) {
+        self.send(json!({ "cmd": "removeEngine", "name": name }));
+    }
+
     /// Shows a list with `text` in its rows, and follows it: `Event::List`.
     /// None is followed after `None`.
     pub fn list(&self, list: Option<List>, text: &str) {
@@ -700,7 +725,19 @@ fn parse(line: &str) -> Option<Event> {
             engines: value["engines"]
                 .as_array()?
                 .iter()
-                .filter_map(|engine| Some(engine.as_str()?.to_owned().into()))
+                .filter_map(|engine| {
+                    if let Some(name) = engine.as_str() {
+                        Some(SearchEngine {
+                            name: name.to_owned().into(),
+                            url: None,
+                        })
+                    } else {
+                        Some(SearchEngine {
+                            name: engine["name"].as_str()?.to_owned().into(),
+                            url: engine["url"].as_str().map(|url| url.to_owned().into()),
+                        })
+                    }
+                })
                 .collect(),
             engine: text("engine")?.into(),
             strict: on("strict")?,
@@ -908,11 +945,16 @@ mod tests {
         ));
         assert!(matches!(
             parse(
-                r#"{"event":"settings","engines":["A","B"],"engine":"B","strict":false,
-                "httpsOnly":true,"version":"1.0"}"#
+                r#"{"event":"settings","engines":["A",{"name":"B","url":"https://b.c/?q=%s"}],
+                "engine":"B","strict":false,"httpsOnly":true,"version":"1.0"}"#
             ),
             Some(Event::Settings(Settings { engines, engine, https_only: true, .. }))
-                if engines.len() == 2 && engine == "B"
+                if engines.len() == 2
+                    && engines[0].name == "A"
+                    && engines[0].url.is_none()
+                    && engines[1].name == "B"
+                    && engines[1].url.as_deref() == Some("https://b.c/?q=%s")
+                    && engine == "B"
         ));
         assert!(matches!(
             parse(

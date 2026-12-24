@@ -18,7 +18,9 @@
  *      {cmd: "hold", tab, value} (it is closed for now, or is not after all),
  *      {cmd: "back" | "forward" | "reload" | "stop", tab},
  *      {cmd: "preview", tab, path, scale},
- *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"},
+ *      {cmd: "settings"}, {cmd: "set", name, value},
+ *      {cmd: "addEngine", name, url}, {cmd: "editEngine", was, name, url},
+ *      {cmd: "removeEngine", name}, {cmd: "clear"},
  *      {cmd: "answer", ...} (see asks.js),
  *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js,
  *      glass.js, suggest.js, tools.js and zoom.js
@@ -78,6 +80,9 @@ ChromeUtils.defineESModuleGetters(this, {
   E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SearchService: "moz-src:///toolkit/components/search/SearchService.sys.mjs",
+  SearchUtils: "moz-src:///toolkit/components/search/SearchUtils.sys.mjs",
+  UserSearchEngine:
+    "moz-src:///toolkit/components/search/UserSearchEngine.sys.mjs",
 });
 ChromeUtils.defineESModuleGetters(lazy, {
   ContentBlockingPrefs:
@@ -220,6 +225,18 @@ async function command(message) {
       break;
     case "set":
       await set(name, value);
+      await sendSettings();
+      break;
+    case "addEngine":
+      await addEngine(name, message.url);
+      await sendSettings();
+      break;
+    case "editEngine":
+      await editEngine(message.was, name, message.url);
+      await sendSettings();
+      break;
+    case "removeEngine":
+      await removeEngine(name);
       await sendSettings();
       break;
     case "leaveFullscreen":
@@ -504,17 +521,78 @@ const SETTINGS = {
   httpsOnly: "dom.security.https_only_mode",
 };
 
+function engineUrl(engine) {
+  if (!(engine instanceof UserSearchEngine)) {
+    return null;
+  }
+  const url = engine.getURLOfType(SearchUtils.URL_TYPE.SEARCH);
+  return url ? url.template.replaceAll("{searchTerms}", "%s") : "";
+}
+
 async function sendSettings() {
   await SearchService.init();
   const engines = await SearchService.getVisibleEngines();
   control.send({
     event: "settings",
-    engines: engines.map(engine => engine.name),
+    engines: engines.map(engine => ({
+      name: engine.name,
+      url: engineUrl(engine),
+    })),
     engine: SearchService.defaultEngine.name,
     strict: Services.prefs.getStringPref(SETTINGS.strict, "") == "strict",
     httpsOnly: Services.prefs.getBoolPref(SETTINGS.httpsOnly),
     version: Services.appinfo.version,
   });
+}
+
+async function addEngine(name, url) {
+  await SearchService.init();
+  const template = url.replaceAll("%s", "{searchTerms}");
+  try {
+    const engine = await SearchService.addUserEngine({ name, url: template });
+    await SearchService.setDefault(engine, SearchService.CHANGE_REASON.USER);
+  } catch (error) {
+    console.error("addEngine:", error);
+    notice("The search engine could not be added");
+  }
+}
+
+async function editEngine(was, name, url) {
+  await SearchService.init();
+  const engines = await SearchService.getVisibleEngines();
+  const engine = engines.find(
+    one => one instanceof UserSearchEngine && one.name == was
+  );
+  if (!engine) {
+    return;
+  }
+  const template = url.replaceAll("%s", "{searchTerms}");
+  try {
+    if (name != engine.name && !engine.rename(name)) {
+      notice("The search engine could not be saved");
+      return;
+    }
+    const prev = engine.getURLOfType(SearchUtils.URL_TYPE.SEARCH)?.template;
+    if (template != prev) {
+      engine.changeUrl(SearchUtils.URL_TYPE.SEARCH, template, null);
+      engine.updateFavicon();
+    }
+  } catch (error) {
+    console.error("editEngine:", error);
+    notice("The search engine could not be saved");
+  }
+}
+
+async function removeEngine(name) {
+  await SearchService.init();
+  const engines = await SearchService.getVisibleEngines();
+  const engine = engines.find(
+    one => one instanceof UserSearchEngine && one.name == name
+  );
+  if (!engine) {
+    return;
+  }
+  await SearchService.removeEngine(engine, SearchService.CHANGE_REASON.USER);
 }
 
 async function set(name, value) {

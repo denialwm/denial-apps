@@ -24,6 +24,24 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Reload", "重新加载"),
     ("Stop", "停止"),
     ("Search engine", "搜索引擎"),
+    ("Add search engine", "添加搜索引擎"),
+    ("Edit search engine", "编辑搜索引擎"),
+    ("Search URL", "搜索网址"),
+    (
+        "Put %s where the search words go, as in https://example.com/search?q=%s",
+        "用 %s 代替搜索词，例如 https://example.com/search?q=%s",
+    ),
+    ("Enter a name", "请输入名称"),
+    (
+        "A search engine with that name already exists",
+        "已存在同名搜索引擎",
+    ),
+    (
+        "Include %s where the search words go",
+        "请在搜索词的位置包含 %s",
+    ),
+    ("The search engine could not be added", "无法添加此搜索引擎"),
+    ("The search engine could not be saved", "无法保存此搜索引擎"),
     ("Privacy", "隐私"),
     ("Strict tracking protection", "严格跟踪保护"),
     (
