@@ -66,6 +66,8 @@ pub struct Tray {
     tiles: Vec<Choice>,
     /// The page is a computer's, or none where that is no choice.
     desktop: Option<bool>,
+    /// The page's website can be an app.
+    add: bool,
     /// What the last closed tab was.
     closed: Option<SharedString>,
 }
@@ -77,6 +79,7 @@ pub struct Offer {
     pub buttons: Vec<(Choice, bool)>,
     pub tiles: Vec<Choice>,
     pub desktop: Option<bool>,
+    pub add: bool,
     pub closed: Option<SharedString>,
 }
 
@@ -96,6 +99,7 @@ impl Tray {
             buttons: offer.buttons,
             tiles: offer.tiles,
             desktop: offer.desktop,
+            add: offer.add,
             closed: offer.closed,
         }
     }
@@ -341,6 +345,11 @@ impl Browser {
             let row = line(choice, Icon::Computer, "Desktop site", None).child(self.toggle(on));
             part(last, div().child(row))
         });
+        let add = tray.add.then(|| {
+            let (label, glyph) = Choice::AddToHome.face();
+            let row = line(Choice::AddToHome, glyph, label, None);
+            part(last, div().child(row))
+        });
         let closed = tray.closed.clone().map(|name| {
             let row = line(Choice::Reopen, Icon::Retry, "Reopen closed tab", Some(name));
             part(last, div().child(row))
@@ -375,6 +384,7 @@ impl Browser {
                     .children(buttons)
                     .child(grid)
                     .children(desktop)
+                    .children(add)
                     .children(closed),
             );
         modal_layer(motion::DIM_ALPHA * up)

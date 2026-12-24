@@ -60,25 +60,7 @@ function setDesktop(browser, on) {
   browser.browsingContext.forceDesktopViewport = on;
 }
 
-let toolHooksInstalled = false;
 let contentAreaUtilsLoaded = false;
-
-/** Installs the context menu hook after the control socket connects. */
-function installToolHooks() {
-  if (toolHooksInstalled) {
-    return;
-  }
-  toolHooksInstalled = true;
-  const { ContextMenuParent } = ChromeUtils.importESModule(
-    "resource:///actors/ContextMenuParent.sys.mjs"
-  );
-  ContextMenuParent.prototype.receiveMessage = function ({ data }) {
-    const browser = this.browsingContext.top.embedderElement;
-    if (gBrowser.selectedBrowser == browser) {
-      held(browser, this.manager, data).catch(console.error);
-    }
-  };
-}
 
 function loadSaveURL() {
   if (!contentAreaUtilsLoaded) {
@@ -211,10 +193,6 @@ async function held(browser, page, { context, ...data }) {
 
 // Links for other apps, such as a telephone number.
 
-const { nsContentDispatchChooser } = ChromeUtils.importESModule(
-  "resource://gre/modules/ContentDispatchChooser.sys.mjs"
-);
-
 /** Firefox says nothing of links it knows no app for: have it know these. */
 function knowAndroidLinks() {
   const service = Cc["@mozilla.org/uriloader/handler-service;1"].getService(
@@ -253,13 +231,7 @@ function insteadOf(uri) {
   return page || (scheme && `${scheme}:${address}`);
 }
 
-nsContentDispatchChooser.prototype.handleURI = async function (
-  handler,
-  uri,
-  principal,
-  browsingContext
-) {
-  const browser = browsingContext?.top.embedderElement ?? gBrowser.selectedBrowser;
+async function openOutside(browser, uri, principal) {
   const instead = insteadOf(uri);
   if (instead) {
     uri = Services.io.newURI(instead);
@@ -280,7 +252,7 @@ nsContentDispatchChooser.prototype.handleURI = async function (
   if ((await answer)?.button === 0) {
     launch(uri.spec);
   }
-};
+}
 
 function opensOutside(scheme) {
   return Cc["@mozilla.org/uriloader/external-protocol-service;1"]

@@ -39,6 +39,10 @@ pub enum Choice {
     Find,
     DesktopSite,
     PhoneSite,
+    /// The page's website becomes an app: on a phone's home, or among a
+    /// computer's apps.
+    AddToHome,
+    AddToApps,
     Settings,
 }
 
@@ -63,6 +67,8 @@ impl Choice {
             Choice::Find => ("Find in page", Icon::Search),
             Choice::DesktopSite => ("Desktop site", Icon::Computer),
             Choice::PhoneSite => ("Phone site", Icon::Phone),
+            Choice::AddToHome => ("Add to home", Icon::Home),
+            Choice::AddToApps => ("Add to apps", Icon::Apps),
             Choice::Settings => ("Settings", Icon::Settings),
         }
     }

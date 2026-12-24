@@ -56,6 +56,10 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Clear", "清除"),
     ("About", "关于"),
     (
+        "Firefox has stopped. Open the app again.",
+        "Firefox 已停止运行，请重新打开应用。",
+    ),
+    (
         "Firefox has stopped. Open the browser again.",
         "Firefox 已停止运行，请重新打开浏览器。",
     ),
@@ -159,6 +163,12 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("In private tabs too", "也用于隐私标签页"),
     ("Not in private tabs", "不用于隐私标签页"),
     ("Remove", "移除"),
+    ("Add to home", "添加到主屏幕"),
+    ("Add to apps", "添加到应用"),
+    ("Added to home", "已添加到主屏幕"),
+    ("Added to your apps", "已添加到你的应用"),
+    ("The website could not be added", "无法添加此网站"),
+    ("The page has stopped", "网页已停止运行"),
     ("The extension did not download", "扩展下载失败"),
     ("The extension could not be added", "无法添加此扩展"),
     ("This site wants to add an extension", "此网站想要添加扩展"),

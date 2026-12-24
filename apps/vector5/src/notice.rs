@@ -34,6 +34,8 @@ pub enum Act {
     Undo,
     /// Brings back the shortcut that was removed.
     Shortcut,
+    /// Opens the web app that was added.
+    WebApp,
     Nothing,
 }
 

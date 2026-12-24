@@ -38,6 +38,8 @@ pub struct Tab {
     pub private: bool,
     /// It is an extension's popup, gone for good once closed.
     pub popup: bool,
+    /// It is a web app's, and its page is another website's.
+    pub outside: bool,
     /// It asks for the pages of a computer.
     pub desktop: bool,
     /// Its page is a bookmark.
@@ -97,6 +99,7 @@ impl Tab {
             loading: false,
             private: false,
             popup: false,
+            outside: false,
             desktop: false,
             starred: false,
             zoom: 100,

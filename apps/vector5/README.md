@@ -36,6 +36,14 @@ to `~/.local/share/vector5`.
   find in page, new tab, private tab, the lists below, settings, desktop site
   and the tab that was closed last. In a wide window it is a menu under the
   button.
+- **Websites as apps** (`src/web_app.rs`, `src/app_view.rs`): "Add to home" in
+  the menu ("Add to apps" on a computer) gives the website an icon of its own
+  beside the other apps, after asking what it is to be called. It opens in a
+  window of its own with nothing over the page, at one size, signed in as the
+  browser is. Once the page is on another website, or in a window the website
+  opened, such as one to sign in, a slim bar says where it is, goes back and
+  opens it in the browser. A link that asks for a new tab on another website
+  opens in the browser. Holding the icon removes it.
 - **Lists**: bookmarks, history, downloads, passwords and extensions, each
   with a search. uBlock Origin is there from the first start on: Firefox gets it
   from Mozilla once (`firefox/policies.json`), and it can be turned off or
@@ -114,6 +122,21 @@ changed. `firefox/assemble` puts our files into it, in a second:
 
 Mozilla's names and its crash reporter and updater go out.
 
+A website that is an app is two files in `~/.local/share/vector5/web-apps/`, its
+name and start and its icon, and a desktop entry in
+`~/.local/share/applications/` that runs `vector5 --app=ID`; its action runs
+`vector5 --remove-app=ID`. Its name, start and icon are what its web manifest
+says, or else its title, the page and the icon it has for a phone's home screen
+(`firefox/content/webapp.js`). Its page is told that it is an app
+(`display-mode: standalone`) and that fingers do not zoom. One that is not made
+for a phone still zooms: it is too small to read otherwise.
+
+Every window is the same process over the same Firefox (`src/windows.rs`), so
+they share the sign-ins. Each has a window of Firefox's with a socket of its own,
+whose name is the title that `src/page.rs` knows it by. What Firefox has only one
+of for all of them, `firefox/content/DenialHooks.sys.mjs` passes on to the window
+the page is in. Firefox leaves with the last window.
+
 `src/page.rs` is the display Firefox connects to. It passes what Firefox asks
 for on to Denial over GPUI's own connection, object for object, so buffers,
 touches, keys and text input go straight through and nothing is copied. Only
@@ -147,8 +170,8 @@ answered: without that it draws on the CPU.
 The keyboard comes up for a finger on a field, never for a tab being shown
 again: showing a tab takes the focus out of its page.
 
-As the window closes the display stays until Firefox has written its profile
-down and left (`Browser::close`), since Firefox crashes without one. A browser
+As the last window closes the display stays until Firefox has written its profile
+down and left (`Windows::closed`), since Firefox crashes without one. A browser
 opened in that moment waits for it.
 
 Not there yet: DRM videos on phones, picture in picture, and sync with other

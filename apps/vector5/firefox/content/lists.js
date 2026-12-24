@@ -107,10 +107,15 @@ const downloads = {
       maxHistoryResults: MOST,
     });
     let ready = false;
-    await this.list.addView({
+    const view = {
       onDownloadAdded: download => {
         // A failed one of the last time is stopped already.
-        if (ready && !download.stopped) {
+        // One of our windows tells of it.
+        if (
+          ready &&
+          !download.stopped &&
+          DenialHooks.current() == window
+        ) {
           this.watched.add(download);
           notice(`Downloading ${this.nameOf(download)}`, "Show", () =>
             control.send({ event: "show", list: "downloads" })
@@ -126,7 +131,9 @@ const downloads = {
         listChanged("downloads");
       },
       onDownloadRemoved: () => listChanged("downloads"),
-    });
+    };
+    await this.list.addView(view);
+    window.addEventListener("unload", () => this.list.removeView(view));
     ready = true;
   },
 

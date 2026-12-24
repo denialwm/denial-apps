@@ -176,7 +176,7 @@ impl Browser {
 
     /// How high the bar is, with the gap over a phone's.
     pub(crate) fn bar_height(&self) -> f32 {
-        if self.wide {
+        if self.wide && self.app.is_none() {
             STRIP + self.toolbar()
         } else {
             INSET + GROUP_HEIGHT
@@ -198,6 +198,16 @@ impl Browser {
 
     pub(crate) fn key(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
         let on_page = self.view == View::Page;
+        // An app has one page, of one size.
+        let apps = matches!(
+            key.0,
+            Does::Choice(Choice::Reload | Choice::Find | Choice::Back | Choice::Forward)
+                | Does::CloseTab
+                | Does::Fullscreen
+        );
+        if self.app.is_some() && !apps {
+            return;
+        }
         match key.0 {
             Does::Choice(Choice::Reload | Choice::Star | Choice::Find | Choice::Back)
                 if !on_page => {}
@@ -250,7 +260,7 @@ impl Browser {
 
     /// Moves what moves in the bar on to this frame.
     pub(crate) fn advance_header(&mut self, window: &mut Window) {
-        if !self.wide {
+        if !self.wide || self.app.is_some() {
             self.load = None;
             return;
         }

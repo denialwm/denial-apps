@@ -155,25 +155,37 @@ const TILE = 144;
 /** How long a site has to answer. */
 const SITE_WITHIN = 10000;
 
+async function getFrom(at) {
+  const answer = await fetch(at, {
+    credentials: "omit",
+    signal: AbortSignal.timeout(SITE_WITHIN),
+  });
+  if (!answer.ok) {
+    throw new Error(`${at}: ${answer.status}`);
+  }
+  return answer;
+}
+
+/** The picture at an address, as one that has all of it. */
+async function pictureFrom(at) {
+  const bytes = await (await getFrom(at)).blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(bytes);
+  });
+}
+
 /**
- * Finds the icon of the website at an address: what it has for a phone's home
- * screen, which fills a tile, or else its largest other one.
+ * Where the icons of the website at an address are, the best first: what it has
+ * for a phone's home screen, which fills a tile, or else its largest other one.
  */
-async function sendSiteIcon(url) {
-  const get = async at => {
-    const answer = await fetch(at, {
-      credentials: "omit",
-      signal: AbortSignal.timeout(SITE_WITHIN),
-    });
-    if (!answer.ok) {
-      throw new Error(`${at}: ${answer.status}`);
-    }
-    return answer;
-  };
+async function iconsOf(url) {
   let icons = [];
   let base = url;
   try {
-    const page = await get(url);
+    const page = await getFrom(url);
     base = page.url;
     const links = new DOMParser()
       .parseFromString(await page.text(), "text/html")
@@ -193,18 +205,16 @@ async function sendSiteIcon(url) {
   } catch (error) {
     console.error(error);
   }
-  icons.push({ at: new URL("/apple-touch-icon.png", base).href });
-  icons.push({ at: new URL("/favicon.ico", base).href });
-  for (const { at } of icons) {
+  icons.push({ worth: 1, at: new URL("/apple-touch-icon.png", base).href });
+  icons.push({ worth: 0, at: new URL("/favicon.ico", base).href });
+  return icons;
+}
+
+async function sendSiteIcon(url) {
+  for (const { at } of await iconsOf(url)) {
     try {
-      const bytes = await (await get(at)).blob();
-      const data = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(bytes);
-      });
-      control.send({ event: "siteIcon", url, ...(await pictureOf(data, TILE)) });
+      const picture = await pictureOf(await pictureFrom(at), TILE);
+      control.send({ event: "siteIcon", url, ...picture });
       return;
     } catch (error) {
       console.error(error);

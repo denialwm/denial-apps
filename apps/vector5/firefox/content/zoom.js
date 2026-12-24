@@ -29,7 +29,8 @@ function setZoom(browser, zoomed, asked = false) {
 
 /** Makes a page larger or smaller, by one of Firefox's own steps. */
 function zoom(browser, by) {
-  if (!browser) {
+  // An app stays as it is: its website has the size it has in the browser.
+  if (!browser || window.denialApp) {
     return;
   }
   const now = browser.fullZoom;

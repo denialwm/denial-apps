@@ -6,16 +6,22 @@
 
 /* global windowTracker */
 
-// Extensions see the window of Denial's browser as a browser's window. Its
-// `gBrowser` (gbrowser.js) has what they ask of one.
+// Extensions see the windows of Denial's browser as a browser's windows. Their
+// `gBrowser` (gbrowser.js) has what they ask of one. What they open goes to the
+// browser's own before a web app's.
 
 {
-  const TYPE = "navigator:denial";
+  const { DenialHooks } = ChromeUtils.importESModule(
+    "chrome://denial/content/DenialHooks.sys.mjs"
+  );
   const { isBrowserWindow } = windowTracker;
   const { topWindow, topNonPBWindow } = Object.getOwnPropertyDescriptors(
     Object.getPrototypeOf(Object.getPrototypeOf(windowTracker))
   );
-  const ours = () => Services.wm.getMostRecentWindow(TYPE);
+  const ours = () => DenialHooks.main();
+  const isOurs = window =>
+    window.document.documentElement.getAttribute("windowtype") ==
+    "navigator:denial";
   const { getTopNormalWindow } = windowTracker;
 
   // ext-browserAction.js comes when the first extension with a button does. The
@@ -29,12 +35,12 @@
       browserAction = type;
       const { openPopup, updateWindow } = type.prototype;
       type.prototype.updateWindow = function (window) {
-        if (window != ours()) {
+        if (!isOurs(window)) {
           updateWindow.call(this, window);
         }
       };
       type.prototype.openPopup = async function (window, ...args) {
-        if (window != ours()) {
+        if (!isOurs(window)) {
           await openPopup.call(this, window, ...args);
           return;
         }
@@ -49,10 +55,7 @@
   Object.defineProperties(windowTracker, {
     isBrowserWindow: {
       value(window) {
-        return (
-          window.document.documentElement.getAttribute("windowtype") == TYPE ||
-          isBrowserWindow.call(this, window)
-        );
+        return isOurs(window) || isBrowserWindow.call(this, window);
       },
     },
     topWindow: {

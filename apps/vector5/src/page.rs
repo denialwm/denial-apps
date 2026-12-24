@@ -12,12 +12,17 @@
 //! one transparent pixel away hides the page and everything under it at once.
 //! It lies over our window, or under it while something of ours has to come up
 //! over the page.
+//!
+//! One Firefox draws the pages of all our windows (`Screen`), each in a window
+//! of its own with the name of the `Page` it belongs to for a title.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -83,6 +88,9 @@ fn passed_on(name: &str) -> Option<&'static Interface> {
 /// what it shows, and Firefox draws no first frame without one.
 const HIDDEN_FRAME: Duration = Duration::from_millis(16);
 
+/// What the names of all pages start with.
+pub const NAME: &str = "vector5-";
+
 const MAXIMIZED: u32 = 1;
 const FULLSCREEN: u32 = 2;
 const ACTIVATED: u32 = 4;
@@ -97,11 +105,37 @@ pub struct Rect {
 }
 
 enum Command {
-    Place(Rect),
-    Show(bool),
+    /// A page in another window of ours.
+    Add(NewPlace),
+    /// These are for the page with that number.
+    Place(u64, Rect),
+    Show(u64, bool),
     /// Keys and text are for our window, not for Firefox.
-    KeepKeys(bool),
+    KeepKeys(u64, bool),
+    Remove(u64),
     Quit,
+}
+
+struct NewPlace {
+    id: u64,
+    name: String,
+    window: client::ObjectId,
+    rect: Rect,
+    stacking: Arc<OnceLock<Stacking>>,
+}
+
+/// The way to the display's thread.
+struct Link {
+    commands: Sender<Command>,
+    wake: UnixStream,
+}
+
+impl Link {
+    fn send(&self, command: Command) {
+        // Both fail only once the thread is gone, and has said why.
+        let _ = self.commands.send(command);
+        let _ = (&self.wake).write(&[0]);
+    }
 }
 
 /// The holder's place among our window's surfaces, once it has one.
@@ -112,12 +146,19 @@ struct Stacking {
     window: client::ObjectId,
 }
 
-/// The page's place in our window. Dropping it takes the page out of it,
-/// which has to happen before the window closes.
-pub struct Page {
-    commands: Sender<Command>,
-    wake: UnixStream,
+/// The display Firefox connects to. It has to stay until Firefox is gone.
+pub struct Screen {
+    link: Rc<Link>,
     thread: Option<JoinHandle<()>>,
+    pressed: Arc<Mutex<Pointed>>,
+    pages: Cell<u64>,
+}
+
+/// The page's place in one of our windows. Dropping it takes the page out of
+/// it.
+pub struct Page {
+    id: u64,
+    link: Rc<Link>,
     placed: Rect,
     shown: bool,
     stacking: Arc<OnceLock<Stacking>>,
@@ -127,24 +168,17 @@ pub struct Page {
     pressed: Arc<Mutex<Pointed>>,
 }
 
-/// Where the pointer or a finger was last, on the page, or none where that
-/// was not on the page.
+/// Where the pointer or a finger was last, on a page, or none where that was
+/// not on one.
 type Pointed = Option<(f64, f64)>;
 
-impl Page {
-    /// Listens at `path` for Firefox, whose window will be a part of
-    /// `surface`.
+impl Screen {
+    /// Listens at `path` for Firefox.
     ///
     /// # Safety
     ///
-    /// `display` and `surface` are GPUI's live wl_display and wl_surface, and
-    /// outlive the Page.
-    pub unsafe fn new(
-        display: *mut c_void,
-        surface: *mut c_void,
-        path: &std::path::Path,
-        rect: Rect,
-    ) -> io::Result<Self> {
+    /// `display` is GPUI's live wl_display, and outlives the Screen.
+    pub unsafe fn new(display: *mut c_void, path: &std::path::Path) -> io::Result<Self> {
         let listener = UnixListener::bind(path)?;
         listener.set_nonblocking(true)?;
         let (wake, woken) = UnixStream::pair()?;
@@ -152,51 +186,78 @@ impl Page {
         woken.set_nonblocking(true)?;
         let (commands, received) = channel();
         let host = unsafe { Host::from_foreign_display(display.cast()) };
-        let stacking = Arc::new(OnceLock::new());
-        let window = unsafe { client::ObjectId::from_ptr(WlSurface::interface(), surface.cast()) }
-            .map_err(io::Error::other)?;
         let pressed = Arc::new(Mutex::new(None));
         let thread = std::thread::Builder::new()
             .name("wayland-proxy".into())
             .spawn({
-                let (stacking, pressed) = (stacking.clone(), pressed.clone());
+                let pressed = pressed.clone();
                 move || {
-                    let place = Place {
-                        rect,
-                        pressed,
-                        stacking: &stacking,
-                    };
-                    let ran = run(host, window, listener, woken, received, place);
-                    if let Err(error) = ran {
+                    if let Err(error) = run(host, listener, woken, received, pressed) {
                         eprintln!("vector5: the page's display: {error}");
                     }
                 }
             })?;
         Ok(Self {
-            commands,
-            wake,
+            link: Rc::new(Link { commands, wake }),
             thread: Some(thread),
+            pressed,
+            pages: Cell::new(0),
+        })
+    }
+
+    /// Makes room in `surface` for Firefox's window with the title `name`.
+    ///
+    /// # Safety
+    ///
+    /// `surface` is a live wl_surface of GPUI's.
+    pub unsafe fn page(&self, surface: *mut c_void, name: &str, rect: Rect) -> io::Result<Page> {
+        let window = unsafe { client::ObjectId::from_ptr(WlSurface::interface(), surface.cast()) }
+            .map_err(io::Error::other)?;
+        let id = self.pages.get() + 1;
+        self.pages.set(id);
+        let stacking = Arc::new(OnceLock::new());
+        self.link.send(Command::Add(NewPlace {
+            id,
+            name: name.to_owned(),
+            window,
+            rect,
+            stacking: stacking.clone(),
+        }));
+        Ok(Page {
+            id,
+            link: self.link.clone(),
             placed: rect,
             shown: false,
             stacking,
             covered: false,
             shifted: 0,
             keys_kept: false,
-            pressed,
+            pressed: self.pressed.clone(),
         })
     }
+}
 
+impl Drop for Screen {
+    fn drop(&mut self) {
+        self.link.send(Command::Quit);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Page {
     pub fn place(&mut self, rect: Rect) {
         if self.placed != rect {
             self.placed = rect;
-            self.send(Command::Place(rect));
+            self.link.send(Command::Place(self.id, rect));
         }
     }
 
     pub fn show(&mut self, shown: bool) {
         if self.shown != shown {
             self.shown = shown;
-            self.send(Command::Show(shown));
+            self.link.send(Command::Show(self.id, shown));
         }
     }
 
@@ -274,23 +335,14 @@ impl Page {
     pub fn type_here(&mut self, ours: bool) {
         if self.keys_kept != ours {
             self.keys_kept = ours;
-            self.send(Command::KeepKeys(ours));
+            self.link.send(Command::KeepKeys(self.id, ours));
         }
-    }
-
-    fn send(&mut self, command: Command) {
-        // Both fail only once the thread is gone, and has said why.
-        let _ = self.commands.send(command);
-        let _ = self.wake.write(&[0]);
     }
 }
 
 impl Drop for Page {
     fn drop(&mut self) {
-        self.send(Command::Quit);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.link.send(Command::Remove(self.id));
     }
 }
 
@@ -359,9 +411,16 @@ impl server::ObjectData<Display> for Role {
             Role::WmBase => wm_base(message),
             Role::XdgSurface(ref surface) => display.xdg_surface(handle, surface, message),
             Role::Toplevel => {
-                // set_fullscreen, unset_fullscreen
-                if let 11 | 12 = message.opcode {
-                    display.fill_screen(handle, &message.sender_id, message.opcode == 11);
+                match (message.opcode, &message.args[..]) {
+                    // set_title
+                    (2, [Argument::Str(Some(title))]) => {
+                        display.titled(handle, &message.sender_id, &title.to_string_lossy());
+                    }
+                    // set_fullscreen, unset_fullscreen
+                    (11 | 12, _) => {
+                        display.fill_screen(handle, &message.sender_id, message.opcode == 11);
+                    }
+                    _ => {}
                 }
                 None
             }
@@ -419,16 +478,41 @@ impl server::ClientData for Firefox {}
 /// A keyboard or text input of Firefox's while our window has the keyboard.
 struct Focus {
     id: server::ObjectId,
+    /// Whose window that is.
+    place: u64,
     /// Its enter event, for when the page shows.
     enter: Message<server::ObjectId, RawFd>,
 }
 
-/// Firefox's window.
+/// A page's place in one of our windows.
+struct Place {
+    id: u64,
+    /// The title of Firefox's window that goes there.
+    name: String,
+    window: client::ObjectId,
+    holder: client::ObjectId,
+    /// The holder's, in our window.
+    subsurface: client::ObjectId,
+    rect: Rect,
+    shown: bool,
+    keys_kept: bool,
+}
+
+impl Place {
+    /// Whether keys and text input are Firefox's while our window has them.
+    fn typed_in(&self) -> bool {
+        self.shown && !self.keys_kept
+    }
+}
+
+/// A window of Firefox's.
 struct Toplevel {
     id: server::ObjectId,
     xdg_surface: server::ObjectId,
     surface: server::ObjectId,
-    subsurface: client::ObjectId,
+    /// The number of the place it is in, and what it is there. In none it waits
+    /// for its first configure event.
+    placed: Option<(u64, client::ObjectId)>,
     /// A page has the whole screen: the browser makes room for it.
     fullscreen: bool,
 }
@@ -441,13 +525,13 @@ struct Display {
     globals: HashMap<u32, GlobalId>,
     to_host: HashMap<server::ObjectId, client::ObjectId>,
     to_firefox: HashMap<client::ObjectId, server::ObjectId>,
+    compositor: client::ObjectId,
     subcompositor: client::ObjectId,
-    holder: client::ObjectId,
     pixel: client::ObjectId,
+    places: Vec<Place>,
     toplevels: Vec<Toplevel>,
-    rect: Rect,
-    shown: bool,
-    keys_kept: bool,
+    /// What each of Firefox's subsurfaces is on.
+    parents: HashMap<server::ObjectId, server::ObjectId>,
     focus: Vec<Focus>,
     touches: HashSet<(server::ObjectId, i32)>,
     pointer: bool,
@@ -560,9 +644,17 @@ impl Display {
     fn pass_on(&mut self, handle: &Handle, request: ServerMessage) -> Option<Role> {
         let interface = request.sender_id.interface();
         let created = new_id(&request);
-        if !self.shown && interface.name == "wl_surface" && request.opcode == 3 {
-            self.hidden_frames.extend(created);
-            return Some(Role::HiddenFrame);
+        match (interface.name, request.opcode, &request.args[..]) {
+            // frame
+            ("wl_surface", 3, _) if !self.is_shown(&request.sender_id) => {
+                self.hidden_frames.extend(created);
+                return Some(Role::HiddenFrame);
+            }
+            // get_subsurface
+            ("wl_subcompositor", 1, [_, Argument::Object(surface), Argument::Object(parent)]) => {
+                self.parents.insert(surface.clone(), parent.clone());
+            }
+            _ => {}
         }
         let host = self.to_host.get(&request.sender_id)?.clone();
         let args = map_args(&request.args, |id, new| {
@@ -613,28 +705,14 @@ impl Display {
         match request.opcode {
             // get_toplevel
             1 => {
-                let host = self.to_host.get(surface)?.clone();
-                let subsurface = self.request(
-                    &self.subcompositor,
-                    1,
-                    [
-                        Argument::NewId(client::ObjectId::null()),
-                        Argument::Object(host),
-                        Argument::Object(self.holder.clone()),
-                    ],
-                );
-                self.request(&subsurface, 5, []); // set_desync
+                // Its title says where it goes.
                 self.toplevels.push(Toplevel {
                     id: created?,
                     xdg_surface: request.sender_id,
                     surface: surface.clone(),
-                    subsurface,
+                    placed: None,
                     fullscreen: false,
                 });
-                self.lay_out(handle);
-                if self.typed_in() {
-                    self.give_focus(handle);
-                }
                 Some(Role::Toplevel)
             }
             // get_popup: dismissed at once, menus are not shown yet.
@@ -646,17 +724,94 @@ impl Display {
         }
     }
 
+    /// Firefox's window has a title: it goes where that says. One that is none
+    /// of ours is a window of Firefox's own, and goes over the first page. One
+    /// of ours without a place closes shortly: its window closed before it.
+    fn titled(&mut self, handle: &Handle, id: &server::ObjectId, title: &str) {
+        let place = if title.starts_with(NAME) {
+            self.places.iter().find(|place| place.name == title)
+        } else {
+            self.places.first()
+        };
+        if let Some(place) = place.map(|place| place.id) {
+            self.put(handle, id, place);
+        }
+    }
+
+    /// Puts a window of Firefox's in a place of ours.
+    fn put(&mut self, handle: &Handle, id: &server::ObjectId, place: u64) {
+        let Some(holder) = self.place(place).map(|place| place.holder.clone()) else {
+            return;
+        };
+        let Some(at) = self.toplevels.iter().position(|window| window.id == *id) else {
+            return;
+        };
+        let window = &self.toplevels[at];
+        let was = match &window.placed {
+            Some((was, _)) if *was == place => return,
+            was => was.clone(),
+        };
+        let Some(surface) = self.to_host.get(&window.surface).cloned() else {
+            return;
+        };
+        if let Some((_, subsurface)) = was {
+            self.request(&subsurface, 0, []); // destroy
+        }
+        let subsurface = self.request(
+            &self.subcompositor,
+            1,
+            [
+                Argument::NewId(client::ObjectId::null()),
+                Argument::Object(surface),
+                Argument::Object(holder),
+            ],
+        );
+        self.request(&subsurface, 5, []); // set_desync
+        self.toplevels[at].placed = Some((place, subsurface));
+        self.lay_out(handle, place);
+        if self.place(place).is_some_and(Place::typed_in) {
+            self.give_focus(handle, place);
+        }
+    }
+
     fn fill_screen(&mut self, handle: &Handle, id: &server::ObjectId, fullscreen: bool) {
         let window = self.toplevels.iter_mut().find(|window| window.id == *id);
         if let Some(window) = window {
             window.fullscreen = fullscreen;
-            self.lay_out(handle);
+            if let Some((place, _)) = window.placed {
+                self.lay_out(handle, place);
+            }
         }
     }
 
-    /// Gives Firefox's windows the page's place and size.
-    fn lay_out(&mut self, handle: &Handle) {
+    fn place(&self, id: u64) -> Option<&Place> {
+        self.places.iter().find(|place| place.id == id)
+    }
+
+    /// Whether what Firefox draws on a surface can be seen.
+    fn is_shown(&self, surface: &server::ObjectId) -> bool {
+        let mut root = surface;
+        while let Some(parent) = self.parents.get(root) {
+            root = parent;
+        }
+        self.toplevels
+            .iter()
+            .find(|window| window.surface == *root)
+            .and_then(|window| self.place(window.placed.as_ref()?.0))
+            .is_some_and(|place| place.shown)
+    }
+
+    /// Gives Firefox's windows there the page's place and size.
+    fn lay_out(&mut self, handle: &Handle, id: u64) {
+        let Some(place) = self.place(id) else {
+            return;
+        };
+        let (rect, holder) = (place.rect, place.holder.clone());
         for toplevel in &self.toplevels {
+            let subsurface = match &toplevel.placed {
+                Some((place, subsurface)) if *place == id => subsurface,
+                _ => continue,
+            };
             let size = if toplevel.fullscreen {
                 FULLSCREEN
             } else {
@@ -667,17 +822,17 @@ impl Display {
                 .flat_map(u32::to_ne_bytes)
                 .collect();
             self.request(
-                &toplevel.subsurface,
+                subsurface,
                 1,
-                [Argument::Int(self.rect.x), Argument::Int(self.rect.y)],
+                [Argument::Int(rect.x), Argument::Int(rect.y)],
             );
             self.serial += 1;
             let _ = handle.send_event(message(
                 toplevel.id.clone(),
                 0,
                 [
-                    Argument::Int(self.rect.width),
-                    Argument::Int(self.rect.height),
+                    Argument::Int(rect.width),
+                    Argument::Int(rect.height),
                     Argument::Array(Box::new(states)),
                 ],
             ));
@@ -687,78 +842,117 @@ impl Display {
                 [Argument::Uint(self.serial)],
             ));
         }
-        self.request(&self.holder, 6, []);
+        self.request(&holder, 6, []);
     }
 
-    fn show(&mut self, shown: bool, handle: &Handle) {
-        if self.shown == shown {
+    /// Changes a place, and gives or takes the keys as that has it.
+    fn change(&mut self, id: u64, handle: &Handle, change: impl FnOnce(&mut Place)) {
+        let Some(place) = self.places.iter_mut().find(|place| place.id == id) else {
             return;
+        };
+        let had = place.typed_in();
+        change(place);
+        match (had, place.typed_in()) {
+            (false, true) => self.give_focus(handle, id),
+            (true, false) => self.take_focus(handle, id),
+            _ => {}
         }
-        let typed_in = self.typed_in();
-        self.shown = shown;
+    }
+
+    fn show(&mut self, id: u64, shown: bool, handle: &Handle) {
+        let Some(place) = self.place(id).filter(|place| place.shown != shown) else {
+            return;
+        };
+        let holder = place.holder.clone();
         let buffer = if shown {
             self.pixel.clone()
         } else {
             client::ObjectId::null()
         };
         self.request(
-            &self.holder,
+            &holder,
             1,
             [Argument::Object(buffer), Argument::Int(0), Argument::Int(0)],
         );
         self.request(
-            &self.holder,
+            &holder,
             2,
             [0, 0, 1, 1].map(Argument::Int), // damage
         );
-        self.request(&self.holder, 6, []);
-        self.move_focus(typed_in, handle);
+        self.request(&holder, 6, []);
+        self.change(id, handle, |place| place.shown = shown);
     }
 
-    fn keep_keys(&mut self, kept: bool, handle: &Handle) {
-        let typed_in = self.typed_in();
-        self.keys_kept = kept;
-        self.move_focus(typed_in, handle);
+    /// A window of ours closes. Firefox's in it goes shortly after.
+    fn remove(&mut self, id: u64, handle: &Handle) {
+        self.show(id, false, handle);
+        let Some(at) = self.places.iter().position(|place| place.id == id) else {
+            return;
+        };
+        let place = self.places.remove(at);
+        self.focus.retain(|focus| focus.place != id);
+        let there = |window: &&mut Toplevel| window.placed.as_ref().is_some_and(|at| at.0 == id);
+        let left: Vec<_> = self
+            .toplevels
+            .iter_mut()
+            .filter(there)
+            .filter_map(|window| window.placed.take())
+            .collect();
+        for (_, subsurface) in left {
+            self.request(&subsurface, 0, []);
+        }
+        self.request(&place.subsurface, 0, []);
+        self.request(&place.holder, 0, []);
     }
 
-    /// Whether keys and text input are Firefox's while our window has them.
-    fn typed_in(&self) -> bool {
-        self.shown && !self.keys_kept
+    /// Firefox's surface there that keys and text input are for.
+    fn focused(&self, id: u64) -> Option<server::ObjectId> {
+        let there = |window: &&Toplevel| window.placed.as_ref().is_some_and(|at| at.0 == id);
+        Some(self.toplevels.iter().rfind(there)?.surface.clone())
     }
 
-    fn move_focus(&mut self, had: bool, handle: &Handle) {
-        match (had, self.typed_in()) {
-            (false, true) => self.give_focus(handle),
-            (true, false) => self.take_focus(handle),
-            _ => {}
+    /// The place in our window `surface`. A single one has all there is.
+    fn place_in(&self, surface: &client::ObjectId) -> Option<u64> {
+        match &self.places[..] {
+            [place] => Some(place.id),
+            places => Some(places.iter().find(|place| place.window == *surface)?.id),
         }
     }
 
-    /// The page Firefox's keys and text input are for.
-    fn focused(&self) -> Option<server::ObjectId> {
-        Some(self.toplevels.last()?.surface.clone())
+    /// Whether the keyboard or text input `id` is Firefox's now.
+    fn has_keys(&self, id: &server::ObjectId) -> bool {
+        self.focus
+            .iter()
+            .find(|focus| focus.id == *id)
+            .and_then(|focus| self.place(focus.place))
+            .is_some_and(Place::typed_in)
     }
 
-    fn give_focus(&self, handle: &Handle) {
-        let Some(surface) = self.focused() else {
+    fn give_focus(&self, handle: &Handle, id: u64) {
+        for focus in self.focus.iter().filter(|focus| focus.place == id) {
+            self.enter(handle, focus);
+        }
+    }
+
+    /// Tells a keyboard or text input of Firefox's that it is on the page.
+    fn enter(&self, handle: &Handle, focus: &Focus) {
+        let Some(surface) = self.focused(focus.place) else {
             return;
         };
-        for focus in &self.focus {
-            let mut enter = focus.enter.clone();
-            for arg in &mut enter.args {
-                if let Argument::Object(id) = arg {
-                    *id = surface.clone();
-                }
+        let mut enter = focus.enter.clone();
+        for arg in &mut enter.args {
+            if let Argument::Object(id) = arg {
+                *id = surface.clone();
             }
-            let _ = handle.send_event(enter);
         }
+        let _ = handle.send_event(enter);
     }
 
-    fn take_focus(&mut self, handle: &Handle) {
-        let Some(surface) = self.focused() else {
+    fn take_focus(&mut self, handle: &Handle, id: u64) {
+        let Some(surface) = self.focused(id) else {
             return;
         };
-        for focus in &self.focus {
+        for focus in self.focus.iter().filter(|focus| focus.place == id) {
             self.serial += 1;
             leave(handle, &focus.id, self.serial, &surface);
         }
@@ -803,38 +997,44 @@ impl Display {
             (name, _) if dead && !matches!(name, "wl_keyboard" | "zwp_text_input_v3") => return,
             ("wl_keyboard" | "zwp_text_input_v3", "enter") => {
                 self.focus.retain(|focus| focus.id != target);
+                let window = event.args.iter().find_map(|arg| match arg {
+                    Argument::Object(id) => Some(id),
+                    _ => None,
+                });
+                // A notice is a window of ours without a page.
+                let Some(place) = window.and_then(|window| self.place_in(window)) else {
+                    return;
+                };
                 let Some(args) = map_args(&event.args, |_, _| Some(server::ObjectId::null()))
                 else {
                     return;
                 };
-                self.focus.push(Focus {
+                let focus = Focus {
                     id: target.clone(),
+                    place,
                     enter: Message {
                         sender_id: target,
                         opcode: event.opcode,
                         args,
                     },
-                });
-                if self.typed_in() {
-                    let mut others = std::mem::take(&mut self.focus);
-                    self.focus.extend(others.pop());
-                    self.give_focus(handle);
-                    others.append(&mut self.focus);
-                    self.focus = others;
+                };
+                if self.place(place).is_some_and(Place::typed_in) {
+                    self.enter(handle, &focus);
                 }
+                self.focus.push(focus);
                 return;
             }
             ("wl_keyboard" | "zwp_text_input_v3", "leave") => {
-                self.focus.retain(|focus| focus.id != target);
-                if self.typed_in()
-                    && let Some(surface) = self.focused()
-                {
+                let had = self.has_keys(&target);
+                let at = self.focus.iter().position(|focus| focus.id == target);
+                let place = at.map(|at| self.focus.remove(at).place);
+                if had && let Some(surface) = place.and_then(|place| self.focused(place)) {
                     self.serial += 1;
                     leave(handle, &target, self.serial, &surface);
                 }
                 return;
             }
-            ("wl_keyboard", "key") if !self.typed_in() => return,
+            ("wl_keyboard", "key") if !self.has_keys(&target) => return,
             ("wl_touch", "down") => {
                 self.point(&event, ours, 4);
                 if ours {
@@ -952,13 +1152,15 @@ impl Display {
     fn gone(&mut self, id: &server::ObjectId) {
         self.focus.retain(|focus| focus.id != *id);
         self.hidden_frames.retain(|frame| frame != id);
+        self.parents.remove(id);
         if let Some(index) = self
             .toplevels
             .iter()
             .position(|toplevel| toplevel.id == *id)
         {
-            let toplevel = self.toplevels.remove(index);
-            self.request(&toplevel.subsurface, 0, []);
+            if let Some((_, subsurface)) = self.toplevels.remove(index).placed {
+                self.request(&subsurface, 0, []);
+            }
         }
         let Some(host) = self.to_host.remove(id) else {
             return;
@@ -1040,12 +1242,8 @@ fn read(guard: client::ReadEventsGuard) -> io::Result<()> {
     }
 }
 
-/// The holder and its one transparent pixel, on our window.
-fn make_holder(
-    display: &mut Display,
-    window: &client::ObjectId,
-    name: &HashMap<String, (u32, u32)>,
-) -> io::Result<client::ObjectId> {
+/// Binds what the places are made with, and makes the pixel they have.
+fn prepare(display: &mut Display, name: &HashMap<String, (u32, u32)>) -> io::Result<()> {
     let bind = |interface: &'static Interface| {
         let (name, version) = name
             .get(interface.name)
@@ -1076,41 +1274,56 @@ fn make_holder(
             Argument::Uint(0), // argb8888
         ],
     );
-    let holder = display.request(&compositor, 0, [null()]);
-    let subsurface = display.request(
-        &subcompositor,
-        1,
-        [
-            null(),
-            Argument::Object(holder.clone()),
-            Argument::Object(window.clone()),
-        ],
-    );
-    display.request(&subsurface, 5, []); // set_desync
-    // The holder itself is never touched.
-    let region = display.request(&compositor, 1, [null()]);
-    display.request(&holder, 5, [Argument::Object(region.clone())]);
-    display.request(&region, 0, []);
+    display.compositor = compositor;
     display.subcompositor = subcompositor;
-    display.holder = holder;
     display.pixel = pixel;
-    Ok(subsurface)
+    Ok(())
 }
 
-/// Where the page is, and what is told of it.
-struct Place<'a> {
-    rect: Rect,
-    pressed: Arc<Mutex<Pointed>>,
-    stacking: &'a OnceLock<Stacking>,
+impl Display {
+    /// Makes a place with its holder, on our window.
+    fn add(&mut self, new: NewPlace) {
+        let null = || Argument::NewId(client::ObjectId::null());
+        let holder = self.request(&self.compositor, 0, [null()]);
+        let subsurface = self.request(
+            &self.subcompositor,
+            1,
+            [
+                null(),
+                Argument::Object(holder.clone()),
+                Argument::Object(new.window.clone()),
+            ],
+        );
+        self.request(&subsurface, 5, []); // set_desync
+        // The holder itself is never touched.
+        let region = self.request(&self.compositor, 1, [null()]);
+        self.request(&holder, 5, [Argument::Object(region.clone())]);
+        self.request(&region, 0, []);
+        let _ = new.stacking.set(Stacking {
+            host: self.host.clone(),
+            holder: holder.clone(),
+            subsurface: subsurface.clone(),
+            window: new.window.clone(),
+        });
+        self.places.push(Place {
+            id: new.id,
+            name: new.name,
+            window: new.window,
+            holder,
+            subsurface,
+            rect: new.rect,
+            shown: false,
+            keys_kept: false,
+        });
+    }
 }
 
 fn run(
     host: Host,
-    window: client::ObjectId,
     listener: UnixListener,
     mut woken: UnixStream,
     commands: Receiver<Command>,
-    place: Place,
+    pressed: Arc<Mutex<Pointed>>,
 ) -> io::Result<()> {
     let inbox = Arc::new(Inbox::default());
     let registry = host
@@ -1149,27 +1362,20 @@ fn run(
         globals: HashMap::new(),
         to_host: HashMap::new(),
         to_firefox: HashMap::new(),
+        compositor: null(),
         subcompositor: null(),
-        holder: null(),
         pixel: null(),
+        places: Vec::new(),
         toplevels: Vec::new(),
-        rect: place.rect,
-        shown: false,
-        keys_kept: false,
+        parents: HashMap::new(),
         focus: Vec::new(),
         touches: HashSet::new(),
         pointer: false,
-        pressed: place.pressed,
+        pressed,
         hidden_frames: Vec::new(),
         serial: 0,
     };
-    let subsurface = make_holder(&mut display, &window, &names)?;
-    let _ = place.stacking.set(Stacking {
-        host: host.clone(),
-        holder: display.holder.clone(),
-        subsurface,
-        window,
-    });
+    prepare(&mut display, &names)?;
     for event in globals {
         display.global(&handle, event);
     }
@@ -1240,14 +1446,17 @@ fn run(
             while matches!(woken.read(&mut [0; 64]), Ok(read) if read > 0) {}
             for command in commands.try_iter() {
                 match command {
-                    Command::Place(rect) => {
-                        display.rect = rect;
-                        display.lay_out(&handle);
+                    Command::Add(new) => display.add(new),
+                    Command::Place(id, rect) => {
+                        display.change(id, &handle, |place| place.rect = rect);
+                        display.lay_out(&handle, id);
                     }
-                    Command::Show(shown) => display.show(shown, &handle),
-                    Command::KeepKeys(kept) => display.keep_keys(kept, &handle),
+                    Command::Show(id, shown) => display.show(id, shown, &handle),
+                    Command::KeepKeys(id, kept) => {
+                        display.change(id, &handle, |place| place.keys_kept = kept);
+                    }
+                    Command::Remove(id) => display.remove(id, &handle),
                     Command::Quit => {
-                        display.show(false, &handle);
                         let _ = host.flush();
                         return Ok(());
                     }
