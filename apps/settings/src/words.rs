@@ -294,7 +294,9 @@ pub static CHINESE: &[(&str, &str)] = &[
     // Sound.
     ("Volume", "音量"),
     ("Media", "媒体"),
-    ("Apps, ringtones, alarms and other playback", "应用、铃声、闹钟和其他播放声音"),
+    ("Apps, alarms and other playback", "应用、闹钟和其他播放声音"),
+    ("Ring volume", "铃声音量"),
+    ("Incoming calls", "来电"),
     ("In-call volume", "通话音量"),
     ("Could not change in-call volume", "无法更改通话音量"),
     ("Calls", "通话"),

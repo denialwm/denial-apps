@@ -151,6 +151,9 @@ impl Settings {
         if matches!(item.source, Source::CallVolume) {
             return self.call_volume.level().is_some();
         }
+        if item.key == "sound.ring" {
+            return catalog::mobile() || self.call_volume.level().is_some();
+        }
         if item.key == "time.country" {
             return country::available();
         }

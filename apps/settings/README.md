@@ -260,10 +260,13 @@ where its value lives (`src/settings/bound.rs`):
   the accent, the material and what it takes (glass opacities and frost,
   or blur quality and panel and card opacity), roundness and the lock
   screen's clock and wallpaper.
-- Media volume controls apps, ringtones, alarms and other playback through
-  Denial's `audio.get` and `audio.set`. Phones with a modem call playback
-  control also show In-call volume. It sets the hardware level through
-  Phonewave's `org.callaudio.CallAudio1.Volume`, during or between calls.
+- Media volume controls apps, alarms and other playback through
+  Denial's `audio.get` and `audio.set`. Phones also show Ring volume
+  (`sound.ringVolume` in Denial's settings, 0 to 100%, which Phonewave's
+  `calls-manager` follows while ringing), and phones with a modem call
+  playback control also show In-call volume. It sets the hardware level
+  through Phonewave's `org.callaudio.CallAudio1.Volume`, during or between
+  calls.
 - The screen lock: PIN or password, through `deniald --lock-pin` (the
   compositor that started Settings names itself in
   `DENIAL_COMPOSITOR_BINARY`). A new PIN has 6 digits, typed twice. The

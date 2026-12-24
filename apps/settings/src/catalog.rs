@@ -542,8 +542,18 @@ pub static GROUPS: &[Group] = &[
                         "Volume",
                         &[
                             item("sound.media", "Media", Kind::Slider(0.5))
-                                .detail("Apps, ringtones, alarms and other playback")
+                                .detail("Apps, alarms and other playback")
                                 .from(Source::Volume),
+                            measured(
+                                "sound.ring",
+                                "Ring volume",
+                                "sound.ringVolume",
+                                0.8,
+                                0.0,
+                                1.0,
+                                SliderUnit::Percent,
+                            )
+                            .detail("Incoming calls"),
                             item("sound.call", "In-call volume", Kind::Slider(0.0))
                                 .from(Source::CallVolume),
                         ],
@@ -1476,6 +1486,10 @@ pub fn set_lights(present: bool) {
 
 pub fn set_mobile(present: bool) {
     MOBILE.store(present, Ordering::Relaxed);
+}
+
+pub fn mobile() -> bool {
+    MOBILE.load(Ordering::Relaxed)
 }
 
 /// Whether BlueZ runs here with an adapter, as Settings last found; so
