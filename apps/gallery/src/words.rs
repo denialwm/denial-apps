@@ -125,5 +125,8 @@ pub const CHINESE: &[(&str, &str)] = &[
     ("Both", "两者"),
     ("Denial does not answer", "Denial 没有响应"),
     ("The video has no picture", "该视频没有画面"),
+    ("Checking the video…", "正在检查视频…"),
+    ("No home folder", "没有主文件夹"),
+    ("The file's name has a line break in it", "文件名中包含换行符"),
     ("This video cannot be a wallpaper", "该视频不能用作壁纸"),
 ];

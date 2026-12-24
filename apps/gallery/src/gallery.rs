@@ -1177,10 +1177,14 @@ impl Gallery {
     }
 
     /// Asks where the photo or video at `path` goes as a wallpaper; first,
-    /// for a video, takes its still, which says whether this device can play it. A desktop's lock screen
-    /// shows no video: there one goes to the desktop unasked.
+    /// for a video, takes its still, which says whether this device can play
+    /// it and can take seconds. A desktop's lock screen shows no video: there
+    /// one goes to the desktop unasked.
     pub(super) fn ask_wallpaper(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let video = library::media_kind(&path) == Some(MediaKind::Video);
+        if video {
+            self.show_notice(tr("Checking the video…"), cx);
+        }
         cx.spawn(async move |this, cx| {
             let checked = cx
                 .background_spawn(async move {
