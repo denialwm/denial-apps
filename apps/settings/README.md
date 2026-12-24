@@ -357,8 +357,20 @@ where its value lives (`src/settings/bound.rs`):
   the state every second while it shows.
 - In Settings' own code (`src/settings/system.rs`): date and time, the
   language, Android starting.
-- Not on the phone yet: the keyboard, default apps, the ringtone, vibrating for calls, touch sounds,
-  always showing the clock and the privacy switches. They show faint, on
+- The tones (`src/tones.rs`, `src/settings/tones.rs`): the ringtone and the
+  message, notification and alarm sounds, each with a picker: the default,
+  named, None, Denial's tones of that kind (`/usr/share/sounds/denial`, from
+  the `denial-sounds` package), the person's own
+  (`$XDG_DATA_HOME/sounds/denial`) and "Add a file", which copies a file
+  there under its own name, or with a number after it when that is taken. A
+  tap picks a tone and plays it with `pw-play` at its volume, for 20 seconds
+  at most; a second tap, leaving the screen or the window stops it. One's own
+  can be removed, and what used it goes back to the default. The ringtone,
+  the message sound, the ring volume and vibrating for calls show with a
+  modem. A desktop's notifications are silent until a sound is picked, and
+  the default says so.
+- Not on the phone yet: the keyboard, default apps, touch sounds and the
+  privacy switches. They show faint, on
   their values, and cannot be changed. "Recently sent" says it is not
   available yet.
 - Made up: the rest. Changing one reaches nothing on the phone; the values

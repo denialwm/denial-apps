@@ -570,22 +570,38 @@ pub static GROUPS: &[Group] = &[
                                 SliderUnit::Percent,
                             )
                             .detail("Incoming calls"),
+                            measured(
+                                "sound.notificationVolume",
+                                "Notification volume",
+                                "sound.notificationVolume",
+                                0.6,
+                                0.0,
+                                1.0,
+                                SliderUnit::Percent,
+                            )
+                            .detail("Messages and notifications"),
                             item("sound.call", "In-call volume", Kind::Slider(0.0))
                                 .from(Source::CallVolume),
                         ],
                     ),
                     section(
-                        "Calls",
+                        "Sounds",
                         &[
-                            item(
-                                "sound.ringtone",
-                                "Ringtone",
-                                Kind::Choice(&["Denial", "Glass", "Pulse", "Morning", "Silent"], 0),
-                            )
-                            .fixed(),
-                            item("sound.vibrate", "Vibrate for calls", Kind::Toggle(true))
+                            item("sound.ringtone", "Ringtone", Kind::Opens)
+                                .icon(Icon::Phone)
+                                .from(Source::Own),
+                            item("sound.vibrateForCalls", "Vibrate for calls", Kind::Toggle(true))
                                 .icon(Icon::Vibrate)
-                                .fixed(),
+                                .denial("sound.vibrateForCalls"),
+                            item("sound.messageTone", "Message sound", Kind::Opens)
+                                .icon(Icon::Message)
+                                .from(Source::Own),
+                            item("sound.notificationTone", "Notification sound", Kind::Opens)
+                                .icon(Icon::Bell)
+                                .from(Source::Own),
+                            item("sound.alarmTone", "Alarm sound", Kind::Opens)
+                                .icon(Icon::Timer)
+                                .from(Source::Own),
                         ],
                     ),
                     section(

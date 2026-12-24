@@ -39,6 +39,7 @@ mod power;
 mod profile;
 mod shortcuts;
 mod system;
+mod tones;
 mod wallpapers;
 mod welcome;
 
@@ -116,6 +117,8 @@ enum Screen {
     },
     /// The wallpapers to pick from for the monitor beside the phone.
     MonitorWallpapers,
+    /// The tones to pick from for calls, messages, notifications or alarms.
+    Tones(crate::tones::Kind),
     /// The fingers that unlock the phone.
     Fingers,
     /// The time zones to pick from.
@@ -166,6 +169,7 @@ impl PartialEq for Screen {
             | (Screen::Charging { .. }, Screen::Charging { .. }) => true,
             (Screen::Page(a), Screen::Page(b)) => std::ptr::eq(*a, *b),
             (Screen::PlaceWallpaper { lock: a }, Screen::PlaceWallpaper { lock: b }) => a == b,
+            (Screen::Tones(a), Screen::Tones(b)) => a == b,
             (Screen::Network { id: a, .. }, Screen::Network { id: b, .. }) => a == b,
             (Screen::Device { path: a }, Screen::Device { path: b }) => a == b,
             (Screen::AndroidApp { package: a }, Screen::AndroidApp { package: b }) => a == b,
@@ -189,6 +193,7 @@ impl Screen {
             Screen::PlaceWallpaper { lock: false } => "wallpaper-home",
             Screen::PlaceWallpaper { lock: true } => "wallpaper-lock",
             Screen::MonitorWallpapers => "monitor-wallpapers",
+            Screen::Tones(kind) => kind.key(),
             Screen::Fingers => "fingers",
             Screen::Zones => "zones",
             Screen::Countries => "countries",
@@ -861,6 +866,7 @@ pub struct Settings {
     storage: Storage,
     installed: Installed,
     wallpapers: Wallpapers,
+    tones: tones::Tones,
     bluetooth: Bluetooth,
     android: android::Android,
     app_info: app_info::AppInfo,
@@ -1055,6 +1061,12 @@ impl Settings {
                 |this, _, _: &Submitted, window, cx| this.submit_dialog(window, cx),
             ),
         ];
+        // A tone being tried stops as the person turns to something else.
+        subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.stop_tone(cx);
+            }
+        }));
         // Denial stops lifting the window for the keyboard and reports it
         // instead; elsewhere the window stays as it is.
         if window.handle_keyboard_inset() {
@@ -1184,6 +1196,7 @@ impl Settings {
             storage: Storage::default(),
             installed: Installed::default(),
             wallpapers: Wallpapers::default(),
+            tones: tones::Tones::default(),
             _display: cx.spawn(async move |this, cx| Self::follow_display(this, cx).await),
             reading_panel: None,
             reading_volume: None,
@@ -1321,6 +1334,7 @@ impl Settings {
                 view.denial.document = document;
                 view.denial.read = true;
                 view.follow_lock_wallpaper(cx);
+                view.follow_tones(cx);
                 cx.notify();
             });
             if taken.is_err() {
@@ -1443,6 +1457,7 @@ impl Settings {
         self.follow_profile(cx);
         self.follow_shortcuts(cx);
         self.follow_volume(cx);
+        self.follow_tones(cx);
         self.follow_input(cx);
         self.follow_clock(cx);
         self.follow_push(cx);
@@ -1612,6 +1627,7 @@ impl Settings {
             Screen::MonitorWallpapers => {
                 catalog::page("monitor").map_or(Screen::Home, Screen::Page)
             }
+            Screen::Tones(_) => catalog::page("sound").map_or(Screen::Home, Screen::Page),
             Screen::Fingers => catalog::page("security").map_or(Screen::Home, Screen::Page),
             Screen::Zones | Screen::Countries | Screen::WeatherCountries => {
                 catalog::page("time").map_or(Screen::Home, Screen::Page)
@@ -1680,9 +1696,11 @@ impl Settings {
 
     /// How many items `screen` has, for one that is a virtual list.
     fn listed(&self, screen: &Screen) -> Option<usize> {
-        screen
-            .shows_wallpapers()
-            .then(|| self.wallpapers_len(screen))
+        match screen {
+            Screen::Tones(_) => Some(self.tones_len()),
+            _ if screen.shows_wallpapers() => Some(self.wallpapers_len(screen)),
+            _ => None,
+        }
     }
 
     /// Item `ix` of `screen`, a virtual list in a column `width` wide.
@@ -1694,10 +1712,13 @@ impl Settings {
         layer: Layer,
         cx: &mut Context<Self>,
     ) -> Item {
-        if screen.shows_wallpapers() {
-            return self.wallpapers_item(screen, ix, width, layer.live(), cx);
+        match screen {
+            Screen::Tones(kind) => self.tones_item(*kind, ix, layer.live(), cx),
+            _ if screen.shows_wallpapers() => {
+                self.wallpapers_item(screen, ix, width, layer.live(), cx)
+            }
+            _ => Item::None,
         }
-        Item::None
     }
 
     /// The column of `screen`, a virtual list of `count` items, `top` and
@@ -1922,9 +1943,10 @@ impl Settings {
             Screen::Network { id, .. } => self.network(id, layer, cx),
             Screen::Device { path } => self.device_screen(path, layer, cx),
             // Virtual lists, which `list_item` draws.
-            Screen::Wallpapers | Screen::PlaceWallpaper { .. } | Screen::MonitorWallpapers => {
-                Vec::new()
-            }
+            Screen::Wallpapers
+            | Screen::PlaceWallpaper { .. }
+            | Screen::MonitorWallpapers
+            | Screen::Tones(_) => Vec::new(),
             Screen::Fingers => self.fingers_screen(layer, cx),
             Screen::Zones => self.zones_screen(layer, cx),
             Screen::Countries => self.countries_screen(false, layer, cx),
@@ -2217,6 +2239,7 @@ impl Settings {
             Screen::PlaceWallpaper { lock: false } => "Home screen".into(),
             Screen::PlaceWallpaper { lock: true } => "Lock screen".into(),
             Screen::MonitorWallpapers => "Monitor wallpaper".into(),
+            Screen::Tones(kind) => kind.title().into(),
             Screen::Fingers => "Fingerprint".into(),
             Screen::Zones => "Time zone".into(),
             Screen::Countries => "Country or region".into(),

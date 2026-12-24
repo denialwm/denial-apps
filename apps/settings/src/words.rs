@@ -1970,6 +1970,30 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("This video cannot be a wallpaper", "这个视频不能用作壁纸"),
     ("The file's name has a line break in it", "文件名中包含换行符"),
     ("{home} · Lock screen: {lock}", "{home} · 锁屏：{lock}"),
+    // The tone pickers.
+    ("Sound", "声音"),
+    ("Sounds", "提示音"),
+    ("Message sound", "短信提示音"),
+    ("Notification sound", "通知提示音"),
+    ("Alarm sound", "闹钟铃声"),
+    ("Notification volume", "通知音量"),
+    ("Messages and notifications", "短信和通知"),
+    ("Default ({tone})", "默认（{tone}）"),
+    ("Default (no sound)", "默认（无声音）"),
+    ("Denial's tones", "Denial 的提示音"),
+    ("Your tones", "你的提示音"),
+    ("Playing", "正在播放"),
+    ("WAV, FLAC, OGG, Opus or MP3", "WAV、FLAC、OGG、Opus 或 MP3"),
+    ("Choose a sound", "选择声音"),
+    ("Choose a WAV, FLAC, OGG, Opus or MP3 file", "请选择 WAV、FLAC、OGG、Opus 或 MP3 文件"),
+    ("Could not play the sound", "无法播放声音"),
+    ("Could not add the sound: {why}", "无法添加声音：{why}"),
+    ("Could not remove the sound: {why}", "无法移除声音：{why}"),
+    ("Remove {tone}?", "移除“{tone}”？"),
+    (
+        "The file is deleted. What used this sound goes back to the default",
+        "文件会被删除，使用这个声音的地方会恢复默认",
+    ),
 ];
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ use crate::country;
 use crate::denial::{self, Refusal};
 use crate::fingerprint::{self, Opened};
 use crate::lock::{self, Outcome};
-use crate::wallpaper;
+use crate::{tones, wallpaper};
 
 /// The manual's steps to encrypt a phone's data, in each language it has.
 const ENCRYPT_MANUAL: &str =
@@ -151,7 +151,10 @@ impl Settings {
         if matches!(item.source, Source::CallVolume) {
             return self.call_volume.level().is_some();
         }
-        if item.key == "sound.ring" {
+        if matches!(
+            item.key,
+            "sound.ring" | "sound.ringtone" | "sound.messageTone" | "sound.vibrateForCalls"
+        ) {
             return catalog::mobile() || self.call_volume.level().is_some();
         }
         if item.key == "time.country" {
@@ -281,6 +284,9 @@ impl Settings {
                 shown.map_or(wallpaper::DENIAL, |picture| &picture.resource),
             )
             .into();
+        }
+        if let Some(kind) = tones::Kind::of(item.key) {
+            return self.tone_shown(kind);
         }
         if let Some(shown) = self.own_shown(item) {
             return shown;
@@ -471,6 +477,9 @@ impl Settings {
     }
 
     pub(super) fn act(&mut self, item: &'static Item, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(kind) = tones::Kind::of(item.key) {
+            return self.open(Screen::Tones(kind), window, cx);
+        }
         match item.kind {
             Kind::Action(_) if item.key == "style.resetGlass" => {
                 self.change(item.title, |document| {

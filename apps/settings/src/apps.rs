@@ -36,7 +36,7 @@ fn home() -> Option<PathBuf> {
 }
 
 /// The user's data folder.
-fn data_home() -> Option<PathBuf> {
+pub(crate) fn data_home() -> Option<PathBuf> {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| home().map(|home| home.join(".local/share")))
