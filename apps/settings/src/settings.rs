@@ -878,6 +878,9 @@ pub struct Settings {
     /// Asks for networks in range every few seconds, while a Wi-Fi screen
     /// shows them.
     scanning: Option<Task<()>>,
+    /// Whether any of the window is on screen; a hidden Settings does not
+    /// scan, since every scan takes the radio off its channel.
+    shown: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1026,6 +1029,10 @@ impl Settings {
                 |this, _, _: &Submitted, window, cx| this.submit_dialog(window, cx),
             ),
         ];
+        subscriptions.push(cx.observe_window_visibility(window, |this, visibility, _, cx| {
+            this.shown = visibility.is_visible();
+            this.follow_scanning(cx);
+        }));
         // Denial stops lifting the window for the keyboard and reports it
         // instead; elsewhere the window stays as it is.
         if window.handle_keyboard_inset() {
@@ -1183,6 +1190,7 @@ impl Settings {
             _device_action: Task::ready(()),
             looking: None,
             scanning: None,
+            shown: window.is_visible(),
             _subscriptions: subscriptions,
         };
         if !welcome && !settings.screen.is_page("sound") {
@@ -1505,7 +1513,7 @@ impl Settings {
 
     /// Until there is Wi-Fi to scan with, it looks again every second.
     fn follow_scanning(&mut self, cx: &mut Context<Self>) {
-        if !self.screen.scans() {
+        if !self.screen.scans() || !self.shown {
             self.scanning = None;
             return;
         }
