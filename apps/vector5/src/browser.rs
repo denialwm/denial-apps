@@ -1173,6 +1173,8 @@ impl Browser {
             return;
         };
         let comes = self.current != id || self.view != View::Home;
+        // Or an empty tab's home would pass for an address over the old page.
+        self.editing = false;
         if self.current != id {
             self.reset_bar();
         }
