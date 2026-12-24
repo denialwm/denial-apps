@@ -12,6 +12,7 @@
  * Out: {event: "found", tab, at, of}
  */
 
+/* import-globals-from ext-popup.js */
 /* import-globals-from lists.js */
 /* import-globals-from pip.js */
 /* import-globals-from window.js */
@@ -75,7 +76,7 @@ function installToolHooks() {
   );
   ContextMenuParent.prototype.receiveMessage = function ({ data }) {
     const browser = this.browsingContext.top.embedderElement;
-    if (gBrowser.selectedBrowser == browser) {
+    if (gBrowser.selectedBrowser == browser || isExtensionPopupBrowser(browser)) {
       held(browser, this.manager, data).catch(console.error);
     }
   };

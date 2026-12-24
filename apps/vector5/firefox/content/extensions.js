@@ -4,11 +4,12 @@
 
 /**
  * Firefox's extensions: a list of them, with one to block ads for whoever has
- * none, and Firefox's questions about them. The popup of one's button opens as
- * a tab that knows the page it is for.
+ * none, and Firefox's questions about them. The popup of one's button opens
+ * over the active page (ext-popup.js).
  */
 
 /* import-globals-from asks.js */
+/* import-globals-from ext-popup.js */
 /* import-globals-from gbrowser.js */
 /* import-globals-from lists.js */
 /* import-globals-from window.js */
@@ -86,13 +87,32 @@ const extensions = {
   /** What a tap on an extension's button does, for the page it is over. */
   press(addon) {
     const extension = WebExtensionPolicy.getByID(addon.id)?.extension;
-    const button = extension?.apiManager.global.browserActionFor?.(extension);
+    const global = extension?.apiManager.global;
+    const browserButton = global?.browserActionFor?.(extension);
+    const pageButton = global?.pageActionFor?.(extension);
     const tab = gBrowser.selectedTab;
-    if (!button || !tab) {
+    const button =
+      browserButton ??
+      (tab && pageButton?.action.isShownForTab(tab) ? pageButton : null);
+    if (!button) {
       return false;
     }
-    gBrowser.selectedTab = tab;
-    button.triggerAction(window);
+    if (isExtensionPopupOpen(extension.id)) {
+      closeExtensionPopup();
+      return true;
+    }
+    if (tab) {
+      button.triggerAction(window);
+      if (!isExtensionPopupOpen()) {
+        gBrowser.selectedTab = tab;
+      }
+      return true;
+    }
+    const url = button.action.getPopupUrl(null);
+    if (!url) {
+      return false;
+    }
+    openExtensionPopup(extension, url, { browserStyle: button.browserStyle });
     return true;
   },
 
@@ -270,6 +290,7 @@ window.gBrowserInit = {
 };
 window.BROWSER_NEW_TAB_URL = "about:blank";
 window.gURLBar = { select() {} };
+window.gUnifiedExtensions = { isPanelOpen: () => false };
 window.SidebarController = { promiseInitialized: Promise.resolve() };
 window.BrowserAddonUI = {
   /** `view` is "addons://detail/ID/preferences". */

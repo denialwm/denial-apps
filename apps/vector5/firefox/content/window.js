@@ -22,8 +22,8 @@
  *      {cmd: "addEngine", name, url}, {cmd: "editEngine", was, name, url},
  *      {cmd: "removeEngine", name}, {cmd: "clear"},
  *      {cmd: "answer", ...} (see asks.js),
- *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js,
- *      glass.js, pip.js, suggest.js, tools.js and zoom.js
+ *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of ext-popup.js,
+ *      lists.js, glass.js, pip.js, suggest.js, tools.js and zoom.js
  * Out: {event: "location", tab, url, site, back, forward} (`site`: the extension
  *      whose page it is), {event: "title", tab, title},
  *      {event: "loading", tab, on}, {event: "shown", tab},
@@ -34,10 +34,11 @@
  *      {event: "searched", text} (what was loaded is no address: it was
  *      looked up), {event: "cleared"}, {event: "ask"}, {event: "unask"} (see
  *      asks.js), {event: "fullscreen"} (see fullscreen.js), and those of
- *      lists.js, pip.js, suggest.js, tools.js and zoom.js
+ *      ext-popup.js, lists.js, pip.js, suggest.js, tools.js and zoom.js
  */
 
 /* import-globals-from asks.js */
+/* import-globals-from ext-popup.js */
 /* import-globals-from extensions.js */
 /* import-globals-from fullscreen.js */
 /* import-globals-from gbrowser.js */
@@ -53,6 +54,7 @@ const settings = new URLSearchParams(location.search);
 
 /** On a phone a page is laid out for one, and told it is touched by a finger. */
 if (settings.has("phone")) {
+  document.documentElement.classList.add("phone");
   const version = Services.appinfo.version.split(".")[0];
   const prefs = Services.prefs.getDefaultBranch("");
   // Firefox for Android's own user agent, at this Firefox's version.
@@ -246,6 +248,9 @@ async function command(message) {
       break;
     case "pip":
       await togglePip(browser);
+      break;
+    case "closePopup":
+      closeExtensionPopup();
       break;
     case "answer":
       answered(message);
@@ -454,6 +459,9 @@ function removeTab(tab) {
   if (!browser) {
     return;
   }
+  if (extensionPopup?.forTab === tab) {
+    closeExtensionPopup();
+  }
   closePipForBrowser(browser);
   browser.denialTab.say("TabClose");
   tabs.delete(tab);
@@ -474,6 +482,9 @@ function hold(browser, on) {
     return;
   }
   if (on) {
+    if (extensionPopup?.forTab === tabOf(browser)) {
+      closeExtensionPopup();
+    }
     dropAsks(browser);
     closePipForBrowser(browser);
     browser.browsingContext.mediaController?.mute();
@@ -487,6 +498,15 @@ function show(tab) {
   const previousTab = gBrowser.selectedTab;
   shown = tab;
   lastShown = tab ?? lastShown;
+  if (
+    tab !== null &&
+    extensionPopup &&
+    extensionPopup.forTab !== null &&
+    extensionPopup.forTab !== tab
+  ) {
+    closeExtensionPopup();
+  }
+  syncExtensionPopupBackdrop();
   // A field in a page keeps its place there, but the keyboard comes up for a
   // finger on it, not for its tab being shown again.
   Services.focus.clearFocus(window);
@@ -704,7 +724,11 @@ const pageOpener = {
       // Without an error Firefox opens a window of its own.
       throw Components.Exception("No printing", Cr.NS_ERROR_ABORT);
     }
-    return openTab(from, { openWindowInfo });
+    const browser = openTab(from, { openWindowInfo });
+    if (from === null && extensionPopup) {
+      gBrowser.selectedTab = browser.denialTab;
+    }
+    return browser;
   },
 
   load(browser, uri, principal, policyContainer, referrerInfo) {
@@ -753,7 +777,10 @@ window.openLinkIn = (url, where, params) => {
     (where == "tab") ==
     Services.prefs.getBoolPref("browser.tabs.loadInBackground");
   const { openerBrowser, userContextId } = params;
-  const browser = openTab(tabOf(openerBrowser), { userContextId, behind });
+  const browser = openTab(tabOf(openerBrowser) ?? shown, {
+    userContextId,
+    behind,
+  });
   pageOpener.load(
     browser,
     Services.io.newURI(url),
@@ -796,6 +823,9 @@ ChromeUtils.registerWindowActor("Denial", {
 document.addEventListener("visibilitychange", () => {
   for (const browser of tabs.values()) {
     syncTabActivity(browser);
+  }
+  if (extensionPopup) {
+    extensionPopup.browser.docShellIsActive = !document.hidden;
   }
 });
 

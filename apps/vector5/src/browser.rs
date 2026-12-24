@@ -248,6 +248,8 @@ pub struct Browser {
     keyboard: Keyboard,
     /// The page has the whole screen, without the bar.
     fullscreen: bool,
+    /// An extension's popup is floating over the page or home.
+    extension_popup: bool,
     /// The window has room for what `wide` puts in it.
     pub(crate) wide: bool,
     /// Its pages are a phone's.
@@ -434,6 +436,7 @@ impl Browser {
             look,
             keyboard,
             fullscreen: false,
+            extension_popup: false,
             wide: Self::is_wide(window),
             phone: is_phone(),
             font,
@@ -957,6 +960,32 @@ impl Browser {
                     return;
                 }
             }
+            Event::Popup(open) => {
+                self.extension_popup = open;
+                if open {
+                    self.close_menu(cx);
+                    if let Some(find) = self.find.take()
+                        && let Some(engine) = &self.engine
+                    {
+                        engine.find(find.tab, "", false);
+                    }
+                    self.editing = false;
+                    if matches!(self.view, View::List | View::Settings | View::Tabs) {
+                        let old = self.hero.take().and_then(|hero| hero.picture);
+                        self.release_image(old, Some(window), cx);
+                        if self.current_tab().is_some_and(|tab| tab.at_home) {
+                            self.go(View::Home, cx);
+                        } else {
+                            self.select(self.current, window, cx);
+                        }
+                    } else {
+                        self.show_page();
+                    }
+                    window.focus(&self.focus_handle, cx);
+                } else {
+                    self.show_page();
+                }
+            }
             Event::Zoomed {
                 tab,
                 percent,
@@ -992,6 +1021,7 @@ impl Browser {
             }
             Event::Stopped => {
                 self.engine = None;
+                self.extension_popup = false;
                 self.asks.clear();
                 self.failure = Some(say("Firefox has stopped. Open the browser again."));
                 self.go(View::Home, cx);
@@ -1093,6 +1123,7 @@ impl Browser {
 
     /// Opens an address or looks words up, in the tab whose home it is.
     pub(crate) fn open(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_extension_popup();
         let Some(engine) = &self.engine else {
             return;
         };
@@ -1154,6 +1185,7 @@ impl Browser {
         };
         let comes = self.current != id || self.view != View::Home;
         if self.current != id {
+            self.close_extension_popup();
             self.reset_bar();
         }
         self.current = id;
@@ -1347,6 +1379,9 @@ impl Browser {
     /// Closes a tab, which may come back: Firefox keeps it for as long as the
     /// notice that offers that is up.
     pub(crate) fn close_tab(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if id == self.current {
+            self.close_extension_popup();
+        }
         let Some(at) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
@@ -1627,6 +1662,7 @@ impl Browser {
     }
 
     pub(crate) fn new_tab(&mut self, private: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_extension_popup();
         self.ask_picture();
         let from_tabs = self.view == View::Tabs;
         self.add_tab();
@@ -1678,6 +1714,17 @@ impl Browser {
         cx.notify();
     }
 
+    /// Closes the open extension popup, if any.
+    pub(crate) fn close_extension_popup(&mut self) {
+        if !std::mem::take(&mut self.extension_popup) {
+            return;
+        }
+        if let Some(engine) = &self.engine {
+            engine.close_popup();
+        }
+        self.show_page();
+    }
+
     /// Firefox's page is over the window: it is the screen, it can be seen,
     /// and no zoom is on its way to it. One that leaves it starts under it.
     fn show_page(&mut self) {
@@ -1685,8 +1732,10 @@ impl Browser {
             && self.slide.as_ref().is_none_or(Slide::at_base);
         let leaving = self.hero.as_ref().is_some_and(|hero| hero.starting)
             || self.slide.as_ref().is_some_and(|slide| slide.starting);
-        let there = self.view == View::Page || self.over_page();
-        let shown = leaving || (there && self.wait == Wait::Nothing && zoomed);
+        let popup_over_home = self.extension_popup && self.view == View::Home;
+        let there = self.view == View::Page || self.over_page() || popup_over_home;
+        let ready = self.wait == Wait::Nothing || popup_over_home;
+        let shown = leaving || (there && ready && zoomed);
         if let Some(page) = &mut self.page {
             page.show(shown);
         }
@@ -1774,6 +1823,7 @@ impl Browser {
             let old = self.slide.take().and_then(|slide| slide.picture);
             self.release_image(old, Some(window), cx);
             self.listed = None;
+            self.show_page();
             return;
         }
         self.show_page();
@@ -1807,7 +1857,10 @@ impl Browser {
             return cx.notify();
         }
         let still = self.hero.is_none() && self.slide.is_none();
-        let free = self.find.is_none() && self.sheet.is_none() && self.tray.is_none();
+        let free = self.find.is_none()
+            && self.sheet.is_none()
+            && self.tray.is_none()
+            && !self.extension_popup;
         let page = self.view == View::Page && self.wait == Wait::Nothing;
         let whole = self.wide || self.fullscreen || self.keyboard.to > 0.0;
         if !(still && free && page) || whole || self.away.target() == 1.0 {
@@ -2080,6 +2133,9 @@ impl Browser {
 
     /// Goes to a screen. The page rests under the home and the settings.
     pub(crate) fn go(&mut self, view: View, cx: &mut Context<Self>) {
+        if matches!(view, View::Tabs | View::Settings | View::List) {
+            self.close_extension_popup();
+        }
         let was = std::mem::replace(&mut self.view, view);
         if was != view {
             self.turn(was, cx);
@@ -2151,6 +2207,7 @@ impl Browser {
 
     /// The page's address, to change it.
     pub(crate) fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_extension_popup();
         if self.current_tab().is_none_or(|tab| tab.at_home) {
             self.select(self.current, window, cx);
             return window.focus(&self.search.focus_handle(cx), cx);
@@ -2245,6 +2302,11 @@ impl Browser {
         if self.find.is_some() {
             return self.close_find(window, cx);
         }
+        if self.extension_popup {
+            self.close_extension_popup();
+            cx.notify();
+            return;
+        }
         match self.view {
             View::Page if self.fullscreen => {
                 if let Some(engine) = &self.engine {
@@ -2269,8 +2331,11 @@ impl Browser {
     /// Escape: out of whatever is up, but it is no way back: a page has uses
     /// of its own for it.
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        let up =
-            self.menu_up(cx) || self.tray.is_some() || self.sheet.is_some() || self.find.is_some();
+        let up = self.menu_up(cx)
+            || self.tray.is_some()
+            || self.sheet.is_some()
+            || self.find.is_some()
+            || self.extension_popup;
         let stays = match self.view {
             View::Page => true,
             View::Home => !self.editing,
@@ -2315,6 +2380,7 @@ impl Browser {
     }
 
     fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_extension_popup();
         if !self.wide {
             return self.open_tray(window, cx);
         }
@@ -2393,6 +2459,7 @@ impl Browser {
     }
 
     fn open_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_extension_popup();
         let Some(tab) = self.current_tab() else {
             return;
         };
@@ -2679,6 +2746,7 @@ impl Browser {
                     if view.hero.as_ref().is_some_and(|hero| hero.finishing) {
                         let old = view.hero.take().and_then(|hero| hero.picture);
                         view.release_image(old, Some(window), cx);
+                        view.show_page();
                         cx.notify();
                     }
                 });
@@ -3393,6 +3461,24 @@ impl Render for Browser {
             .capture_action(cx.listener(|this, _: &input::Up, _, cx| {
                 this.step_suggested(false, cx);
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.extension_popup {
+                        this.close_extension_popup();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    if this.extension_popup {
+                        this.close_extension_popup();
+                        cx.notify();
+                    }
+                }),
+            )
             .relative()
             .size_full()
             .map(|root| {

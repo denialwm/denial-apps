@@ -108,6 +108,8 @@ pub enum Event {
         available: bool,
         active: bool,
     },
+    /// An extension's popup opened over the page, or closed.
+    Popup(bool),
     /// How large a tab's page is, and whether that was asked for just now.
     Zoomed {
         tab: i64,
@@ -543,6 +545,11 @@ impl Engine {
         self.send(json!({ "cmd": "pip", "tab": tab }));
     }
 
+    /// Closes the open extension popup, if any.
+    pub fn close_popup(&self) {
+        self.send(json!({ "cmd": "closePopup" }));
+    }
+
     pub fn answer(&self, id: i64, answer: Answer) {
         self.send(json!({
             "cmd": "answer",
@@ -797,6 +804,7 @@ fn parse(line: &str) -> Option<Event> {
             available: on("available")?,
             active: on("active")?,
         },
+        "popup" => Event::Popup(on("open")?),
         "zoom" => Event::Zoomed {
             tab: tab()?,
             percent: value["percent"].as_u64()?.try_into().ok()?,
@@ -1005,6 +1013,10 @@ mod tests {
                 available: true,
                 active: false
             })
+        ));
+        assert!(matches!(
+            parse(r#"{"event":"popup","open":true}"#),
+            Some(Event::Popup(true))
         ));
         assert!(parse(r#"{"event":"loading","on":false}"#).is_none());
         assert!(parse("nonsense").is_none());

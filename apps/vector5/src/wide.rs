@@ -249,6 +249,7 @@ impl Browser {
 
     /// Goes to a tab without the zoom from its card.
     fn switch(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_extension_popup();
         if self.current == id && self.view == View::Page {
             return;
         }

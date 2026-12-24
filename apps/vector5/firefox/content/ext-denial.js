@@ -4,7 +4,7 @@
 
 "use strict";
 
-/* global windowTracker */
+/* global Window, windowTracker */
 
 // Extensions see the window of Denial's browser as a browser's window. Its
 // `gBrowser` (gbrowser.js) has what they ask of one.
@@ -19,7 +19,7 @@
   const { getTopNormalWindow } = windowTracker;
 
   // ext-browserAction.js comes when the first extension with a button does. The
-  // button is drawn nowhere, and its popup opens as extensions.js has it.
+  // button is drawn nowhere, and its popup opens as an overlay via ext-popup.js.
   let browserAction;
   Object.defineProperty(this, "browserAction", {
     configurable: true,
@@ -40,11 +40,176 @@
         }
         const url = this.action.getPopupUrl(window.gBrowser.selectedTab);
         if (url) {
-          window.gBrowser.openPopup(url);
+          window.openExtensionPopup(this.extension, url, {
+            browserStyle: this.browserStyle,
+          });
         }
       };
     },
   });
+
+  // ext-pageAction.js also uses a popup anchored to Firefox's urlbar; route it
+  // into the same extension popup overlay.
+  let pageAction;
+  Object.defineProperty(this, "pageAction", {
+    configurable: true,
+    enumerable: true,
+    get: () => pageAction,
+    set(type) {
+      pageAction = type;
+      const { handleClick, updateButton } = type.prototype;
+      type.prototype.updateButton = function (window) {
+        if (window != ours()) {
+          updateButton.call(this, window);
+        }
+      };
+      type.prototype.handleClick = async function (window, clickInfo) {
+        if (window != ours()) {
+          await handleClick.call(this, window, clickInfo);
+          return;
+        }
+        const tab = window.gBrowser.selectedTab;
+        const url = this.action.triggerClickOrPopup(tab, clickInfo);
+        if (url) {
+          window.openExtensionPopup(this.extension, url, {
+            browserStyle: this.browserStyle,
+          });
+        }
+      };
+    },
+  });
+
+  // ext-windows.js opens stock chrome://browser/content/browser.xhtml on
+  // windows.create(); route popup windows into our overlay and normal windows
+  // into tabs of our single browser window.
+  let nextPopupWindowId = 100000;
+  const popupCloseListeners = new Set();
+  let windowsApi;
+  Object.defineProperty(this, "windows", {
+    configurable: true,
+    enumerable: true,
+    get: () => windowsApi,
+    set(type) {
+      windowsApi = type;
+      const { getAPI, windowEventRegistrar } = type.prototype;
+      type.prototype.windowEventRegistrar = function (event, listener) {
+        const register = windowEventRegistrar.call(this, event, listener);
+        if (event != "domwindowclosed") {
+          return register;
+        }
+        return ({ fire }) => {
+          const reg = register({ fire });
+          const onPopupClosed = id => fire.async(id);
+          popupCloseListeners.add(onPopupClosed);
+          return {
+            unregister() {
+              popupCloseListeners.delete(onPopupClosed);
+              reg.unregister();
+            },
+            convert(_fire) {
+              fire = _fire;
+              reg.convert(_fire);
+            },
+          };
+        };
+      };
+      type.prototype.getAPI = function (context) {
+        const api = getAPI.call(this, context);
+        const origCreate = api.windows.create;
+        const origGet = api.windows.get;
+        const origUpdate = api.windows.update;
+        const origRemove = api.windows.remove;
+        api.windows.get = async (windowId, getInfo) => {
+          const info = ours()?.getExtensionPopupInfo?.(windowId);
+          return info ?? origGet(windowId, getInfo);
+        };
+        api.windows.update = async (windowId, updateInfo) => {
+          const info = ours()?.updateExtensionPopup?.(windowId, updateInfo);
+          return info ?? origUpdate(windowId, updateInfo);
+        };
+        api.windows.remove = async windowId => {
+          const win = ours();
+          if (win?.getExtensionPopupInfo?.(windowId)) {
+            win.closeExtensionPopup();
+            return;
+          }
+          return origRemove(windowId);
+        };
+        api.windows.create = async createData => {
+          const win = ours();
+          if (!win) {
+            return origCreate(createData);
+          }
+          const isPopup =
+            createData.type !== null &&
+            createData.type !== undefined &&
+            createData.type != "normal";
+          const rawUrls =
+            createData.url == null
+              ? []
+              : Array.isArray(createData.url)
+                ? createData.url
+                : [createData.url];
+          const urls = rawUrls.map(u => context.uri.resolve(u));
+          for (const url of urls) {
+            if (
+              !context.checkLoadURL(url, { dontReportErrors: true }) &&
+              !url.startsWith("moz-extension://")
+            ) {
+              throw new ExtensionUtils.ExtensionError(`Illegal URL: ${url}`);
+            }
+          }
+          if (isPopup && urls.length) {
+            const url = urls[0];
+            const windowId = ++nextPopupWindowId;
+            win.openExtensionPopup(context.extension, url, {
+              width: createData.width,
+              height: createData.height,
+              allowScriptsToClose: createData.allowScriptsToClose !== false,
+              principal: context.principal,
+              windowId,
+              windowType: createData.type,
+              incognito: !!createData.incognito,
+              onClose() {
+                for (const listener of popupCloseListeners) {
+                  listener(windowId);
+                }
+              },
+            });
+            return win.getExtensionPopupInfo(windowId);
+          }
+          for (const url of urls) {
+            const tab = win.gBrowser.addTab(url, {
+              triggeringPrincipal: context.principal,
+            });
+            if (createData.focused !== false) {
+              win.gBrowser.selectedTab = tab;
+            }
+          }
+          return context.extension.windowManager
+            .getWrapper(win)
+            .convert({ populate: true });
+        };
+        return api;
+      };
+    },
+  });
+
+  const activeTabDesc = Object.getOwnPropertyDescriptor(
+    Window.prototype,
+    "activeTab"
+  );
+  if (activeTabDesc?.get) {
+    Object.defineProperty(Window.prototype, "activeTab", {
+      configurable: true,
+      get() {
+        if (this.window == ours() && !this.window.gBrowser.selectedTab) {
+          return null;
+        }
+        return activeTabDesc.get.call(this);
+      },
+    });
+  }
 
   Object.defineProperties(windowTracker, {
     isBrowserWindow: {

@@ -27,8 +27,14 @@
   <script src="chrome://denial/content/tools.js" />
   <script src="chrome://denial/content/window.js" />
   <script src="chrome://denial/content/zoom.js" />
+  <script src="chrome://denial/content/ext-popup.js" />
   <script src="chrome://denial/content/extensions.js" />
   <stack class="tabs" flex="1" />
+  <html:div id="extension-popup-backdrop" hidden="true">
+    <html:div id="extension-popup-card">
+      <box id="extension-popup-host" flex="1" />
+    </html:div>
+  </html:div>
   <box id="tabbrowser-tabs" hidden="true" />
   <!-- Buttons Firefox's own code turns on and off. -->
   <box hidden="true">

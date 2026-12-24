@@ -39,7 +39,8 @@ to `~/.local/share/vector5`.
 - **Lists**: bookmarks, history, downloads, passwords and extensions, each
   with a search. uBlock Origin is there from the first start on: Firefox gets it
   from Mozilla once (`firefox/policies.json`), and it can be turned off or
-  removed.
+  removed. Extension popups (action, page action and popup windows) open as a
+  floating popup over the active page instead of a new tab (`firefox/content/ext-popup.js`).
 - **Zoom**: Ctrl with +, - and 0, or with the wheel. Each website keeps its own
   (`firefox/content/zoom.js`). The address says it unless it is the usual one,
   which a click on it brings back.
