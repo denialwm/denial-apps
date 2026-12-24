@@ -22,18 +22,35 @@ impl Files {
     /// Desktop left sidebar pane aligned flush with the top bar's left edge
     /// (`CONTENT_EDGE`) and top-aligned with the file list/grid island.
     pub(super) fn desktop_sidebar(&self, now: Instant, cx: &mut Context<Self>) -> Div {
-        let sections = self.navigation_sections(true, now, cx);
-        div()
+        let total_places = self.places.len() + 2;
+        let places_h =
+            (total_places as f32) * 42.0 + (total_places.saturating_sub(1) as f32) + 1.0;
+        let bm_shown = self.prefs.bookmarks.len().min(4);
+        let bm_h = if bm_shown == 0 {
+            0.0
+        } else {
+            (bm_shown as f32) * 42.0 + (bm_shown.saturating_sub(1) as f32) + 1.0 + ISLAND_GAP
+        };
+        let min_drives_h = if self.mounts.is_empty() {
+            0.0
+        } else {
+            ISLAND_GAP + 112.0
+        };
+        let sidebar_h = self.viewport_height - (10.0 + GROUP_HEIGHT + ISLAND_GAP) - 12.0;
+        let outer_scroll = sidebar_h < places_h + bm_h + min_drives_h;
+
+        let sections = self.navigation_sections(true, outer_scroll, now, cx);
+        let outer = div()
             .w(px(SIDEBAR_WIDTH))
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
-            .overflow_hidden()
-            .child(
-                // Block scroll viewport wrapping an uncompressed flex column so
-                // Taffy never shrinks cards, rows, or 1 px separators when the
-                // sidebar content exceeds the window height.
+            .overflow_hidden();
+        if outer_scroll {
+            // Very short window: let the whole sidebar scroll instead of
+            // shrinking Places or starving Drives.
+            outer.child(
                 div()
                     .cull_offscreen()
                     .replay_scroll(|_, _, _| false)
@@ -56,6 +73,26 @@ impl Files {
                             .children(sections),
                     ),
             )
+        } else {
+            // Normal desktop height: Places stays fixed at full height and the
+            // Drives card fills only up to the remaining space and scrolls
+            // internally, so the outer column never jiggles by a pixel.
+            outer.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .pl(px(CONTENT_EDGE))
+                    .pr_0()
+                    .pt_0()
+                    .pb(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(ISLAND_GAP))
+                    .overflow_hidden()
+                    .children(sections),
+            )
+        }
     }
 
     /// Mobile Browse tab: storage overview, places, bookmarks and volumes.
@@ -65,7 +102,7 @@ impl Files {
         now: Instant,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let sections = self.navigation_sections(false, now, cx);
+        let sections = self.navigation_sections(false, true, now, cx);
         div()
             .cull_offscreen()
             .replay_scroll(|_, _, _| false)
@@ -88,7 +125,13 @@ impl Files {
             .into_any_element()
     }
 
-    fn navigation_sections(&self, wide: bool, now: Instant, cx: &mut Context<Self>) -> Vec<Div> {
+    fn navigation_sections(
+        &self,
+        wide: bool,
+        outer_scroll: bool,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
         let look = &self.look;
         let sep = color(look.palette.separator, look.palette.separator_alpha);
         let mut sections = Vec::new();
@@ -394,37 +437,32 @@ impl Files {
             }
             let (op, dy) = self.launch.item(sections.len(), now);
             if wide {
-                // Keep the drives card capped to the remaining sidebar height
-                // so it hugs short lists and scrolls internally when drives overflow.
-                let sidebar_h = (self.viewport_height - (10.0 + GROUP_HEIGHT + ISLAND_GAP) - 12.0)
-                    .max(120.0);
-                let places_h =
-                    (total_places as f32) * 42.0 + (total_places.saturating_sub(1) as f32) + 2.0;
-                let bm_shown = self.prefs.bookmarks.len().min(4);
-                let bm_h = if bm_shown == 0 {
-                    0.0
+                let scroller = div()
+                    .cull_offscreen()
+                    .replay_scroll(|_, _, _| false)
+                    .id("desktop-mounts-scroll")
+                    .w_full()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.mounts_scroll)
+                    .child(mount_list);
+                let mount_island = if outer_scroll {
+                    island(look)
+                        .flex_none()
+                        .overflow_hidden()
+                        .child(scroller.max_h(px(152.)))
                 } else {
-                    (bm_shown as f32) * 42.0
-                        + (bm_shown.saturating_sub(1) as f32)
-                        + 2.0
-                        + ISLAND_GAP
+                    // Hug content when drives fit, or clamp to the exact
+                    // remaining sidebar height via Taffy flex shrinking and
+                    // scroll internally with zero pixel rounding drift.
+                    island(look)
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(scroller)
                 };
-                let drives_max_h = (sidebar_h - places_h - bm_h - ISLAND_GAP - 2.0).max(112.0);
-                let mount_island = island(look)
-                    .flex_none()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .cull_offscreen()
-                            .replay_scroll(|_, _, _| false)
-                            .id("desktop-mounts-scroll")
-                            .w_full()
-                            .max_h(px(drives_max_h))
-                            .overflow_y_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&self.mounts_scroll)
-                            .child(mount_list),
-                    );
                 sections.push(mount_island.relative().top(px(dy)).opacity(op));
             } else {
                 let mount_island = island(look).flex_none().overflow_hidden().child(mount_list);
