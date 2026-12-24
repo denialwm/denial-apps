@@ -24,8 +24,8 @@ wayland-backend = { version = "0.3.15", features = ["client_system", "dlopen"] }
 wayland-client = "0.31.11"
 wayland-protocols = { version = "0.32.9", features = ["client", "staging", "unstable"] }
 zbus = "5.19"
-# The local denialwm/gpui checkout, as Messages builds against; see
-# apps/messages/Cargo.toml for what it carries beyond upstream GPUI.
+# The local denialwm/gpui checkout, as Phone builds against; see
+# apps/phone/Cargo.toml for what it carries beyond upstream GPUI.
 gpui = { path = "../../../gpui/crates/gpui" }
 gpui_platform = { path = "../../../gpui/crates/gpui_platform", features = ["wayland"] }
 

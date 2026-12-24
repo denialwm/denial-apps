@@ -24,9 +24,8 @@ profile changes.
 
 | Name | Purpose |
 |---|---|
-| [`messages`](apps/messages) | SMS app, on Phonewave's dmail, and its notifier |
 | [`vector5`](apps/vector5) | Vector5, a web browser for phones and computers, in beta: our own window over Mozilla's Firefox |
-| [`calls`](apps/calls) | Phone and contacts app, on Phonewave's dmail |
+| [`phone`](apps/phone) | Phone: calls, messages and contacts, on Phonewave's dmail, and the notifier for new SMS |
 | [`camera`](apps/camera) | Camera app: our own raw pipeline, burst photos, front and back cameras |
 | [`clock`](apps/clock) | Desktop and mobile clock app: alarms (with `s2idle` hardware RTC wake), world clock, timers and stopwatch |
 | [`clock-service`](apps/clock-service) | `denial-clockd` (session alarm/timer daemon) and `denial-clock-wake` (`CAP_WAKE_ALARM` system wake helper for `s2idle`) |
@@ -90,15 +89,16 @@ Each app's launcher icon, `apps/<name>/org.denialwm.<Name>.png`, comes from
 the [Yaru](https://github.com/ubuntu/yaru) icon theme (commit `7f18973e`),
 whose icons are under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). They retain
-that license. Calls, Camera, Files, Messages, Packages, Settings
+that license. Phone (`org.denialwm.Calls.png`), Camera, Files, Phone's messages
+(`packaging/org.denialwm.Messages.png`, on their notifications), Packages, Settings
 and Sensors are Yaru's `calls-app`, `camera-app`, `filemanager-app`, `messaging-app`,
 `packages-app`, `settings-app` and `system-monitor-app` from `icons/src/fullcolor/default/apps/` (and `accented/apps/` for `filemanager-app`). Each is the 256-unit drawing of its
 source sheet, with the viewBox cropped to the drawing so it fills its square
-as Android's icons do, rendered at 512 px with `rsvg-convert`. Messages and
-Calls are recolored: every hex color with HSL saturation of at least 0.25
+as Android's icons do, rendered at 512 px with `rsvg-convert`. The two of
+Phone are recolored: every hex color with HSL saturation of at least 0.25
 (except Yaru's `#ff0000` guides) has its hue turned by +75° with lightness times
-0.58 for Messages (to green), and by +115° with lightness times 0.84 for
-Calls (to blue).
+0.58 for messages (to green), and by +115° with lightness times 0.84 for
+calls (to blue).
 
 Vector5's is its own logo, `apps/vector5/icon.svg`, rendered the same way.
 
