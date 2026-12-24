@@ -33,11 +33,11 @@ use denial_look_gpui::{
 use denial_look_gpui::{grid_rows, list_state, motion};
 use futures_lite::future;
 use gpui::{
-    AnyView, AnyWindowHandle, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Div,
-    DragMoveEvent, Entity, FocusHandle, Focusable, Font, FontWeight, HitboxBehavior, ListState,
-    LongPressEvent, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, RenderImage,
-    ScrollHandle, SharedString, Stateful, StyleRefinement, Subscription, Task, TouchDragEvent,
-    TouchPhase, WeakEntity, Window, WindowBackgroundAppearance, actions, canvas, div, prelude::*,
+    AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent, Entity,
+    FocusHandle, Focusable, Font, FontWeight, HitboxBehavior, ListState, LongPressEvent,
+    MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, RenderImage, ScrollHandle,
+    SharedString, Stateful, StyleRefinement, Subscription, Task, TouchDragEvent, TouchPhase,
+    WeakEntity, Window, WindowBackgroundAppearance, WindowHandle, actions, canvas, div, prelude::*,
     px,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
@@ -218,7 +218,7 @@ pub struct Browser {
     /// the bar went.
     grown: bool,
     /// What is said at the bottom, and what takes it away.
-    notice: Option<(AnyWindowHandle, Act)>,
+    notice: Option<OpenNotice>,
     notice_goes: Task<()>,
     /// The tabs that were closed, with their place, the last one last.
     closed: Vec<(usize, Tab)>,
@@ -262,6 +262,15 @@ pub struct Browser {
     _settings: Task<()>,
     _events: Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A notice popup that is currently open or animating out.
+struct OpenNotice {
+    window: WindowHandle<Notice>,
+    act: Act,
+    leaving: bool,
+    layout: notice::Layout,
+    desk: bool,
 }
 
 /// The on-screen keyboard, which Denial tells the height of: what is at the
@@ -1343,6 +1352,11 @@ impl Browser {
         {
             engine.hold(id, true);
         }
+        if let Some(open) = &mut self.notice
+            && open.act == Act::Undo
+        {
+            open.act = Act::Nothing;
+        }
         tab.preview = None;
         self.closed.push((at, tab));
         if self.closed.len() > CLOSED {
@@ -1373,10 +1387,10 @@ impl Browser {
             engine.hold(tab.id, false);
         }
         // The offer to do this.
-        if let Some((_, act)) = &mut self.notice
-            && *act == Act::Undo
+        if let Some(open) = &mut self.notice
+            && open.act == Act::Undo
         {
-            *act = Act::Nothing;
+            open.act = Act::Nothing;
             self.close_notice(cx);
         }
         let id = tab.id;
@@ -1426,26 +1440,65 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_notice(cx);
         let act = button.as_ref().map_or(Act::Nothing, |(_, act)| *act);
-        let notice = Notice {
-            look: self.look.clone(),
-            font: self.font.clone(),
-            browser: cx.entity().downgrade(),
-            parent: Window::window_handle(window),
+        let desk = self.desk();
+        let layout = notice::Layout::for_viewport(window.viewport_size(), self.keyboard.to, desk);
+        if let Some(open) = self.notice.take() {
+            if open.act == Act::Undo {
+                self.let_go();
+            }
+            if open.layout == layout && open.desk == desk {
+                let look = self.look.clone();
+                let updated = open
+                    .window
+                    .update(cx, |notice, _, cx| {
+                        notice.replace(look, text.clone(), button.clone(), cx)
+                    })
+                    .unwrap_or(false);
+                if updated {
+                    self.notice = Some(OpenNotice {
+                        window: open.window,
+                        act,
+                        leaving: false,
+                        layout,
+                        desk,
+                    });
+                    self.notice_goes = Self::notice_timer(cx);
+                    return;
+                }
+            } else {
+                let old = open.window;
+                cx.defer(move |cx| {
+                    let _ = old.update(cx, |_, window, _| window.remove_window());
+                });
+            }
+        }
+        let notice = Notice::new(
+            self.look.clone(),
+            self.font.clone(),
+            cx.entity().downgrade(),
+            Window::window_handle(window),
             text,
             button,
-            desk: self.desk(),
-            appeared: self.look.tween(menu::APPEAR),
-        };
-        let options = notice::window_options(window, self.keyboard.to);
+            desk,
+            layout,
+        );
+        let options = notice::window_options(window, layout);
         let opened = cx.open_window(options, move |_, cx| cx.new(|_| notice));
         self.notice_goes = cx.spawn(async move |this, cx| {
             let opened = match opened.await {
                 Ok(opened) => opened,
                 Err(error) => return eprintln!("vector5: a notice: {error}"),
             };
-            let kept = this.update(cx, |view, _| view.notice = Some((opened.into(), act)));
+            let kept = this.update(cx, |view, _| {
+                view.notice = Some(OpenNotice {
+                    window: opened,
+                    act,
+                    leaving: false,
+                    layout,
+                    desk,
+                });
+            });
             if kept.is_err() {
                 return;
             }
@@ -1454,16 +1507,33 @@ impl Browser {
         });
     }
 
+    fn notice_timer(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(notice::STAYS).await;
+            let _ = this.update(cx, |view, cx| view.close_notice(cx));
+        })
+    }
+
     fn close_notice(&mut self, cx: &mut Context<Self>) {
-        let Some((notice, act)) = self.notice.take() else {
+        self.notice_goes = Task::ready(());
+        let Some(open) = &mut self.notice else {
             return;
         };
-        if act == Act::Undo {
+        let undo = std::mem::replace(&mut open.act, Act::Nothing) == Act::Undo;
+        let leave = if open.leaving {
+            None
+        } else {
+            open.leaving = true;
+            Some(open.window)
+        };
+        if undo {
             self.let_go();
         }
-        cx.defer(move |cx| {
-            let _ = notice.update(cx, |_, window, _| window.remove_window());
-        });
+        if let Some(window) = leave {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |notice, window, cx| notice.leave(window, cx));
+            });
+        }
     }
 
     /// The button of a notice, which goes.
