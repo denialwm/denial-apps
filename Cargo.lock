@@ -802,6 +802,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "denial-clock",
+ "denial-sounds",
  "futures-lite",
  "libc",
  "serde",
@@ -1101,6 +1102,8 @@ name = "denial-sounds"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "serde_json",
+ "tone-decoder",
 ]
 
 [[package]]

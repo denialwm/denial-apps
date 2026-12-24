@@ -12,14 +12,18 @@ use serde_json::Value;
 
 use crate::denial;
 
-/// Plays a file through PipeWire.
+/// Plays a file through PipeWire where [`DENIAL`] is not installed.
 const PLAYER: &str = "pw-play";
-/// Lists and plays Denial's tones.
+/// Lists and plays Denial's tones, and files, each at its own volume whatever
+/// the media volume is.
 const DENIAL: &str = "/usr/bin/denial-sounds";
 /// What one of Denial's tones starts with in its settings.
 const PREFIX: &str = "denial:";
 /// The files the players take, by extension.
 const EXTENSIONS: [&str; 6] = ["wav", "flac", "ogg", "oga", "opus", "mp3"];
+
+/// An alarm is never quieter than this.
+const ALARM_LEAST: f64 = 0.15;
 
 /// What a tone is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,15 +104,24 @@ impl Kind {
 
     /// How loud it is, as Denial's settings have it.
     pub fn volume(self, document: &Value) -> f64 {
-        let (path, start) = match self {
-            Kind::Ringtone => ("sound.ringVolume", 0.8),
-            Kind::Message | Kind::Notification => ("sound.notificationVolume", 0.6),
-            Kind::Alarm => return 1.0,
+        let (path, start, least) = match self {
+            Kind::Ringtone => ("sound.ringVolume", 0.8, 0.0),
+            Kind::Message | Kind::Notification => ("sound.notificationVolume", 0.6, 0.0),
+            Kind::Alarm => ("sound.alarmVolume", 0.8, ALARM_LEAST),
         };
         denial::at(document, path)
             .as_f64()
             .unwrap_or(start)
-            .clamp(0.0, 1.0)
+            .clamp(least, 1.0)
+    }
+
+    /// What `denial-sounds` calls a sound of this kind.
+    fn role(self) -> &'static str {
+        match self {
+            Kind::Ringtone => "ringtone",
+            Kind::Message | Kind::Notification => "notification",
+            Kind::Alarm => "alarm",
+        }
     }
 }
 
@@ -309,45 +322,60 @@ pub fn remove(file: &Path) -> std::io::Result<()> {
     std::fs::remove_file(file)
 }
 
-/// A tone being tried. It stops, and its player is reaped, when this goes.
-pub struct Sound(Child);
+/// A tone being tried. It stops when this goes.
+pub struct Sound(Option<Child>);
 
 impl Sound {
-    pub fn play(tone: &Tone, volume: f64) -> std::io::Result<Self> {
-        let mut player = match tone {
-            Tone::Denial(name) => {
-                let mut player = Command::new(DENIAL);
-                player.args(["play", name]);
-                player
-            }
-            Tone::File(file) => {
-                let mut player = Command::new(PLAYER);
-                player.arg(file);
-                player
-            }
+    /// Plays `tone` as loud as when it rings: `volume` is what Denial's
+    /// settings have for `kind` now.
+    pub fn play(tone: &Tone, kind: Kind, volume: f64) -> std::io::Result<Self> {
+        let named = match tone {
+            Tone::Denial(name) => name.as_ref(),
+            Tone::File(file) => file.as_os_str(),
+        };
+        let mut player = if Path::new(DENIAL).is_file() {
+            let mut player = Command::new(DENIAL);
+            player.args(["play", kind.role()]).arg(named);
+            player
+        } else {
+            let mut player = Command::new(PLAYER);
+            player
+                .arg(named)
+                // A linear amplitude, which is a volume's cube. Read with
+                // the locale's decimal separator.
+                .arg(format!("--volume={:.4}", volume.powi(3)))
+                .env("LC_ALL", "C");
+            player
         };
         player
-            // A linear amplitude, which is a volume's cube: as loud as when
-            // it rings. Read with the locale's decimal separator.
-            .arg(format!("--volume={:.4}", volume.powi(3)))
-            .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map(Sound)
+            .map(|player| Sound(Some(player)))
     }
 
     /// Whether it has ended by itself.
     pub fn ended(&mut self) -> bool {
-        !matches!(self.0.try_wait(), Ok(None))
+        (self.0.as_mut()).is_none_or(|player| !matches!(player.try_wait(), Ok(None)))
     }
 }
 
 impl Drop for Sound {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let Some(mut player) = self.0.take() else {
+            return;
+        };
+        if !matches!(player.try_wait(), Ok(None)) {
+            return;
+        }
+        // Not killed: it may have raised the output, and puts it back first.
+        // SAFETY: the child is not collected yet, so the number is its own.
+        unsafe { libc::kill(player.id() as libc::pid_t, libc::SIGTERM) };
+        // Not waited for here, where the page is drawn.
+        let _ = std::thread::Builder::new()
+            .name("tone-ends".into())
+            .spawn(move || player.wait());
     }
 }
 

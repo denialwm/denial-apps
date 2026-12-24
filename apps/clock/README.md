@@ -40,7 +40,7 @@ or the device is suspended in `s2idle`:
 1. `denial-clockd` (in [`apps/clock-service`](../clock-service)) runs in the
    user's graphical session (`org.denialwm.Clock1`), persists state in
    `$XDG_STATE_HOME/denial/clock/state.json`, monitors `CLOCK_REALTIME` jumps
-   and `timedated` timezone changes, plays alarm tones (`pw-play` / `paplay` /
+   and `timedated` timezone changes, plays alarm tones (`denial-sounds` / `pw-play` / `paplay` /
    `aplay`), drives `hapticd`, wakes the display via
    `org.freedesktop.ScreenSaver`, and posts urgent notifications.
 2. `denial-clock-wake` runs as a minimal system D-Bus service

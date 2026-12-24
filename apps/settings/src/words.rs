@@ -294,7 +294,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     // Sound.
     ("Volume", "音量"),
     ("Media", "媒体"),
-    ("Apps, alarms and other playback", "应用、闹钟和其他播放声音"),
+    ("Apps that play sound", "播放声音的应用"),
     ("Ring volume", "铃声音量"),
     ("Incoming calls", "来电"),
     ("In-call volume", "通话音量"),
@@ -1974,6 +1974,8 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Alarm sound", "闹钟铃声"),
     ("Notification volume", "通知音量"),
     ("Messages and notifications", "短信和通知"),
+    ("Alarm volume", "闹钟音量"),
+    ("Alarms and timers", "闹钟和计时器"),
     ("Default ({tone})", "默认（{tone}）"),
     ("Default (no sound)", "默认（无声音）"),
     ("Denial's tones", "Denial 的提示音"),

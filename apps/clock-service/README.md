@@ -17,10 +17,11 @@ path; anything else is `dawn`. The built-in tones are code, from Phonewave's
 `services/audio/sounds`. A file that is gone, damaged or not ready within a second rings
 as `dawn` too. Files are decoded by Phonewave's
 `services/audio/tone-decoder`, which keeps their first minute and loops it.
-`denial-clockd` feeds the sound to `pw-play`, else `paplay`, else `aplay`
-(`src/playback.rs`). A player that fails or ends while the alarm rings is
-replaced by the next, after 0.25 seconds at first and at most 5, until the
-alarm is answered.
+`denial-clockd` feeds the sound to Phonewave's `denial-sounds`, which plays it
+at `sound.alarmVolume` whatever the media volume is, else to `pw-play`,
+`paplay` or `aplay`, which play it under the media volume (`src/playback.rs`).
+A player that fails or ends while the alarm rings is replaced by the next,
+after 0.25 seconds at first and at most 5, until the alarm is answered.
 
 Packaging files for systemd and D-Bus live under `packaging/` and are installed
 by Phonewave's `denial-app-clock` split package in

@@ -323,7 +323,7 @@ impl Settings {
 
     fn play_tone(&mut self, kind: Kind, tone: Tone, cx: &mut Context<Self>) {
         let document = self.denial.document.as_ref().unwrap_or(&Value::Null);
-        let sound = match Sound::play(&tone, kind.volume(document)) {
+        let sound = match Sound::play(&tone, kind, kind.volume(document)) {
             Ok(sound) => sound,
             Err(error) => {
                 eprintln!("settings: playing {}: {error}", tone.kept());

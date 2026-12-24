@@ -559,7 +559,7 @@ pub static GROUPS: &[Group] = &[
                         "Volume",
                         &[
                             item("sound.media", "Media", Kind::Slider(0.5))
-                                .detail("Apps, alarms and other playback")
+                                .detail("Apps that play sound")
                                 .from(Source::Volume),
                             measured(
                                 "sound.ring",
@@ -581,6 +581,16 @@ pub static GROUPS: &[Group] = &[
                                 SliderUnit::Percent,
                             )
                             .detail("Messages and notifications"),
+                            measured(
+                                "sound.alarmVolume",
+                                "Alarm volume",
+                                "sound.alarmVolume",
+                                0.8,
+                                0.15,
+                                1.0,
+                                SliderUnit::Percent,
+                            )
+                            .detail("Alarms and timers"),
                             item("sound.call", "In-call volume", Kind::Slider(0.0))
                                 .from(Source::CallVolume),
                         ],
