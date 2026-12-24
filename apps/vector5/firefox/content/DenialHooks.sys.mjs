@@ -174,11 +174,20 @@ function hookPicker() {
   };
 }
 
-/** The camera and the microphone (asks.js). */
+/** The camera, the microphone and the screen (asks.js, site.js). */
 function hookDevices() {
   const { WebRTCParent } = ChromeUtils.importESModule(
     "resource:///actors/WebRTCParent.sys.mjs"
   );
+  const { webrtcUI } = ChromeUtils.importESModule(
+    "resource:///modules/webrtcUI.sys.mjs"
+  );
+  // Its own opens a window that says what is shared.
+  webrtcUI.updateGlobalIndicator = () => {
+    for (const window of DenialHooks.windows) {
+      window.sharingChanged();
+    }
+  };
   const { receiveMessage } = WebRTCParent.prototype;
   WebRTCParent.prototype.receiveMessage = function (message) {
     const { name, data } = message;

@@ -37,19 +37,38 @@ const PRIVATE = {
 };
 
 const extensions = {
-  async rows(text) {
+  icons: new Map(),
+
+  /** An extension's own icon, as a row has it. */
+  async iconOf({ id, version, iconURL }) {
+    const which = `${id} ${version}`;
+    if (iconURL && !this.icons.has(which)) {
+      this.icons.set(which, await pngOf(iconURL).catch(() => null));
+    }
+    return this.icons.get(which);
+  },
+
+  /** `brief`: only those that do something. */
+  async rows(text, refresh, brief) {
     startExtensions();
     const all = (await AddonManager.getAddonsByTypes(["extension"]))
       .filter(addon => !addon.isSystem && !addon.hidden)
+      .filter(addon => !brief || addon.isActive)
       .sort((a, b) => a.name.localeCompare(b.name));
     const has = id => all.some(addon => addon.id == id);
-    const rows = all.map(addon => ({
-      title: addon.name,
-      detail: addon.isActive ? addon.description : "Off",
-      icon: "extension",
-      end: "more",
-      addon,
-    }));
+    const rows = await Promise.all(
+      all.map(async addon => ({
+        title: addon.name,
+        detail: addon.isActive ? addon.description : "Off",
+        icon: "extension",
+        png: await this.iconOf(addon),
+        end: "more",
+        addon,
+      }))
+    );
+    if (brief) {
+      return rows;
+    }
     const others = SUGGESTED.filter(({ id }) => !has(id)).map(one => ({
       ...one,
       icon: "extension",

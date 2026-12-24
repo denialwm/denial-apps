@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """check FIREFOX: starts an assembled Firefox without a screen, and has our
 window in it open a page, find a word on it, list the extensions and the newest
-downloads, show a page's question, make a website an app with a window of its
-own, and give a tab to another window with its page as it is. A Firefox that
+downloads, show a page's question, duplicate a tab, suggest a bookmark, change
+the usual zoom and what a website may do, make a website an app with a window of
+its own, and give a tab to another window with its page as it is. A Firefox that
 changed under our window fails here."""
 import http.server
 import json
@@ -110,10 +111,26 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
         do({"cmd": "select", "tab": 1}, "shown", tab=1)
         do({"cmd": "find", "tab": 1, "text": "word"}, "found", tab=1)
         do({"cmd": "list", "list": "extensions", "text": ""}, "list", list="extensions")
-        do({"cmd": "newest", "most": 6}, "newest", rows=[])
+        do({"cmd": "brief", "list": "downloads", "most": 6}, "brief", rows=[])
+        do({"cmd": "brief", "list": "extensions", "most": 6}, "brief", rows=[])
         do({"cmd": "load", "tab": 1, "text": ASKING}, "ask", tab=1)
 
         do({"cmd": "load", "tab": 2, "text": START}, "title", tab=2, title="Start")
+        do({"cmd": "duplicate", "tab": 5, "old": 2, "text": START}, "title", tab=5, title="Start")
+        do({"cmd": "star", "tab": 2}, "starred", tab=2, on=True)
+        found = do({"cmd": "suggest", "text": "star"}, "suggested")
+        assert any(row.get("bookmark") for row in found["sites"]), found
+        do({"cmd": "set", "name": "zoom", "value": 1}, "settings", zoom=110)
+        do({"cmd": "set", "name": "zoom", "value": -1}, "settings", zoom=100)
+        rights = do({"cmd": "site", "tab": 2}, "ask", tab=2)
+        place = next(one for one in rights["options"] if one["label"] == "Location")
+        assert place["detail"] == "Asks", place
+        states = do({"cmd": "answer", "id": rights["id"], "option": place["value"]}, "ask",
+                    title="Location")
+        do({"cmd": "answer", "id": states["id"], "option": 1}, "notice")
+        rights = do({"cmd": "site", "tab": 2}, "ask", tab=2)
+        assert any(one.get("detail") == "Allowed" for one in rights["options"]), rights
+        browser.tell({"cmd": "answer", "id": rights["id"]})
         asked = do({"cmd": "webApp", "tab": 2, "text": "Start"}, "ask", tab=2)
         fields = [field["value"] for field in asked["fields"]]
         assert fields == ["App", START], fields

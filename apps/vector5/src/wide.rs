@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use crate::browser::{Browser, View};
-use crate::engine::List;
+use crate::engine::{List, Sharing};
 use crate::hover::{Glow, spinner};
 use crate::menu::Choice;
 use crate::sites;
@@ -701,13 +701,17 @@ impl Browser {
                     .gap(px(9.))
                     .pl(px(12.))
                     .pr(px(CROSS_ZONE - CROSS))
-                    .child(if place.face.loading {
+                    .child(if let Some(sharing) = place.face.sharing {
+                        icon(sharing.face().1, px(FACE), solid(self.look.accent_text))
+                            .into_any_element()
+                    } else if place.face.loading {
                         div()
                             .flex_none()
                             .size(px(FACE))
                             .child(spinner(px(FACE), solid(self.look.accent_text)))
+                            .into_any_element()
                     } else {
-                        self.face(&place.face, FACE)
+                        self.face(&place.face, FACE).into_any_element()
                     })
                     .child(
                         div()
@@ -828,8 +832,13 @@ impl Browser {
             .gap(px(GAP))
             .when(desk, |end| {
                 end.w(px(side))
+                    .child(
+                        self.button("extensions", Icon::Extension, cx, |this, _, _| {
+                            this.open_brief(List::Extensions)
+                        }),
+                    )
                     .child(self.button("downloads", Icon::Update, cx, |this, _, _| {
-                        this.open_newest()
+                        this.open_brief(List::Downloads)
                     }))
             })
             .when(!desk, |end| end.child(self.tabs_button(cx)))
@@ -895,9 +904,10 @@ impl Browser {
             .child(self.menu_button(cx))
     }
 
-    /// How far the button beside the menu's is from the window's right end.
-    pub(crate) fn beside_menu(&self) -> f32 {
-        8.0 + self.control() + GAP
+    /// How far the button of a list is from the window's right end.
+    pub(crate) fn beside_menu(&self, list: List) -> f32 {
+        let after = if list == List::Extensions { 2.0 } else { 1.0 };
+        8.0 + after * (self.control() + GAP)
     }
 
     fn address(&self, view: View, tab: &Tab, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -945,7 +955,14 @@ impl Browser {
         };
         field
             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)))
-            .child(icon(kind, px(16.), secondary))
+            .pl(px(6.))
+            .gap(px(3.))
+            .child(
+                self.press("site", cx, Self::show_site)
+                    .size(px(28.))
+                    .child(icon(kind, px(16.), secondary)),
+            )
+            .children(tab.sharing.map(|sharing| self.shares(sharing, cx)))
             .child(
                 div()
                     .flex_1()
@@ -968,8 +985,34 @@ impl Browser {
                             .child(tab.path.clone()),
                     ),
             )
-            .children((tab.zoom != 100 || self.zoom_said.is_some()).then(|| self.zoomed(tab, cx)))
+            .children((tab.zoomed || self.zoom_said.is_some()).then(|| self.zoomed(tab, cx)))
             .child(self.star(tab, cx))
+    }
+
+    /// Shows what there is to know of the page's website, under the address.
+    fn show_site(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = window.mouse_position().x;
+        self.own_at = Some(point(at, px(self.page_top() + 2.0)));
+        self.choose(Choice::Site, window, cx);
+    }
+
+    /// What the page gets of the device, in the address. A click shows how to
+    /// take it back.
+    fn shares(&self, sharing: Sharing, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (label, glyph) = sharing.face();
+        let accent = self.look.accent_text;
+        self.press("shares", cx, Self::show_site)
+            .w_auto()
+            .h(px(24.))
+            .px(px(9.))
+            .mr(px(5.))
+            .gap(px(6.))
+            .rounded(px(12.))
+            .bg(color(accent, 0.16))
+            .text_size(px(12.5))
+            .text_color(solid(accent))
+            .child(icon(glyph, px(14.), solid(accent)))
+            .child(say(label))
     }
 
     /// How large the page is, in the address. A click makes it as it was.

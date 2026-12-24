@@ -7,16 +7,17 @@
  * bookmarks, the history. It sends the whole list again whenever it changes.
  *
  * In:  {cmd: "list", list, text} (shows a list, with `text` in its rows, and
- *      follows it; null: none is shown), {cmd: "newest", most} (the same for
- *      the newest downloads; 0: no longer), {cmd: "row", id, action, newest}
- *      ("open": a tap on it, "end": a tap on what is at its end; `newest`: on
- *      one of those),
+ *      follows it; null: none is shown), {cmd: "brief", list, most} (the same
+ *      for the first rows of a list, under its button; null: no longer),
+ *      {cmd: "row", id, action, brief} ("open": a tap on it, "end": a tap on
+ *      what is at its end; `brief`: on one of those),
  *      {cmd: "star", tab} (makes its page a bookmark, or none any more),
  *      {cmd: "noticed", id} (a notice's button), {cmd: "alert", id} (nobody
  *      looks at the browser: the notice is for the system to show)
  * Out: {event: "list", list, text, rows: [{id, title, detail, icon, end,
- *      progress, heading}]}, {event: "newest", rows}, {event: "show", list}, {event: "open", url, how}
- *      ("here", "new", "private"), {event: "copy", text},
+ *      progress, heading, png}]}, {event: "brief", list, rows},
+ *      {event: "show", list}, {event: "open", url, how} ("here", "new",
+ *      "private"), {event: "copy", text},
  *      {event: "launch", what} (a file or an address for another app),
  *      {event: "starred", tab, on}, {event: "notice", id, text, button}
  */
@@ -50,12 +51,17 @@ function hostOf(url) {
 
 /**
  * Lets the person choose what to do: `choices` are [label, icon, what it
- * does].
+ * does, what is said at its end].
  */
 async function offer(browser, question, choices) {
   const answer = await ask(browser, {
     ...question,
-    options: choices.map(([label, icon], value) => ({ label, icon, value })),
+    options: choices.map(([label, icon, , detail], value) => ({
+      label,
+      icon,
+      detail,
+      value,
+    })),
   }).answer;
   await choices[answer?.option]?.[2]();
 }
@@ -290,6 +296,22 @@ const bookmarks = {
     });
   },
 
+  /** All of them, the newest first. */
+  async all() {
+    const db = await PlacesUtils.promiseDBConnection();
+    const found = await db.executeCached(
+      `SELECT IFNULL(b.title, ""), h.url, h.visit_count
+       FROM moz_bookmarks b JOIN moz_places h ON b.fk = h.id
+       WHERE b.parent = (SELECT id FROM moz_bookmarks WHERE guid = :folder)
+       ORDER BY b.dateAdded DESC`,
+      { folder: PlacesUtils.bookmarks.mobileGuid }
+    );
+    return found.map(row => {
+      const [title, url, visits] = [0, 1, 2].map(at => row.getResultByIndex(at));
+      return { title, url, visits };
+    });
+  },
+
   async tap({ guid, url, title }, action) {
     if (action == "open") {
       openPage(url, "here");
@@ -428,8 +450,7 @@ const visited = {
 const LISTS = { downloads, bookmarks, history: visited };
 
 /**
- * What shows, by where: the list on "screen", and the "newest" downloads over
- * it. Each has its list's name, what is looked for in it, how many rows it has
+ * What shows, by where: the list on "screen", and the "brief" one over it. Each has its list's name, what is looked for in it, how many rows it has
  * at most, and those.
  */
 const listed = new Map();
@@ -450,14 +471,15 @@ async function sendList(where, refresh = false) {
     return;
   }
   const { list, text = "", most } = showing;
-  const all = await LISTS[list].rows(text.trim().toLowerCase(), refresh);
+  const brief = where == "brief";
+  const all = await LISTS[list].rows(text.trim().toLowerCase(), refresh, brief);
   if (showing != listed.get(where)) {
     return;
   }
   const rows = all.slice(0, most);
   showing.rows = new Map(rows.map((row, id) => [id, row]));
   control.send({
-    event: where == "newest" ? "newest" : "list",
+    event: brief ? "brief" : "list",
     list,
     text,
     rows: rows.map((row, id) => ({
@@ -468,6 +490,7 @@ async function sendList(where, refresh = false) {
       end: row.end,
       progress: row.progress,
       heading: row.heading,
+      png: row.png,
     })),
   });
 }

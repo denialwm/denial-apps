@@ -25,7 +25,8 @@
  *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"},
  *      {cmd: "answer", ...} (see asks.js),
  *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js,
- *      glass.js, move.js, suggest.js, tools.js, webapp.js and zoom.js
+ *      glass.js, move.js, site.js, suggest.js, tools.js, webapp.js and
+ *      zoom.js
  * Out: {event: "location", tab, url, site, outside, back, forward} (`site`: the
  *      extension whose page it is, `outside`: it is not of the web app's
  *      website), {event: "title", tab, title},
@@ -33,11 +34,13 @@
  *      {event: "preview", tab, path, width, height},
  *      {event: "opened", tab, from, popup, behind}, {event: "closed", tab},
  *      {event: "gone", tab} (its process died: its page has to load again),
- *      {event: "settings", engines, engine, strict, httpsOnly, version},
+ *      {event: "settings", engines, engine, strict, httpsOnly, zoom,
+ *      version},
  *      {event: "searched", text} (what was loaded is no address: it was
  *      looked up), {event: "cleared"}, {event: "ask"}, {event: "unask"} (see
  *      asks.js), {event: "fullscreen"} (see fullscreen.js), and those of
- *      lists.js, move.js, suggest.js, tools.js, webapp.js and zoom.js
+ *      lists.js, move.js, site.js, suggest.js, tools.js, webapp.js and
+ *      zoom.js
  */
 
 /* import-globals-from asks.js */
@@ -48,6 +51,7 @@
 /* import-globals-from lists.js */
 /* import-globals-from move.js */
 /* import-globals-from shared.js */
+/* import-globals-from site.js */
 /* import-globals-from tools.js */
 /* import-globals-from webapp.js */
 /* import-globals-from zoom.js */
@@ -187,6 +191,9 @@ async function command(message) {
     case "adopt":
       await adoptTab(message);
       break;
+    case "duplicate":
+      await duplicateTab(message);
+      break;
     case "dragPicture":
       await sendDragPicture(message);
       break;
@@ -262,11 +269,16 @@ async function command(message) {
     case "list":
       await showList("screen", message.list && { list: message.list, text });
       break;
-    case "newest":
+    case "brief":
       await showList(
-        "newest",
-        message.most && { list: "downloads", most: message.most }
+        "brief",
+        message.list && { list: message.list, most: message.most }
       );
+      break;
+    case "site":
+      if (browser) {
+        await showSite(browser);
+      }
       break;
     case "suggest":
       await suggest(text);
@@ -279,7 +291,7 @@ async function command(message) {
       break;
     case "row":
       await rowTapped(
-        message.newest ? "newest" : "screen",
+        message.brief ? "brief" : "screen",
         message.id,
         message.action
       );
@@ -491,6 +503,8 @@ function hold(browser, on) {
   if (on) {
     dropAsks(browser);
     browser.browsingContext.mediaController?.mute();
+    stopSharing(browser, "screen");
+    stopSharing(browser, "devices");
   } else {
     browser.browsingContext.mediaController?.unmute();
   }
@@ -551,6 +565,7 @@ async function sendSettings() {
     engine: SearchService.defaultEngine.name,
     strict: Services.prefs.getStringPref(SETTINGS.strict, "") == "strict",
     httpsOnly: Services.prefs.getBoolPref(SETTINGS.httpsOnly),
+    zoom: Math.round(usualZoom * 100),
     version: Services.appinfo.version,
   });
 }
@@ -578,6 +593,9 @@ async function set(name, value) {
     }
     case "httpsOnly":
       Services.prefs.setBoolPref(SETTINGS.httpsOnly, value);
+      break;
+    case "zoom":
+      stepUsualZoom(value);
       break;
   }
 }

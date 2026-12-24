@@ -21,6 +21,7 @@
  *      are null when the person turned away.
  */
 
+/* import-globals-from site.js */
 /* import-globals-from window.js */
 
 "use strict";
@@ -406,7 +407,7 @@ async function openPicker(actor, { type, detail }) {
   }
 }
 
-// The camera and the microphone.
+// The camera, the microphone and the screen.
 
 const devicesAsked = new Map();
 
@@ -415,24 +416,25 @@ function cancelDevices(callID) {
 }
 
 async function askDevices(actor, request) {
-  const { SitePermissions } = ChromeUtils.importESModule(
-    "resource:///modules/SitePermissions.sys.mjs"
-  );
   const browser = actor.getBrowser();
   const principal =
     Services.scriptSecurityManager.createContentPrincipalFromOrigin(
       request.origin
     );
+  // What is of the screen comes in place of the cameras.
   const { audioInputDevices: microphones, videoInputDevices: cameras } = request;
-  const kinds = [cameras.length && "camera", microphones.length && "microphone"];
+  const isScreen = request.sharingScreen;
+  const kinds = [
+    cameras.length && (isScreen ? "screen" : "camera"),
+    microphones.length && "microphone",
+  ];
   const wanted = kinds.filter(kind => kind);
   const state = kind =>
     SitePermissions.getForPrincipal(principal, kind, browser).state;
-  // Neither the screen nor a choice of speakers is offered.
+  // Neither a tab's sound nor a choice of speakers is offered.
   if (
     !browser ||
     !wanted.length ||
-    request.sharingScreen ||
     request.sharingAudio ||
     wanted.some(kind => state(kind) == SitePermissions.BLOCK)
   ) {
@@ -444,6 +446,10 @@ async function askDevices(actor, request) {
   }
   const words = new Localization(["browser/webrtcIndicator.ftl"], true);
   const site = siteOf(principal);
+  // Where the system asks what to share, this only says who wants to know.
+  const portal = isScreen
+    ? cameras.find(one => one.canRequestOsLevelPrompt)
+    : undefined;
   const question = ask(browser, {
     title: site,
     text: words.formatValueSync(
@@ -451,21 +457,24 @@ async function askDevices(actor, request) {
       { origin: site }
     ),
     options:
-      cameras.length > 1
+      cameras.length > 1 && !portal
         ? cameras.map(({ name, deviceIndex }) => ({
             label: name,
             value: deviceIndex,
           }))
         : undefined,
-    chosen: cameras[0]?.deviceIndex,
-    check: { label: "Remember for this website", on: false },
-    buttons: ["Allow", "Don't allow"],
+    chosen: portal ? undefined : cameras[0]?.deviceIndex,
+    // The screen is asked for each time.
+    check: isScreen
+      ? undefined
+      : { label: "Remember for this website", on: false },
+    buttons: [portal ? "Choose what to share" : "Allow", "Don't allow"],
   });
   devicesAsked.set(request.callID, question);
   const answer = await question.answer;
   devicesAsked.delete(request.callID);
   const allowed = answer?.button === 0;
-  if (answer && answer.button !== null) {
+  if (answer && answer.button !== null && !isScreen) {
     for (const kind of wanted) {
       if (answer.check || !allowed) {
         SitePermissions.setForPrincipal(
@@ -485,6 +494,7 @@ async function askDevices(actor, request) {
     return;
   }
   const camera =
+    portal ??
     cameras.find(({ deviceIndex }) => deviceIndex == answer.option) ??
     cameras[0];
   if (camera) {

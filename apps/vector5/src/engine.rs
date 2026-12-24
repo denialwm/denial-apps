@@ -9,12 +9,13 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use denial_look::Look;
 use denial_look_gpui::Icon;
-use gpui::SharedString;
+use gpui::{Image, SharedString};
 use serde_json::{Value, json};
 
 use crate::carried;
@@ -105,8 +106,8 @@ pub enum Event {
     Fullscreen(bool),
     /// What a list has in it now.
     List(List, Vec<Entry>),
-    /// The newest downloads as they are now.
-    Newest(Vec<Entry>),
+    /// The first rows of the list under its button, as they are now.
+    Brief(List, Vec<Entry>),
     /// A list is to be looked at.
     ShowList(List),
     Open {
@@ -126,7 +127,14 @@ pub enum Event {
     Zoomed {
         tab: i64,
         percent: u16,
+        /// Most websites have that size.
+        usual: bool,
         asked: bool,
+    },
+    /// What a tab's page gets of the screen, the camera or the microphone now.
+    Sharing {
+        tab: i64,
+        what: Option<Sharing>,
     },
     /// What is looked for in a tab's page is there `of` times, and the one
     /// shown is the `at`th.
@@ -161,6 +169,8 @@ pub struct Settings {
     /// Strict tracking protection.
     pub strict: bool,
     pub https_only: bool,
+    /// How large websites are that were given no other size, in percent.
+    pub zoom: u64,
     pub version: SharedString,
 }
 
@@ -205,6 +215,8 @@ pub struct Entry {
     pub title: SharedString,
     pub detail: SharedString,
     pub icon: Option<Icon>,
+    /// Its own, in place of that.
+    pub picture: Option<Arc<Image>>,
     /// What stands at its end.
     pub end: Option<Icon>,
     /// How far it is, 0 to 1.
@@ -225,14 +237,34 @@ pub struct Pane {
     pub shown: f32,
 }
 
-/// A website of the history. See content/suggest.js.
+/// A website of the history, or a bookmark. See content/suggest.js.
 #[derive(Clone)]
 pub struct Visited {
     pub url: SharedString,
-    /// Its first page's title, if that is known.
+    pub bookmark: bool,
+    /// The bookmark's title, or that of the website's first page, if it is
+    /// known.
     pub title: SharedString,
     /// Its name and its icon.
     pub face: Face,
+}
+
+/// What a page gets of the device: the most there is to see or hear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sharing {
+    Screen,
+    Camera,
+    Microphone,
+}
+
+impl Sharing {
+    pub fn face(self) -> (&'static str, Icon) {
+        match self {
+            Self::Screen => ("Sharing the screen", Icon::Computer),
+            Self::Camera => ("Using the camera", Icon::Video),
+            Self::Microphone => ("Using the microphone", Icon::Microphone),
+        }
+    }
 }
 
 /// Where an address opens.
@@ -275,6 +307,8 @@ impl Ask {
 #[derive(Clone, Default)]
 pub struct Choice {
     pub label: SharedString,
+    /// What it is now, at its end.
+    pub detail: SharedString,
     pub value: i64,
     pub icon: Option<Icon>,
     /// Over the ones after it, and no choice itself.
@@ -471,6 +505,18 @@ impl Engine {
         }));
     }
 
+    /// Makes `tab`, which is as the tab `old` is and was.
+    pub fn duplicate(&self, tab: &Tab, old: i64) {
+        self.send(json!({
+            "cmd": "duplicate",
+            "tab": tab.id,
+            "old": old,
+            "text": tab.url,
+            "private": tab.private,
+            "desktop": tab.desktop,
+        }));
+    }
+
     /// Has a tab drawn as a pointer carries it: `Event::Carried`.
     pub fn draw_carried(&self, tab: &Tab, look: &Look, font: &str, scale: f32) {
         let hex = |color: u32| format!("#{color:06x}");
@@ -584,16 +630,16 @@ impl Engine {
         self.send(json!({ "cmd": "set", "name": name, "value": value.into() }));
     }
 
-    /// Follows the newest downloads, so many of them: `Event::Newest`. None is
+    /// Follows the first rows of a list, so many of them: `Event::Brief`. None is
     /// followed after 0.
-    pub fn newest(&self, most: usize) {
-        self.send(json!({ "cmd": "newest", "most": most }));
+    pub fn brief(&self, list: Option<List>, most: usize) {
+        self.send(json!({ "cmd": "brief", "list": list.map(List::name), "most": most }));
     }
 
-    /// A tap on one of the newest downloads, as `row`.
-    pub fn newest_row(&self, id: i64, end: bool) {
+    /// A tap on one of those, as `row`.
+    pub fn brief_row(&self, id: i64, end: bool) {
         let action = if end { "end" } else { "open" };
-        self.send(json!({ "cmd": "row", "id": id, "action": action, "newest": true }));
+        self.send(json!({ "cmd": "row", "id": id, "action": action, "brief": true }));
     }
 
     /// Shows a list with `text` in its rows, and follows it: `Event::List`.
@@ -602,7 +648,7 @@ impl Engine {
         self.send(json!({ "cmd": "list", "list": list.map(List::name), "text": text }));
     }
 
-    /// Asks for the visited websites that go with `text`:
+    /// Asks for the visited websites and the bookmarks that go with `text`:
     /// `Event::Suggested`.
     pub fn suggest(&self, text: &str) {
         self.send(json!({ "cmd": "suggest", "text": text }));
@@ -628,6 +674,11 @@ impl Engine {
     pub fn row(&self, id: i64, end: bool) {
         let action = if end { "end" } else { "open" };
         self.send(json!({ "cmd": "row", "id": id, "action": action }));
+    }
+
+    /// Shows what there is to know and to decide about a tab's website.
+    pub fn site(&self, tab: i64) {
+        self.send(json!({ "cmd": "site", "tab": tab }));
     }
 
     /// Makes a tab's page a bookmark, or none any more.
@@ -862,6 +913,7 @@ fn parse(line: &str) -> Option<Event> {
             engine: text("engine")?.into(),
             strict: on("strict")?,
             https_only: on("httpsOnly")?,
+            zoom: value["zoom"].as_u64()?,
             version: text("version")?.into(),
         }),
         "searched" => Event::Searched(text("text")?),
@@ -891,7 +943,10 @@ fn parse(line: &str) -> Option<Event> {
             List::from(&value["list"])?,
             value["rows"].as_array()?.iter().map(parse_entry).collect(),
         ),
-        "newest" => Event::Newest(value["rows"].as_array()?.iter().map(parse_entry).collect()),
+        "brief" => Event::Brief(
+            List::from(&value["list"])?,
+            value["rows"].as_array()?.iter().map(parse_entry).collect(),
+        ),
         "show" => Event::ShowList(List::from(&value["list"])?),
         "open" => Event::Open {
             url: text("url")?,
@@ -910,7 +965,17 @@ fn parse(line: &str) -> Option<Event> {
         "zoom" => Event::Zoomed {
             tab: tab()?,
             percent: value["percent"].as_u64()?.try_into().ok()?,
+            usual: on("usual")?,
             asked: on("asked")?,
+        },
+        "sharing" => Event::Sharing {
+            tab: tab()?,
+            what: match value["what"].as_str() {
+                Some("screen") => Some(Sharing::Screen),
+                Some("camera") => Some(Sharing::Camera),
+                Some(_) => Some(Sharing::Microphone),
+                None => None,
+            },
         },
         "found" => Event::Found {
             tab: tab()?,
@@ -930,12 +995,15 @@ fn shared(value: &Value) -> SharedString {
     value.as_str().unwrap_or_default().to_owned().into()
 }
 
+fn parse_png(png: &Value) -> Option<Vec<u8>> {
+    STANDARD.decode(png.as_str()?).ok()
+}
+
 fn parse_visited(site: &Value) -> Visited {
-    let png = site["png"]
-        .as_str()
-        .and_then(|png| STANDARD.decode(png).ok());
+    let png = parse_png(&site["png"]);
     Visited {
         url: shared(&site["url"]),
+        bookmark: site["bookmark"] == true,
         title: shared(&site["title"]),
         face: Face {
             host: shared(&site["host"]),
@@ -949,7 +1017,9 @@ fn parse_visited(site: &Value) -> Visited {
 fn parse_icon(name: &Value) -> Option<Icon> {
     Some(match name.as_str()? {
         "back" => Icon::Back,
+        "bell" => Icon::Bell,
         "block" => Icon::Block,
+        "camera" => Icon::Video,
         "close" => Icon::Close,
         "copy" => Icon::Copy,
         "cut" => Icon::Cut,
@@ -957,6 +1027,8 @@ fn parse_icon(name: &Value) -> Option<Icon> {
         "extension" => Icon::Extension,
         "file" => Icon::File,
         "list" => Icon::List,
+        "location" => Icon::Location,
+        "microphone" => Icon::Microphone,
         "paste" => Icon::Paste,
         "forward" => Icon::Chevron,
         "image" => Icon::Photos,
@@ -973,10 +1045,14 @@ fn parse_icon(name: &Value) -> Option<Icon> {
         "search" => Icon::Search,
         "retry" => Icon::Retry,
         "save" => Icon::Update,
+        "screen" => Icon::Computer,
         "send" => Icon::Send,
         "settings" => Icon::Settings,
         "share" => Icon::Share,
+        "shield" => Icon::Shield,
+        "speaker" => Icon::Speaker,
         "star" => Icon::Star,
+        "window" => Icon::ExternalLink,
         _ => return None,
     })
 }
@@ -987,6 +1063,7 @@ fn parse_entry(row: &Value) -> Entry {
         title: shared(&row["title"]),
         detail: shared(&row["detail"]),
         icon: parse_icon(&row["icon"]),
+        picture: parse_png(&row["png"]).map(site_icon),
         end: parse_icon(&row["end"]),
         progress: row["progress"].as_f64().map(|at| at as f32),
         heading: row["heading"] == true,
@@ -1004,6 +1081,7 @@ fn parse_ask(value: &Value) -> Option<Ask> {
         options: list("options")
             .map(|option| Choice {
                 label: text(&option["label"]),
+                detail: text(&option["detail"]),
                 value: option["value"].as_i64().unwrap_or(-1),
                 icon: parse_icon(&option["icon"]),
                 heading: option["heading"] == true,
@@ -1076,7 +1154,7 @@ mod tests {
         assert!(matches!(
             parse(
                 r#"{"event":"settings","engines":["A","B"],"engine":"B","strict":false,
-                "httpsOnly":true,"version":"1.0"}"#
+                "httpsOnly":true,"zoom":110,"version":"1.0"}"#
             ),
             Some(Event::Settings(Settings { engines, engine, https_only: true, .. }))
                 if engines.len() == 2 && engine == "B"

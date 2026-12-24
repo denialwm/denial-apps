@@ -8,15 +8,22 @@
  *
  * In:  {cmd: "adopt", tab, from, old, text, private, desktop} (takes tab `old`
  *      of the window named `from`; `text` is where it is, should it be gone),
+ *      {cmd: "duplicate", tab, old, text, private, desktop} (makes a tab with
+ *      the page of tab `old` and those before and after it),
  *      {cmd: "dragPicture", tab, path, scale, across, head, high, name, icon,
  *      font, back, fore, line, radius} (sizes in lp)
  * Out: {event: "dragPicture", tab, path, width, height}
  */
 
 /* import-globals-from shared.js */
+/* import-globals-from site.js */
 /* import-globals-from window.js */
 
 "use strict";
+
+ChromeUtils.defineESModuleGetters(this, {
+  SessionHistory: "resource://gre/modules/sessionstore/SessionHistory.sys.mjs",
+});
 
 async function adoptTab(message) {
   const { tab, old, text } = message;
@@ -31,11 +38,38 @@ async function adoptTab(message) {
     control.send({ event: "title", tab, title: browser.contentTitle });
     const on = browsingContext.webProgress.isLoadingDocument;
     control.send({ event: "loading", tab, on });
+    saySharing(browser);
   } else {
     // It closed on the way, or cannot be moved.
     if (message.desktop) {
       setDesktop(browser, true);
     }
+    loadText(browser, text);
+  }
+  if (tab === shown) {
+    show(tab);
+  }
+}
+
+async function duplicateTab(message) {
+  const { tab, old, text } = message;
+  const browser = await addTab(tab, {
+    isPrivate: message.private,
+    userContextId: containerOf(old),
+  });
+  if (message.desktop) {
+    setDesktop(browser, true);
+  }
+  // One that has not loaded since the last time has no history.
+  const like = tabs.get(old)?.browsingContext.sessionHistory;
+  const history = like?.count
+    ? SessionHistory.collectFromParent(text, true, like)
+    : null;
+  if (history?.entries[history.index - 1]?.url == text) {
+    const { sessionHistory } = browser.browsingContext;
+    SessionHistory.restoreFromParent(sessionHistory, history);
+    sessionHistory.reloadCurrentEntry();
+  } else {
     loadText(browser, text);
   }
   if (tab === shown) {

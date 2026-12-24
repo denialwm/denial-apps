@@ -11,13 +11,14 @@ use denial_look_gpui::{
     Item, Segment, chip, color, icon, island, island_list, list_state, say, solid,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, ListState, SharedString, Subscription, Task, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Div, Entity, Hsla, ListState, SharedString, Subscription, Task, Window,
+    div, prelude::*, px,
 };
 
 use crate::alive::Progress;
 use crate::browser::{Browser, View};
 use crate::engine::{Entry, List};
+use crate::smooth::smooth;
 use crate::tabs::Tab;
 
 const PAD: f32 = 16.0;
@@ -69,6 +70,17 @@ impl List {
             List::Passwords => "Passwords you save show here",
             List::Extensions => "Extensions you add show here",
         }
+    }
+}
+
+impl Entry {
+    /// What is at its start.
+    pub(crate) fn face(&self, side: f32, tint: Hsla) -> Option<AnyElement> {
+        if let Some(own) = &self.picture {
+            let own = smooth(own, side, px(side / 5.0));
+            return Some(own.into_any_element());
+        }
+        Some(icon(self.icon?, px(side), tint).into_any_element())
     }
 }
 
@@ -243,7 +255,7 @@ impl Browser {
             .map(|row| self.hovers(row))
             .active(move |style| style.bg(pressed))
             .on_click(cx.listener(move |this, _, _, _| tap(this, false)))
-            .children(row.icon.map(|glyph| icon(glyph, px(ICON), secondary)))
+            .children(row.face(ICON, secondary))
             .child(
                 div()
                     .flex_1()

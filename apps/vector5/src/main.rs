@@ -2,6 +2,7 @@ mod alive;
 mod app_view;
 mod browser;
 mod carried;
+mod closed;
 mod default;
 mod engine;
 mod find;

@@ -25,8 +25,8 @@ const DROP: f32 = 8.0;
 const GOES: u64 = 100;
 /// A row for a pointer.
 const ROW: f32 = 36.0;
-/// How wide the newest downloads are.
-const NEWEST: f32 = 340.0;
+/// How wide the rows of a list are.
+const BRIEF: f32 = 340.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -48,11 +48,16 @@ pub enum Choice {
     /// computer's apps.
     AddToHome,
     AddToApps,
+    /// What there is to know and to decide about the page's website.
+    Site,
     Settings,
-    /// From the newest ones to all of them.
-    AllDownloads,
-    /// The tab of this number gets a window of its own.
+    /// From the first ones to all of them.
+    All(List),
+    /// The tab of this number gets a window of its own, or one more like it
+    /// beside it, or is closed.
     TabToWindow(i64),
+    DuplicateTab(i64),
+    CloseTab(i64),
 }
 
 impl Choice {
@@ -78,9 +83,12 @@ impl Choice {
             Choice::PhoneSite => ("Phone site", Icon::Phone),
             Choice::AddToHome => ("Add to home", Icon::Home),
             Choice::AddToApps => ("Add to apps", Icon::Apps),
+            Choice::Site => ("Website", Icon::Info),
             Choice::Settings => ("Settings", Icon::Settings),
-            Choice::AllDownloads => ("Show all", Icon::List),
+            Choice::All(_) => ("Show all", Icon::List),
             Choice::TabToWindow(_) => ("Move to new window", Icon::Outgoing),
+            Choice::DuplicateTab(_) => ("Duplicate tab", Icon::Copy),
+            Choice::CloseTab(_) => ("Close tab", Icon::Close),
         }
     }
 
@@ -90,12 +98,16 @@ impl Choice {
             Choice::NewTab => "Ctrl+T",
             Choice::PrivateTab => "Ctrl+Shift+P",
             Choice::Reopen => "Ctrl+Shift+T",
-            Choice::List(List::Bookmarks) => "Ctrl+Shift+O",
-            Choice::List(List::History) => "Ctrl+H",
-            Choice::List(List::Downloads) | Choice::AllDownloads => "Ctrl+J",
-            Choice::List(List::Extensions) => "Ctrl+Shift+A",
+            Choice::List(list) | Choice::All(list) => match list {
+                List::Bookmarks => "Ctrl+Shift+O",
+                List::History => "Ctrl+H",
+                List::Downloads => "Ctrl+J",
+                List::Extensions => "Ctrl+Shift+A",
+                List::Passwords => return None,
+            },
             Choice::Find => "Ctrl+F",
             Choice::Settings => "Ctrl+,",
+            Choice::CloseTab(_) => "Ctrl+W",
             _ => return None,
         })
     }
@@ -119,8 +131,8 @@ pub struct Menu {
     pub buttons: Vec<(Choice, bool)>,
     /// Under them, in groups with a line between.
     pub choices: Vec<Vec<Choice>>,
-    /// The newest downloads, over the choices.
-    pub downloads: Option<Vec<Entry>>,
+    /// The first rows of a list, over the choices.
+    pub brief: Option<(List, Vec<Entry>)>,
     /// Where it starts, under the button.
     pub top: f32,
     /// Its left end.
@@ -197,23 +209,24 @@ impl Menu {
             }))
     }
 
-    /// The newest downloads, each to open or to be asked what to do with.
-    fn newest(&self, downloads: &[Entry]) -> gpui::AnyElement {
-        let list = div().w(px(NEWEST)).flex().flex_col();
-        if downloads.is_empty() {
-            let nothing = say(List::Downloads.nothing());
-            return list
+    /// The first rows of `list`, each to open or to be asked what to do with.
+    fn brief(&self, list: List, rows: &[Entry]) -> gpui::AnyElement {
+        let column = div().w(px(BRIEF)).flex().flex_col();
+        if rows.is_empty() {
+            let nothing = say(list.nothing());
+            return column
                 .p(px(12.))
                 .text_size(px(14.))
                 .text_color(solid(self.look.palette.secondary))
                 .child(nothing)
                 .into_any_element();
         }
-        list.children(downloads.iter().map(|one| self.download(one)))
+        column
+            .children(rows.iter().map(|one| self.entry(one)))
             .into_any_element()
     }
 
-    fn download(&self, one: &Entry) -> Stateful<gpui::Div> {
+    fn entry(&self, one: &Entry) -> Stateful<gpui::Div> {
         let secondary = solid(self.look.palette.secondary);
         let runs = one.progress.is_some();
         let button = one.end.map(|glyph| {
@@ -229,7 +242,7 @@ impl Menu {
                 .child(icon(glyph, px(18.), secondary))
         });
         let row = div()
-            .id(("download", one.id as usize))
+            .id(("entry", one.id as usize))
             .h(px(if runs { 58. } else { 50. }))
             .flex()
             .items_center()
@@ -238,7 +251,7 @@ impl Menu {
             .pr(px(6.))
             .rounded(control_radius(&self.look));
         self.taps(row, one.id, false, runs)
-            .children(one.icon.map(|glyph| icon(glyph, px(20.), secondary)))
+            .children(one.face(20., secondary))
             .child(
                 div()
                     .flex_1()
@@ -254,8 +267,8 @@ impl Menu {
             .children(button)
     }
 
-    /// Has Firefox do what a tap on a download does, or on its button (`end`).
-    /// The menu goes, unless the download `runs`: that is seen here.
+    /// Has Firefox do what a tap on a row does, or on its button (`end`). The
+    /// menu goes, unless it is a download that `runs`: that is seen here.
     fn taps(
         &self,
         element: Stateful<gpui::Div>,
@@ -265,7 +278,7 @@ impl Menu {
     ) -> Stateful<gpui::Div> {
         self.presses(element, move |browser, _, cx| {
             if let Some(engine) = &browser.engine {
-                engine.newest_row(id, end);
+                engine.brief_row(id, end);
             }
             if !runs {
                 browser.close_menu(cx);
@@ -318,11 +331,11 @@ impl Render for Menu {
         let going = self.goes.is_some_and(|goes| goes.running(now));
         motion::drive(window, self.appeared.running(now) || going);
         let mut rows = Vec::new();
-        if let Some(downloads) = &self.downloads {
-            rows.push(self.newest(downloads));
+        if let Some((list, first)) = &self.brief {
+            rows.push(self.brief(*list, first));
         }
         for (index, group) in self.choices.clone().into_iter().enumerate() {
-            if index > 0 || self.downloads.is_some() {
+            if index > 0 || self.brief.is_some() {
                 let line = color(self.look.palette.foreground, 0.1);
                 rows.push(
                     div()

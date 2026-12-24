@@ -14,7 +14,7 @@ use denial_look_gpui::say;
 use gpui::{Image, ImageFormat, RenderImage, SharedString};
 use serde_json::{Value, json};
 
-use crate::engine::List;
+use crate::engine::{List, Sharing};
 
 /// A screen of ours. On a computer it is a tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +57,10 @@ pub struct Tab {
     pub starred: bool,
     /// How large its page is, in percent.
     pub zoom: u16,
+    /// That is not the size most websites have.
+    pub zoomed: bool,
+    /// What it gets of the device.
+    pub sharing: Option<Sharing>,
     /// Firefox has it. One of the last time, or one whose process died,
     /// has only its address.
     pub live: bool,
@@ -76,6 +80,7 @@ pub struct Face {
     pub screen: Option<Screen>,
     pub private: bool,
     pub loading: bool,
+    pub sharing: Option<Sharing>,
 }
 
 /// A site's icon, from the PNG Firefox makes of it.
@@ -116,6 +121,8 @@ impl Tab {
             desktop: false,
             starred: false,
             zoom: 100,
+            zoomed: false,
+            sharing: None,
             live: false,
             opener: None,
             preview: None,
@@ -145,6 +152,7 @@ impl Tab {
             screen: self.shown_screen(),
             private: self.private,
             loading: self.loading,
+            sharing: self.sharing,
         }
     }
 

@@ -368,6 +368,18 @@ impl Windows {
         });
     }
 
+    /// Gives the tabs that were closed in the window of `from`, or with it, to
+    /// the one that was used last of the others.
+    pub fn pass_closed(from: EntityId, closed: Vec<(usize, Tab)>, cx: &mut App) {
+        cx.defer(move |cx| {
+            let mut others = Self::browsers(cx);
+            others.retain(|browser| browser.entity_id() != from);
+            if let Some(browser) = others.pop() {
+                browser.update(cx, |browser, cx| browser.inherit_closed(closed, cx));
+            }
+        });
+    }
+
     /// Writes the tabs of all windows down in a moment.
     pub fn save_soon(cx: &mut App) {
         let saving = cx.spawn(async move |cx| {

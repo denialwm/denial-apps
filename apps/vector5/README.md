@@ -50,8 +50,19 @@ to `~/.local/share/vector5`.
   from Mozilla once (`firefox/policies.json`), and it can be turned off or
   removed.
 - **Zoom**: Ctrl with +, - and 0, or with the wheel. Each website keeps its own
-  (`firefox/content/zoom.js`). The address says it unless it is the usual one,
-  which a click on it brings back.
+  (`firefox/content/zoom.js`), and the settings say how large all the others
+  are. The address says a website's own, and a click on that brings the usual
+  one back.
+- **A website's rights** (`firefox/content/site.js`): the sign before the
+  address, or "Website" in a phone's menu, says how the page is connected and
+  who vouches for it, and shows what the website may do: where you are, the
+  camera, the microphone, the screen, notifications, sound by itself, windows
+  of its own. Each can be changed there, and what it keeps on the device
+  deleted.
+- **Screen sharing**: a page that asks for the screen is named in a question,
+  and then the system asks what of it to share. It is asked each time. While a
+  page gets the screen, the camera or the microphone, its tab and the address
+  say so, and a click there takes them back.
 - **Questions**: a dropdown's options, a page's dialogs, sign-ins,
   permissions, dates, colors, files and what a held link offers come up on a
   sheet over the page.
@@ -65,13 +76,18 @@ to `~/.local/share/vector5`.
   something is typed. First the visited websites whose name starts with it, up
   to four, the most visited first (`firefox/content/suggest.js`). Each opens
   the website's first page: the pages further in are for the history's list.
-  Then up to two past searches. The arrow keys go through them and Enter opens
-  the one they are on. Each has a button that forgets it, which for a website
-  takes all of its pages out of the history and asks first.
+  Then up to three bookmarks with every typed word in their title or address,
+  each with a star, and up to two past searches. The arrow keys go through them and Enter opens
+  the one they are on. Each but a bookmark has a button that forgets it,
+  which for a website takes all of its pages out of the history and asks first.
   In a wide window they are on frosted glass.
 - **Search history**: off until it is turned on in the settings. While it is
   on, `searches.json` keeps what was looked up, never the addresses. Turning
   it off deletes the file.
+- **Closed tabs** (`src/closed.rs`): Ctrl+Shift+T brings the last twenty back
+  one after another, also those of a window that closed, until the browser
+  closes. Private ones never. Whoever does not want that turns it off in the
+  settings, which forgets them.
 - **Selecting**: a finger that rests on a word selects it, in a page or in
   the address. Denial sees the primary selection and shows its own pill over
   it: copy, and in a field also cut, paste and select all.
@@ -111,13 +127,15 @@ button for the overview of the tabs, downloads have one instead, and what can
 be clicked lights up under the pointer (`src/hover.rs`). A tablet is as wide
 but keeps the button and the size of its controls.
 
-The button for the downloads shows the newest ones under it. A click on one
-opens it, and **Show all** goes to the list. The settings and the lists are tabs
-on a computer (`Browser::open_screen`): the window's tab that has one comes up,
-or an empty tab gets it, or a new one. The screen is that tab's home, so Back
-from a page opened out of the history leads to the history. Such tabs are not
-kept for the next time. On a phone and in a web app the screens come over the
-page, with a button back.
+The button for the downloads shows the newest ones under it, and the one for the
+extensions those that are on. A click on one opens it, and **Show all** goes to
+the list. A right click on a tab offers to duplicate it, with the pages to go
+back to, to move it to a new window and to close it. The settings and the lists
+are tabs on a computer (`Browser::open_screen`): the window's tab that has one
+comes up, or an empty tab gets it, or a new one. The screen is that tab's home,
+so Back from a page opened out of the history leads to the history. Such tabs
+are not kept for the next time. On a phone and in a web app the screens come
+over the page, with a button back.
 
 Pages are told of a phone, by Firefox for Android's user agent and a
 phone's layout, only on a device whose device tree says it is a phone or a

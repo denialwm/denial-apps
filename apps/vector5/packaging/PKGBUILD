@@ -2,7 +2,7 @@
 # Phonewave's vector5 recipe.
 pkgname=vector5
 pkgver=0.6.0
-pkgrel=15
+pkgrel=16
 pkgdesc="Vector5, a web browser on Firefox's engine (beta)"
 arch=(x86_64)
 license=(GPL-3.0-or-later MPL-2.0)
@@ -12,7 +12,8 @@ replaces=(denial-app-browser)
 options=(!strip !debug !lto)
 depends=(glibc gcc-libs libxkbcommon wayland vulkan-icd-loader fontconfig
          gtk3 dbus alsa-lib ffmpeg)
-optdepends=('xdg-utils: being the default browser')
+optdepends=('xdg-utils: being the default browser'
+            'xdg-desktop-portal: sharing the screen with a page')
 makedepends=(cargo python)
 . "$startdir/../firefox/RELEASE"
 source=("firefox-$version-$CARCH.tar.xz::https://archive.mozilla.org/pub/firefox/releases/$version/linux-$CARCH/en-US/firefox-$version.tar.xz")
