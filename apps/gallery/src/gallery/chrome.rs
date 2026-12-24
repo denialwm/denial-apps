@@ -373,7 +373,9 @@ impl Gallery {
                     .justify_center()
                     .child(match thumb {
                         Some(image) => img(image)
-                            .size_full()
+                            .size(px(32.))
+                            .aspect_square()
+                            .rounded(px(7.))
                             .object_fit(ObjectFit::Cover)
                             .into_any_element(),
                         None => icon(Icon::Folder, px(16.), secondary(look)).into_any_element(),

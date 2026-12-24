@@ -1238,14 +1238,17 @@ impl Gallery {
                                 .top(px((area.1 - sh) / 2.0 + zview.y))
                                 .w(px(sw))
                                 .h(px(sh))
+                                .aspect_ratio(sw / sh.max(1.0))
                                 .object_fit(ObjectFit::Cover)
                         }))
                     }
-                    _ => page.children(
-                        screen
-                            .or(fallback)
-                            .map(|image| img(image).size_full().object_fit(ObjectFit::Contain)),
-                    ),
+                    _ => page.children(screen.or(fallback).map(|image| {
+                        img(image)
+                            .w(px(width))
+                            .h(px(area.1))
+                            .aspect_ratio(width / area.1.max(1.0))
+                            .object_fit(ObjectFit::Contain)
+                    })),
                 })
             });
 

@@ -358,7 +358,8 @@ impl Gallery {
                                     .opacity(thumb_alpha)
                                     .child(
                                         img(image)
-                                            .size_full()
+                                            .size(px(tile_side))
+                                            .aspect_square()
                                             .rounded(radius)
                                             .object_fit(ObjectFit::Cover),
                                     )
@@ -474,7 +475,9 @@ impl Gallery {
                         .justify_center()
                         .child(match thumb {
                             Some(image) => img(image)
-                                .size_full()
+                                .w(px(card_w))
+                                .h(px(card_w * 0.82))
+                                .aspect_ratio(1.0 / 0.82)
                                 .rounded_t(card_radius)
                                 .object_fit(ObjectFit::Cover)
                                 .into_any_element(),
