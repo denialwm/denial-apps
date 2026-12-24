@@ -30,7 +30,8 @@ marked unread are kept on the phone, in `$XDG_STATE_HOME/denial/messages/`
 (`src/local.rs`); dmail has no pins and cannot mark a conversation unread.
 
 Names and photos come from the contacts folder, `~/.local/share/contacts`,
-through `libraries/denial-contacts`, and follow its changes. Unknown numbers
+through `libraries/denial-contacts`, and follow its changes; names also from
+the SIM's contacts, through dmail's `org.dmail.Contacts1`. Unknown numbers
 stay numbers. The composer grows to six lines, then scrolls; Enter starts a
 new line, as on phones, and Ctrl+Enter sends from a hardware keyboard. Colour
 emoji come from Noto Color Emoji, named first among the font's fallbacks.

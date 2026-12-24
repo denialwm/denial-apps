@@ -11,7 +11,7 @@ mod thread;
 use denial_look::words::{fill, tr};
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,7 +21,8 @@ use ::messages::dmail::{
     BlockedRow, ConversationPartRow, ConversationRow, FoundRow, MessageRow, Messages1Proxy,
     Modem1Proxy,
 };
-use denial_contacts::{Contacts, Watch, dialable, same_number};
+use denial_contacts::sim::Sim;
+use denial_contacts::{Contact, Contacts, Watch, dialable, same_number};
 use denial_look::mobile::{
     COMPOSER_HEIGHT, GROUP_HEIGHT, ISLAND_GAP, ScrollAway, bottom_inset, content_bottom,
     content_top,
@@ -361,7 +362,10 @@ pub struct Messages {
     found_items: Vec<Found>,
     candidate_items: Vec<Candidate>,
     _follow: Task<()>,
+    /// The contacts on the SIM.
+    sim_contacts: Vec<Contact>,
     _contacts: Task<()>,
+    _sim: Task<()>,
     _settings: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -487,6 +491,12 @@ impl Messages {
                 }
                 None => Task::ready(()),
             },
+            sim_contacts: Vec::new(),
+            _sim: cx.spawn(async move |this, cx| {
+                if let Err(error) = Self::follow_sim(&this, cx).await {
+                    eprintln!("messages: following the SIM's contacts: {error}");
+                }
+            }),
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
             _subscriptions: subscriptions,
         }
@@ -528,18 +538,48 @@ impl Messages {
             if let Err(error) = watch.changed().await {
                 return eprintln!("messages: following {}: {error}", folder.display());
             }
-            let read = folder.clone();
-            let contacts = cx
-                .background_spawn(async move { Contacts::load(&read) })
-                .await;
-            let taken = this.update(cx, |view, cx| {
-                view.people = People::new(contacts);
-                cx.notify();
-            });
-            if taken.is_err() {
+            if Self::read_contacts(&this, Some(&folder), cx).await.is_err() {
                 return;
             }
         }
+    }
+
+    /// Follows the SIM's contacts, across SIMs and dmail's restarts.
+    async fn follow_sim(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> gpui::Result<()> {
+        let folder = Contacts::folder();
+        let sim = Sim::connect().await?;
+        let mut changes = sim.changes().await?;
+        loop {
+            let contacts = sim.read().await.unwrap_or_default();
+            let new = this.update(cx, |view, _| {
+                let new = view.sim_contacts != contacts;
+                view.sim_contacts = contacts;
+                new
+            })?;
+            if new {
+                Self::read_contacts(this, folder.as_deref(), cx).await?;
+            }
+            if changes.next().await.is_none() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Takes the contacts in `folder` afresh, with the SIM's.
+    async fn read_contacts(
+        this: &WeakEntity<Self>,
+        folder: Option<&Path>,
+        cx: &mut AsyncApp,
+    ) -> gpui::Result<()> {
+        let folder = folder.map(Path::to_owned);
+        let mut contacts = cx
+            .background_spawn(async move { folder.map(|f| Contacts::load(&f)).unwrap_or_default() })
+            .await;
+        this.update(cx, |view, cx| {
+            contacts.extend(view.sim_contacts.iter().cloned());
+            view.people = People::new(contacts);
+            cx.notify();
+        })
     }
 
     /// Takes Denial's look afresh whenever its settings change.

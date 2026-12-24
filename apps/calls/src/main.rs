@@ -1,5 +1,6 @@
 mod calls;
 mod data;
+mod haptics;
 mod instance;
 mod local;
 mod people;

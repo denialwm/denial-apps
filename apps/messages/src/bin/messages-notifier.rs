@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::process::{Command, ExitCode};
 
 use denial_contacts::Contacts;
+use denial_contacts::sim::Sim;
 use futures_lite::{StreamExt, future};
 use messages::app::AppProxy;
 use messages::dmail::Messages1Proxy;
@@ -188,10 +189,16 @@ async fn post(
     let newest = dmail.list_messages(peer, 0, 1).await?;
     let text = newest.first().map(|m| m.2.clone()).unwrap_or_default();
     // Read afresh each time: messages are rare and the folder can change.
-    let contacts = Contacts::folder().map(|folder| Contacts::load(&folder));
+    let folder = Contacts::folder();
+    let mut contacts = folder.map(|f| Contacts::load(&f)).unwrap_or_default();
+    if contacts.find(peer).is_none()
+        && let Ok(sim) = Sim::on(dmail.inner().connection()).await
+    {
+        contacts.extend(sim.read().await.unwrap_or_default());
+    }
     let name = contacts
-        .as_ref()
-        .and_then(|contacts| Some(contacts.all()[contacts.find(peer)?].name.as_str()));
+        .find(peer)
+        .map(|index| contacts.all()[index].name.as_str());
     // The language too: the user may have changed it since.
     denial_look::words::load();
     // A message with no text came with attachments (MMS): say what.

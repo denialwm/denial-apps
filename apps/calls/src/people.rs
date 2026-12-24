@@ -16,24 +16,26 @@ pub struct People {
 }
 
 impl People {
-    /// The contacts in `folder`, with the samples added when `samples` is on.
-    pub fn read(folder: Option<&Path>, samples: bool) -> Self {
+    /// Reads the contacts in `folder`, with the samples added when `samples`
+    /// is on. Safe to run on a background thread.
+    pub fn load_contacts(folder: Option<&Path>, samples: bool) -> Contacts {
         let mut contacts = folder.map(Contacts::load).unwrap_or_default();
         if samples {
             contacts.extend(crate::samples::contacts());
         }
-        Self::new(contacts)
+        contacts
     }
 
-    fn new(contacts: Contacts) -> Self {
+    /// The contacts in `folder`, with the samples added when `samples` is on.
+    pub fn read(folder: Option<&Path>, samples: bool) -> Self {
+        Self::new(Self::load_contacts(folder, samples))
+    }
+
+    pub fn new(contacts: Contacts) -> Self {
         let photos = contacts
             .all()
             .iter()
-            .map(|contact| {
-                let bytes = contact.photo.as_ref()?;
-                let image = Image::from_bytes(format(bytes)?, bytes.clone());
-                Some(ImageSource::Image(Arc::new(image)))
-            })
+            .map(|contact| contact.photo.as_deref().and_then(image_source))
             .collect();
         Self { contacts, photos }
     }
@@ -84,6 +86,12 @@ impl People {
     pub fn photo(&self, index: usize) -> Option<ImageSource> {
         self.photos[index].clone()
     }
+}
+
+/// Decodes raw image bytes into a GPUI `ImageSource` by sniffing magic bytes.
+pub(crate) fn image_source(bytes: &[u8]) -> Option<ImageSource> {
+    let image = Image::from_bytes(format(bytes)?, bytes.to_vec());
+    Some(ImageSource::Image(Arc::new(image)))
 }
 
 /// A picture's format from its first bytes; cards seldom say it right.

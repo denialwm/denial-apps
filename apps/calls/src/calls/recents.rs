@@ -4,6 +4,7 @@
 use denial_look::words::tr;
 use std::time::Instant;
 
+use denial_contacts::dialable;
 use denial_look::mobile::{CONTENT_EDGE, GESTURE_INSET, GROUP_HEIGHT, TAB_BAR};
 use denial_look::{INSET, floating};
 use denial_look_gpui::{Icon, bar_fill, color, glass_group, icon, solid};
@@ -65,14 +66,17 @@ impl Calls {
                 Icon::Phone,
                 tr("No calls yet"),
                 tr("Calls you make and get show here."),
-                Some(self.button(
-                    "open-keypad",
-                    Face::Both(Icon::Keypad, tr("Open the keypad")),
-                    Fill::Accent,
-                    layer.live(),
-                    cx,
-                    |this, window, cx| this.open(Screen::Keypad, window, cx),
-                )),
+                Some(
+                    self.button(
+                        "open-keypad",
+                        Face::Both(Icon::Keypad, tr("Open the keypad")),
+                        Fill::Accent,
+                        layer.live(),
+                        cx,
+                        |this, window, cx| this.open(Screen::Keypad, window, cx),
+                    )
+                    .into_any_element(),
+                ),
             );
             return div()
                 .px(px(CONTENT_EDGE))
@@ -204,11 +208,11 @@ impl Calls {
             .children(lift.map(|_| self.call_actions(id, &number, now, cx)))
     }
 
-    /// The actions under a held call: Call, Message, Copy the number, and
-    /// Delete it from the log.
+    /// The actions under a held call: Call, Message, Add contact (for unknown
+    /// numbers), Copy the number, and Delete it from the log.
     fn call_actions(&self, id: u64, number: &str, now: Instant, cx: &mut Context<Self>) -> Div {
         let (dial, write, copy) = (number.to_owned(), number.to_owned(), number.to_owned());
-        let buttons = vec![
+        let mut buttons = vec![
             self.button(
                 "call",
                 Face::Both(Icon::Phone, tr("Call")),
@@ -225,23 +229,37 @@ impl Calls {
                 cx,
                 move |this, _, cx| this.message(&write, cx),
             ),
-            self.button(
-                "copy",
-                Face::Both(Icon::Copy, tr("Copy")),
+        ];
+        if self.people.find(number).is_none() && dialable(number).is_some() {
+            let save = number.to_owned();
+            buttons.push(self.button(
+                "add-contact",
+                Face::Both(Icon::Plus, tr("Add contact")),
                 Fill::Clear,
                 true,
                 cx,
-                move |this, _, cx| this.copy(copy.clone(), tr("Number copied"), cx),
-            ),
-            self.button(
-                "delete",
-                Face::Both(Icon::Delete, tr("Delete")),
-                Fill::Danger,
-                true,
-                cx,
-                move |this, _, cx| this.show(Overlay::Confirm(Confirm::DeleteCall(id)), cx),
-            ),
-        ];
+                move |this, window, cx| {
+                    this.overlay = None;
+                    this.new_contact(Some(save.clone()), window, cx);
+                },
+            ));
+        }
+        buttons.push(self.button(
+            "copy",
+            Face::Both(Icon::Copy, tr("Copy")),
+            Fill::Clear,
+            true,
+            cx,
+            move |this, _, cx| this.copy(copy.clone(), tr("Number copied"), cx),
+        ));
+        buttons.push(self.button(
+            "delete",
+            Face::Both(Icon::Delete, tr("Delete")),
+            Fill::Danger,
+            true,
+            cx,
+            move |this, _, cx| this.show(Overlay::Confirm(Confirm::DeleteCall(id)), cx),
+        ));
         self.action_group(now, buttons)
     }
 
@@ -345,13 +363,14 @@ impl Calls {
         self.round_group(button, GROUP_HEIGHT)
     }
 
-    /// The menu under the top group: a made-up incoming call, and the sample
-    /// contacts and calls shown or hidden.
+    /// The menu under the top group: New contact, Import/Export contacts,
+    /// copying the SIM's contacts to the phone, and showing or hiding the sample contacts and calls.
     pub(super) fn menu(&self, now: Instant, cx: &mut Context<Self>) -> Option<Div> {
         if !matches!(self.overlay, Some((Overlay::Menu, _))) {
             return None;
         }
         let shown = self.samples_shown.on();
+        let has_saved = self.has_saved_contacts();
         let item = |id: &'static str,
                     face: Face,
                     cx: &mut Context<Self>,
@@ -359,36 +378,73 @@ impl Calls {
             self.button(id, face, Fill::Clear, true, cx, action)
                 .justify_start()
         };
+        let mut group = glass_group(&self.look)
+            .flex()
+            .flex_col()
+            .items_stretch()
+            .p(px(4.))
+            .child(item(
+                "menu-new-contact",
+                Face::Both(Icon::Plus, tr("New contact")),
+                cx,
+                |this, window, cx| {
+                    this.overlay = None;
+                    this.new_contact(None, window, cx);
+                },
+            ))
+            .child(item(
+                "menu-import-contacts",
+                Face::Both(Icon::Update, tr("Import contacts")),
+                cx,
+                |this, _, cx| this.import_contacts(cx),
+            ));
+        if has_saved {
+            group = group.child(item(
+                "menu-export-contacts",
+                Face::Both(Icon::Share, tr("Export contacts")),
+                cx,
+                |this, _, cx| this.export_contacts(cx),
+            ));
+        }
+        if self
+            .sim_contacts
+            .as_ref()
+            .is_some_and(|sim| !sim.is_empty())
+        {
+            group = group.child(item(
+                "menu-copy-sim",
+                Face::Both(Icon::Sim, tr("Copy SIM contacts to phone")),
+                cx,
+                |this, _, cx| {
+                    let contacts = this.sim_contacts.clone().unwrap_or_default();
+                    this.copy_to_phone(contacts, cx)
+                },
+            ));
+        }
+        group = group.child(item(
+            "samples",
+            Face::Both(
+                Icon::Person,
+                if shown {
+                    tr("Hide sample contacts")
+                } else {
+                    tr("Show sample contacts")
+                },
+            ),
+            cx,
+            |this, _, cx| {
+                this.overlay = None;
+                let shown = this.samples_shown.on();
+                this.show_samples(!shown, cx);
+            },
+        ));
         Some(
             div()
                 .absolute()
                 .top(px(self.status_top + INSET * 2. - self.top_away.away()) + px(GROUP_HEIGHT))
                 .right(px(INSET))
                 .opacity(self.dim(now))
-                .child(
-                    glass_group(&self.look)
-                        .flex()
-                        .flex_col()
-                        .items_stretch()
-                        .p(px(4.))
-                        .child(item(
-                            "samples",
-                            Face::Both(
-                                Icon::Person,
-                                if shown {
-                                    tr("Hide sample contacts")
-                                } else {
-                                    tr("Show sample contacts")
-                                },
-                            ),
-                            cx,
-                            |this, _, cx| {
-                                this.overlay = None;
-                                let shown = this.samples_shown.on();
-                                this.show_samples(!shown, cx);
-                            },
-                        )),
-                ),
+                .child(group),
         )
     }
 }

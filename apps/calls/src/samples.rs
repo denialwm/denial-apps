@@ -156,7 +156,13 @@ pub fn contacts() -> Vec<Contact> {
                     kind,
                 })
                 .collect(),
+            emails: Vec::new(),
+            organization: None,
+            birthday: None,
+            note: None,
             photo: None,
+            source: None,
+            sim: None,
         })
         .collect()
 }

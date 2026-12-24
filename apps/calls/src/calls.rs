@@ -6,6 +6,7 @@
 
 mod call;
 mod contacts;
+mod editor;
 mod keypad;
 mod parts;
 mod recents;
@@ -16,7 +17,8 @@ use std::path::PathBuf;
 use std::pin::pin;
 use std::time::{Duration, Instant};
 
-use denial_contacts::{Contacts, Watch, dialable, same_number};
+use denial_contacts::sim::Sim;
+use denial_contacts::{Contact, Contacts, Watch, dialable, same_number};
 use denial_look::mobile::{
     GESTURE_INSET, GROUP_HEIGHT, ISLAND_GAP, KEYBOARD_GAP, ScrollAway, TAB_BAR, bottom_inset,
     content_bottom, content_top,
@@ -25,7 +27,7 @@ use denial_look::{
     INSET, Look, SettingsWatch, Tween, decelerate, ease_in_cubic, ease_out_cubic, motion, stagger,
 };
 use denial_look_gpui::input::TextInput;
-use denial_look_gpui::{backing, modal_layer, modal_sheet, solid};
+use denial_look_gpui::{Icon, backing, modal_layer, modal_sheet, solid};
 use gpui::{
     AnyElement, App, AsyncApp, AsyncWindowContext, ClipboardItem, Context, Div, Entity,
     FocusHandle, Focusable, Font, FontFallbacks, KeyDownEvent, KeyboardInset, ListAlignment,
@@ -33,7 +35,11 @@ use gpui::{
     prelude::*, px,
 };
 
+use crate::calls::editor::{ContactEditor, KindTarget};
+use crate::calls::keypad::{KeyFeedback, KeyId};
+use crate::calls::parts::Fill;
 use crate::data::{self, Call};
+use crate::haptics::Haptics;
 use crate::local::{Favourites, Flag};
 use crate::people::People;
 use crate::samples;
@@ -68,6 +74,10 @@ enum Screen {
     Contacts,
     Keypad,
     Person(Who),
+    /// Creating a new contact or editing an existing one.
+    Edit,
+    /// Choosing an existing saved contact to add a number to.
+    PickContact(String),
     /// The call, while there is one.
     Call,
 }
@@ -84,7 +94,7 @@ impl Screen {
             Screen::Recents => Some(0),
             Screen::Contacts => Some(1),
             Screen::Keypad => Some(2),
-            Screen::Person(_) | Screen::Call => None,
+            Screen::Person(_) | Screen::Edit | Screen::PickContact(_) | Screen::Call => None,
         }
     }
 
@@ -107,6 +117,11 @@ enum Held {
 #[derive(Clone, PartialEq)]
 enum Confirm {
     DeleteCall(u64),
+    DeleteContact {
+        key: String,
+        name: String,
+        on_sim: bool,
+    },
 }
 
 /// What sits over the screen and dims the rest of it.
@@ -117,6 +132,8 @@ enum Overlay {
     /// The menu, under the top group.
     Menu,
     Confirm(Confirm),
+    /// Bottom sheet to choose a phone or email label in the editor.
+    PickKind(KindTarget),
 }
 
 /// Which of the screens drawn at once: the one shown, or the one leaving
@@ -416,9 +433,14 @@ pub struct Calls {
     /// The user's font, with colour emoji first among its fallbacks.
     font: Font,
     focus_handle: FocusHandle,
-    /// The contacts folder, and what is in it with the samples.
+    /// The contacts folder, and what is in it with the SIM's contacts and
+    /// the samples.
     folder: Option<PathBuf>,
     people: People,
+    /// The SIM's phone book, once dmail was asked.
+    sim: Option<Sim>,
+    /// The contacts on the SIM; none without one that holds any.
+    sim_contacts: Option<Vec<Contact>>,
     /// The call log, newest first: dmail's, with the samples while they are
     /// shown.
     log: Vec<Call>,
@@ -429,6 +451,10 @@ pub struct Calls {
     samples_shown: Flag,
     /// The search bar's field, at the top of Recents and Contacts.
     search: Entity<TextInput>,
+    /// The search field on the PickContact screen.
+    picker_search: Entity<TextInput>,
+    /// Active state of the New / Edit contact screen.
+    editor: Option<ContactEditor>,
     /// The search bar and the menu button leave as Recents or Contacts
     /// scroll on, and come back as they scroll back.
     top_away: ScrollAway,
@@ -439,6 +465,10 @@ pub struct Calls {
     typed: String,
     /// The number called last, which Call brings back on an empty keypad.
     last_dialled: Option<String>,
+    /// Tactile press animations for dialer and in-call keypad keys.
+    key_feedback: KeyFeedback,
+    /// Optional hapticd client, running over a persistent system D-Bus task.
+    haptics: Haptics,
     live: Option<Live>,
     /// The session is locked. Calls then shows over the lock screen only
     /// for a call, and only the call.
@@ -463,12 +493,16 @@ pub struct Calls {
     recents: ListState,
     contacts: ListState,
     found: ListState,
-    /// What the contacts list and the search results hold, as of the last
-    /// frame.
+    picker_list: ListState,
+    /// What the contacts list, search results, and contact picker hold, as of
+    /// the last frame.
     entries: Vec<Entry>,
     found_items: Vec<Found>,
+    picker_items: Vec<usize>,
     _contacts: Task<()>,
+    _sim: Task<()>,
     _settings: Task<()>,
+    _haptics: Task<()>,
     _voice: Task<()>,
     _lock: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -485,10 +519,17 @@ impl Calls {
     pub fn new(number: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let look = Look::load();
         let search = cx.new(|cx| TextInput::new(tr("Search contacts and numbers"), &look, 1, cx));
-        let mut subscriptions = vec![cx.observe(&search, |this, _, cx| {
-            this.found.reset(0);
-            cx.notify()
-        })];
+        let picker_search = cx.new(|cx| TextInput::new(tr("Search contacts"), &look, 1, cx));
+        let mut subscriptions = vec![
+            cx.observe(&search, |this, _, cx| {
+                this.found.reset(0);
+                cx.notify()
+            }),
+            cx.observe(&picker_search, |this, _, cx| {
+                this.picker_list.reset(0);
+                cx.notify()
+            }),
+        ];
         // Denial stops lifting the window for the keyboard and reports it
         // instead; elsewhere the window stays as it is.
         if window.handle_keyboard_inset() {
@@ -513,6 +554,8 @@ impl Calls {
             None => (Screen::Recents, String::new()),
         };
         let font = Self::font(&look, cx);
+        let (haptics, haptics_driver) = Haptics::start(look.vibration_strength);
+        let _haptics = cx.background_spawn(haptics_driver);
         let arrival = Arrival {
             clock: look.tween(0),
             launch: true,
@@ -538,15 +581,21 @@ impl Calls {
             },
             folder,
             people,
+            sim: None,
+            sim_contacts: None,
             log,
             next_id: 0,
             favourites: Favourites::load(samples::FAVOURITES),
             samples_shown,
             search,
+            picker_search,
+            editor: None,
             top_away: ScrollAway::default(),
             status_top,
             typed,
             last_dialled: None,
+            key_feedback: KeyFeedback::default(),
+            haptics,
             live: None,
             locked: false,
             voice: None,
@@ -561,9 +610,17 @@ impl Calls {
             recents: ListState::new(0, ListAlignment::Top, px(600.)),
             contacts: ListState::new(0, ListAlignment::Top, px(600.)),
             found: ListState::new(0, ListAlignment::Top, px(600.)),
+            picker_list: ListState::new(0, ListAlignment::Top, px(600.)),
             entries: Vec::new(),
             found_items: Vec::new(),
+            picker_items: Vec::new(),
+            _sim: cx.spawn(async move |this, cx| {
+                if let Err(error) = Self::follow_sim(&this, cx).await {
+                    eprintln!("calls: following the SIM's contacts: {error}");
+                }
+            }),
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
+            _haptics,
             _voice: cx.spawn_in(window, async move |this, cx| {
                 Self::follow_voice(this, cx).await
             }),
@@ -601,6 +658,25 @@ impl Calls {
         }
     }
 
+    /// Follows the SIM's contacts, across SIMs and dmail's restarts.
+    async fn follow_sim(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> gpui::Result<()> {
+        let sim = Sim::connect().await?;
+        let mut changes = sim.changes().await?;
+        loop {
+            let contacts = sim.read().await;
+            this.update(cx, |view, cx| {
+                view.sim = Some(sim.clone());
+                if view.sim_contacts != contacts {
+                    view.sim_contacts = contacts;
+                    view.reread_people(cx);
+                }
+            })?;
+            if changes.next().await.is_none() {
+                return Ok(());
+            }
+        }
+    }
+
     /// Takes Denial's look afresh whenever its settings change.
     async fn follow_settings(this: WeakEntity<Self>, cx: &mut AsyncApp) {
         let mut watch = match SettingsWatch::new() {
@@ -616,6 +692,12 @@ impl Calls {
                 view.font = Self::font(&look, cx);
                 view.search
                     .update(cx, |search, cx| search.restyle(&look, cx));
+                view.picker_search
+                    .update(cx, |search, cx| search.restyle(&look, cx));
+                if let Some(editor) = &view.editor {
+                    editor.restyle(&look, cx);
+                }
+                view.haptics.set_strength(look.vibration_strength);
                 view.look = look;
                 cx.notify();
             });
@@ -757,13 +839,37 @@ impl Calls {
         window.activate_window();
     }
 
-    /// Reads the contacts again, with or without the samples.
-    fn reread_people(&mut self, cx: &mut Context<Self>) {
-        self.people = People::read(self.folder.as_deref(), self.samples_shown.on());
-        for list in [&self.recents, &self.contacts, &self.found] {
+    /// Replaces the contacts snapshot with `contacts`, as read from the
+    /// folder, and the SIM's, and resets list scroll measurements.
+    pub(super) fn take_contacts(&mut self, mut contacts: Contacts) {
+        contacts.extend(self.sim_contacts.iter().flatten().cloned());
+        self.people = People::new(contacts);
+        for list in [
+            &self.recents,
+            &self.contacts,
+            &self.found,
+            &self.picker_list,
+        ] {
             list.reset(0);
         }
-        cx.notify();
+    }
+
+    /// Reads the contacts again off the main thread, with or without the samples.
+    fn reread_people(&mut self, cx: &mut Context<Self>) {
+        let folder = self.folder.clone();
+        let samples = self.samples_shown.on();
+        cx.spawn(async move |this, cx| {
+            let contacts = cx
+                .background_spawn(async move { People::load_contacts(folder.as_deref(), samples) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.samples_shown.on() == samples {
+                    view.take_contacts(contacts);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Shows the sample contacts and calls, or takes them away.
@@ -1132,12 +1238,28 @@ impl Calls {
         self.note(note, cx);
     }
 
-    /// Copies a contact's name and numbers, to paste wherever it goes.
+    /// Copies a contact's details, to paste wherever they go.
     fn share(&mut self, index: usize, cx: &mut Context<Self>) {
         let contact = &self.people.all()[index];
         let mut text = contact.name.clone();
+        if let Some(org) = &contact.organization {
+            text.push_str(&format!("\n{org}"));
+        }
         for phone in &contact.phones {
             text.push_str(&format!("\n{}: {}", tr(phone.kind.label()), phone.number));
+        }
+        for email in &contact.emails {
+            text.push_str(&format!("\n{}: {}", tr(email.kind.label()), email.address));
+        }
+        if let Some(birthday) = &contact.birthday {
+            text.push_str(&format!(
+                "\n{}: {}",
+                tr("Birthday"),
+                data::birthday(birthday)
+            ));
+        }
+        if let Some(note) = &contact.note {
+            text.push_str(&format!("\n{note}"));
         }
         self.copy(text, tr("Contact copied"), cx);
     }
@@ -1200,6 +1322,7 @@ impl Calls {
     fn switch(&mut self, screen: Screen, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
         self.search.update(cx, |search, cx| search.clear(cx));
+        self.picker_search.update(cx, |search, cx| search.clear(cx));
         let slide = match (self.screen.tab_index(), screen.tab_index()) {
             (Some(from), Some(to)) => Some(if to > from { 1.0 } else { -1.0 }),
             _ => None,
@@ -1239,6 +1362,13 @@ impl Calls {
         cx.notify();
     }
 
+    /// Clears the contact picker's search field and unfocuses it.
+    pub(super) fn end_picker_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker_search.update(cx, |search, cx| search.clear(cx));
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
     /// Denial's Back gesture, Escape and the top group's back button: undoes
     /// the innermost state. An overlay closes; then the search bar clears and
     /// lets go; then the screen pops; on a tab, the window closes. A call
@@ -1249,10 +1379,16 @@ impl Calls {
             return;
         }
         let typing = self.search.focus_handle(cx).is_focused(window);
+        let typing_picker = self.picker_search.focus_handle(cx).is_focused(window);
+        let picker_searched = !self.picker_search.read(cx).text().trim().is_empty();
         if self.overlay.is_some() {
             self.dismiss(cx);
         } else if self.screen.searchable() && (typing || self.searched(cx)) {
             self.end_search(window, cx);
+        } else if matches!(self.screen, Screen::PickContact(_))
+            && (typing_picker || picker_searched)
+        {
+            self.end_picker_search(window, cx);
         } else if self.screen.tab() {
             window.remove_window();
         } else {
@@ -1269,11 +1405,18 @@ impl Calls {
         }
         let typed = keystroke.key_char.as_deref().and_then(keypad::key);
         match (&self.screen, keystroke.key.as_str()) {
-            (Screen::Keypad, "backspace") => self.erase(false, cx),
-            (Screen::Keypad, "enter") => self.dial_typed(window, cx),
-            (Screen::Keypad, _) if let Some(key) = typed => self.press_key(key, cx),
+            (Screen::Keypad, "backspace") => {
+                self.key_feedback.tap(KeyId::Backspace, Instant::now());
+                self.erase(false, cx);
+            }
+            (Screen::Keypad, "enter") => {
+                self.key_feedback.tap(KeyId::Call, Instant::now());
+                self.dial_typed(window, cx);
+            }
+            (Screen::Keypad, _) if let Some(key) = typed => self.keyboard_key(key, cx),
             (Screen::Call, _) if let Some(key) = typed.filter(|&key| key != '+') => {
-                self.tone(key, cx)
+                self.key_feedback.tap(KeyId::Tone(key), Instant::now());
+                self.tone(key, cx);
             }
             _ => return,
         }
@@ -1301,10 +1444,11 @@ impl Calls {
         }
     }
 
-    fn confirmed(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
+    fn confirmed(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
         match confirm {
             Confirm::DeleteCall(id) => self.delete_call(id, cx),
+            Confirm::DeleteContact { key, .. } => self.delete_contact(key, window, cx),
         }
         cx.notify();
     }
@@ -1352,7 +1496,9 @@ impl Calls {
             self.notice.as_ref().map(|(_, fade, _)| *fade),
             Some(self.keyboard.motion),
         ];
-        self.arrival.running(now) || tweens.iter().flatten().any(|tween| tween.running(now))
+        self.arrival.running(now)
+            || self.key_feedback.running(now, self.look.duration_scale)
+            || tweens.iter().flatten().any(|tween| tween.running(now))
     }
 
     /// How far the rest of the screen is dimmed behind an overlay, 0 to 1.
@@ -1451,10 +1597,11 @@ impl Calls {
         &self,
         screen: &Screen,
         layer: Layer,
-        width: f32,
+        viewport: (f32, f32),
         now: Instant,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (width, _) = viewport;
         let content = match screen {
             Screen::Recents | Screen::Contacts if self.searched(cx) && layer.live() => {
                 self.found_list(screen, layer, cx)
@@ -1463,6 +1610,8 @@ impl Calls {
             Screen::Contacts => self.contacts_list(layer, now, cx),
             Screen::Keypad => div().into_any_element(),
             Screen::Person(who) => self.person(who, layer, now, cx),
+            Screen::Edit => self.edit_screen(layer, now, cx),
+            Screen::PickContact(number) => self.pick_contact_list(number, layer, now, cx),
             Screen::Call => self.call_screen(layer, now),
         };
         let bottom = match layer {
@@ -1480,7 +1629,7 @@ impl Calls {
             .left(px(self.arrival.shift(layer, width, now)))
             .w_full()
             .child(content)
-            .child(self.bottom_zone(screen, layer, bottom, now, cx));
+            .child(self.bottom_zone(screen, layer, viewport, bottom, now, cx));
         if layer.live() {
             layer_div = layer_div.on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)));
         }
@@ -1495,6 +1644,7 @@ impl Calls {
         &self,
         screen: &Screen,
         layer: Layer,
+        viewport: (f32, f32),
         motion: Motion,
         now: Instant,
         cx: &mut Context<Self>,
@@ -1502,8 +1652,8 @@ impl Calls {
         let confirming = layer.live() && matches!(self.overlay, Some((Overlay::Confirm(_), _)));
         let content = match screen {
             _ if confirming => None,
-            Screen::Keypad => Some(self.keypad(layer, cx).into_any_element()),
-            Screen::Call => self.call_controls(layer, cx),
+            Screen::Keypad => Some(self.keypad(layer, viewport, now, cx).into_any_element()),
+            Screen::Call => self.call_controls(layer, viewport.0, now, cx),
             _ => None,
         };
         let notice = self
@@ -1660,7 +1810,6 @@ impl Calls {
             1.0 - out.max(gone)
         });
         let shown_in = self.arrival.group(now);
-        let row = || div().absolute().inset_0().flex().gap(px(INSET));
         let mut area = div()
             .absolute()
             .top(px(self.status_top + INSET))
@@ -1706,13 +1855,56 @@ impl Calls {
                 );
             }
             let live = self.screen.tab();
+            let add_progress = match (
+                self.screen == Screen::Contacts,
+                leaving == Some(&Screen::Contacts),
+                self.arrival.slide.is_some(),
+            ) {
+                (true, _, true) => self.arrival.gone(now).unwrap_or(1.0),
+                (true, _, false) => 1.0,
+                (false, true, true) => 1.0 - self.arrival.gone(now).unwrap_or(1.0),
+                (false, true, false) => 1.0,
+                (false, false, _) => 0.0,
+            };
+            let add_slot = (add_progress > 0.0).then(|| {
+                let btn = self.round(
+                    "add-contact",
+                    Icon::Plus,
+                    Fill::Accent,
+                    GROUP_HEIGHT,
+                    live && self.screen == Screen::Contacts,
+                    cx,
+                    |this, window, cx| this.new_contact(None, window, cx),
+                );
+                div()
+                    .flex_none()
+                    .w(px(GROUP_HEIGHT * add_progress))
+                    .h(px(GROUP_HEIGHT))
+                    .ml(px(INSET * add_progress))
+                    .opacity(add_progress)
+                    .when(add_progress < 1.0, |slot| slot.overflow_hidden())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(btn)
+            });
             area = area.child(
-                row()
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
                     .top(px(-self.top_away.away()))
                     .bottom(px(self.top_away.away()))
+                    .flex()
                     .opacity(opacity)
                     .child(bars)
-                    .child(self.menu_button(live, cx)),
+                    .children(add_slot)
+                    .child(
+                        div()
+                            .flex_none()
+                            .ml(px(INSET))
+                            .child(self.menu_button(live, cx)),
+                    ),
             );
         }
         // The top group of a screen under another.
@@ -1760,6 +1952,8 @@ impl Calls {
     fn top_contents(&self, screen: &Screen, layer: Layer, cx: &mut Context<Self>) -> Div {
         match screen {
             Screen::Person(who) => self.person_top(who, layer, cx),
+            Screen::Edit => self.edit_top(layer, cx),
+            Screen::PickContact(_) => self.pick_contact_top(layer, cx),
             Screen::Call => self.titled_top(tr("Phone call"), layer, cx),
             Screen::Recents | Screen::Contacts | Screen::Keypad => self.top_row(),
         }
@@ -1773,10 +1967,16 @@ impl Calls {
         } else {
             Vec::new()
         };
+        self.picker_items = if matches!(self.screen, Screen::PickContact(_)) {
+            self.pick_contact_items(cx)
+        } else {
+            Vec::new()
+        };
         for (state, count) in [
             (&self.recents, self.log.len()),
             (&self.contacts, self.entries.len()),
             (&self.found, self.found_items.len()),
+            (&self.picker_list, self.picker_items.len()),
         ] {
             if state.item_count() != count {
                 state.splice(0..state.item_count(), count);
@@ -1788,19 +1988,21 @@ impl Calls {
 impl Render for Calls {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
+        self.key_feedback.prune(now, self.look.duration_scale);
         if self.animating(now) {
             window.request_animation_frame();
         }
         self.take_items(cx);
         self.follow_scroll(window, cx);
-        let width = f32::from(window.viewport_size().width);
+        let size = window.viewport_size();
+        let viewport = (f32::from(size.width), f32::from(size.height));
         let leaving = self
             .arrival
             .leaving
             .clone()
             .filter(|_| self.arrival.gone(now).is_some())
-            .map(|screen| self.layer(&screen, Layer::Leaving, width, now, cx));
-        let shown = self.layer(&self.screen.clone(), Layer::Shown, width, now, cx);
+            .map(|screen| self.layer(&screen, Layer::Leaving, viewport, now, cx));
+        let shown = self.layer(&self.screen.clone(), Layer::Shown, viewport, now, cx);
         div()
             .size_full()
             .relative()
@@ -1814,8 +2016,9 @@ impl Render for Calls {
             .children(leaving)
             .child(shown)
             .child(self.bars(now, cx))
-            .child(self.top_area(width, now, cx))
+            .child(self.top_area(viewport.0, now, cx))
             .children(self.menu(now, cx))
             .children(self.confirm_sheet(now, cx))
+            .children(self.kind_picker_sheet(now, cx))
     }
 }

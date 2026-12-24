@@ -25,31 +25,43 @@ tabs, which slide side by side:
 - **Recents**: the call log in day islands (Today, Yesterday, Earlier). A
   row shows who, what happened and when, and calls back from its button.
   Tapping a row opens whom it was with; a long press lifts it with Call,
-  Message, Copy and Delete, which asks first.
+  Message, Add contact (for unknown numbers), Copy and Delete, which asks
+  first.
 - **Contacts**: a favourites island, then one island per initial letter with
-  the letter inside it. A long press lifts a contact with Call, Message and
-  Favourite.
-- **Keypad**: from the bottom, the round green Call with backspace beside it
-  (a long press clears the number), the keys, each an island in a run with
-  its letters under the digit (a long press on 0 types +), and the number,
-  large, on its own island, with the contact it belongs to under it. Above
-  them up to three suggestions: contacts whose number holds the digits or
-  whose name they spell on the keys' letters (4-4-8 finds Giulia), and
-  recent numbers no one has. A tap puts a suggestion's number on the keypad;
-  its button calls it. Call on an empty keypad brings back the number called
-  last. A hardware keyboard types on it too.
+  the letter inside it, and an accent `+` button beside the search bar to
+  create a new contact. A long press lifts a contact with Call, Message,
+  Favourite, and Edit and Delete for saved contacts.
+- **Keypad**: a centered 3x4 grid of circular glass keys with immediate
+  touch-down visual feedback (luminous bloom, subtle press depression, and
+  soft release halo) and haptic feedback through `hapticd`, aligned above a
+  3-column action row: Message or Add to contacts on the left, the circular
+  green Call button in the center, and Backspace on the right (a long press
+  clears the number; a long press on 0 types +). Above the keys sits a
+  fixed-height number display stage with the matched contact or an Add to
+  contacts pill underneath, and up to three T9 suggestions above it: contacts
+  whose number holds the digits or whose name they spell on the keys' letters
+  (4-4-8 finds Giulia), and recent numbers no one has. A tap puts a
+  suggestion's number on the keypad; its button calls it. Call on an empty
+  keypad brings back the number called last. A hardware keyboard types on it
+  too.
 
 Recents and Contacts have a search bar at the top, with the round menu
-button beside it; the keypad has only the button. Both leave as the list
-scrolls on and come back as soon as it scrolls back. The search bar finds
-contacts by name or number; a typed number no one has is an accent island
-that calls it.
+button beside it (and a round accent `+` button on Contacts); the keypad has
+only the button. Both leave as the list scrolls on and come back as soon as
+it scrolls back. The search bar finds contacts by name or number; a typed
+number no one has is an accent island that calls it, with a button to save
+it as a contact.
 
-A contact's detail has the avatar over the name island, Call, Message and
-Share in one glass group (Share copies the name and numbers), the numbers
-with their own Message and Call (a long press copies one), and the recent
-calls. The star in the top group makes the contact a favourite. A number no
-one has gets the same screen with Copy in place of Share.
+A contact's detail has the avatar over the name island (with company when
+set), Call, Message and Share in one glass group (Share copies the contact's
+details), the numbers with their own Message and Call (a long press copies
+one), any email addresses (with Copy), birthday and notes when present, the
+recent calls, and Delete contact at the bottom for saved contacts. The top
+group holds Favourite and Edit (for saved contacts). Editing a contact
+updates its vCard in place, allowing changes to photo, name, company,
+multiple labelled phone numbers and email addresses, birthday and notes. A
+number no one has gets the same detail screen with Copy in place of Share,
+plus New contact and Add to existing contact.
 
 The call screen has whom the call is with at the top, then Mute, Keypad,
 Speaker, Hold, Message and Details in one glass group over End. While a call
@@ -58,16 +70,26 @@ what it types as tones, shown under the name. Back leaves the call running:
 other screens show it as a bar, over the tab bar on the tabs, with End, and a
 tap on the bar goes back to it. One call at a time.
 
-Contacts come from the contacts folder, `~/.local/share/contacts`, through
-`libraries/denial-contacts`, and follow its changes. The menu shows 18
-sample contacts and a sample call log to try Calls with, and hides them
-again; they are hidden at first, and the choice is kept in
-`$XDG_STATE_HOME/denial/calls/samples-shown`. Their numbers are in the ranges Ofcom keeps for
-fiction, and the first four are the people of Messages' sample
-conversations, on the same numbers. Favourites are kept on the phone, in
-`$XDG_STATE_HOME/denial/calls/favourites`. The call log is dmail's
-(`ListCallLog`), which logs every call that ends whether Calls runs or not;
-Delete takes a call off it there.
+Contacts are read from and written to the contacts folder,
+`~/.local/share/contacts`, through `libraries/denial-contacts`, and follow
+its changes. The menu offers New contact, Import contacts and Export
+contacts (`.vcf`), as well as showing and hiding 18 sample contacts and a
+sample call log to try Calls with; they are hidden at first, and the choice
+is kept in `$XDG_STATE_HOME/denial/calls/samples-shown`. Their numbers are
+in the ranges Ofcom keeps for fiction, and the first four are the people of
+Messages' sample conversations, on the same numbers. Favourites are kept on
+the phone, in `$XDG_STATE_HOME/denial/calls/favourites`. The call log is
+dmail's (`ListCallLog`), which logs every call that ends whether Calls runs
+or not; Delete takes a call off it there.
+
+The contacts on the SIM show with them, marked with a SIM card, through
+dmail's `org.dmail.Contacts1`; they stay on the SIM and follow it. They hold a
+name and one number, which Edit changes and Delete removes. A new contact is
+kept on the phone or, while there is a SIM with a phone book, on the SIM: Save
+to chooses. Copy to phone on a SIM contact, and Copy SIM contacts to phone in
+the menu, add them to the contacts folder, leaving out those it has. A number
+that both have shows the phone's contact in calls. On a phone with two SIMs
+they are those of the SIM in use.
 
 Message opens Messages on the number: `messages <number>`, from beside the
 Calls binary, else from the PATH. A running Messages takes it.
@@ -88,7 +110,7 @@ nothing.
 ## Dependencies
 
 - [dmail](https://github.com/denialwm/phonewave/tree/main/services/modem/dmail)
-  on the phone, for `org.dmail.Voice1`, and
+  on the phone, for `org.dmail.Voice1` and `org.dmail.Contacts1`, and
   [callaudio](https://github.com/denialwm/phonewave/tree/main/services/audio/callaudio)
   for Mute.
 - `libraries/denial-look`, `libraries/denial-look-gpui` and

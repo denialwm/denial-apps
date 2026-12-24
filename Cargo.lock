@@ -698,6 +698,7 @@ dependencies = [
  "futures-lite",
  "gpui",
  "gpui_platform",
+ "image",
  "libc",
  "zbus 5.19.0",
 ]
@@ -1066,6 +1067,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-lite",
  "libc",
+ "zbus 5.19.0",
 ]
 
 [[package]]

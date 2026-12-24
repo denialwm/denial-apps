@@ -1,15 +1,15 @@
-//! vCard 3.0 (RFC 2426) and 4.0 (RFC 6350), as far as names, numbers and
-//! photos go. Everything else in a card is skipped.
+//! vCard 3.0 (RFC 2426) and 4.0 (RFC 6350): parsing, formatting, and
+//! in-place updating that preserves unknown properties.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 
-use crate::{Contact, Kind, Phone};
+use crate::{Contact, Email, EmailKind, Kind, Phone, Source};
 
 /// Cards in the wild pad base64 or leave it unpadded.
 const BASE64: GeneralPurpose = GeneralPurpose::new(
@@ -17,26 +17,422 @@ const BASE64: GeneralPurpose = GeneralPurpose::new(
     GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
 );
 
+/// RFC 2426 / 6350 maximum line length in octets before folding.
+const MAX_LINE_OCTETS: usize = 75;
+
 /// The cards in a file's text that have a name.
 pub fn parse(text: &str) -> Vec<Contact> {
-    let mut contacts = Vec::new();
-    let mut card: Option<Card> = None;
+    parse_with_source(text, None)
+}
+
+/// The cards in a file's text that have a name, each tagged with `path` and
+/// its raw block index in the file.
+pub fn parse_with_source(text: &str, path: Option<&Path>) -> Vec<Contact> {
+    split_cards(text)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, lines)| {
+            let mut contact = parse_block(&lines)?;
+            contact.source = path.map(|path| Source {
+                path: path.to_owned(),
+                index,
+            });
+            Some(contact)
+        })
+        .collect()
+}
+
+/// Splits a vCard file's text into raw card blocks, each holding the unfolded
+/// logical lines between `BEGIN:VCARD` and `END:VCARD`.
+pub fn split_cards(text: &str) -> Vec<Vec<String>> {
+    let mut blocks = Vec::new();
+    let mut current: Option<Vec<String>> = None;
     for line in unfold(text) {
-        let Some(property) = Property::parse(&line) else {
-            continue;
-        };
-        let vcard = property.value.eq_ignore_ascii_case("VCARD");
-        match property.name.as_str() {
-            "BEGIN" if vcard => card = Some(Card::default()),
-            "END" if vcard => contacts.extend(card.take().and_then(Card::finish)),
-            _ => {
-                if let Some(card) = &mut card {
-                    card.take(property);
+        if let Some(property) = Property::parse(&line) {
+            let vcard = property.value.trim().eq_ignore_ascii_case("VCARD");
+            match property.name.as_str() {
+                "BEGIN" if vcard => {
+                    current = Some(Vec::new());
+                    continue;
                 }
+                "END" if vcard => {
+                    if let Some(lines) = current.take() {
+                        blocks.push(lines);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if let Some(lines) = &mut current
+            && !line.trim().is_empty()
+        {
+            lines.push(line);
+        }
+    }
+    blocks
+}
+
+/// Parses one raw card block (lines between BEGIN:VCARD and END:VCARD).
+pub fn parse_block(lines: &[String]) -> Option<Contact> {
+    let mut card = Card::default();
+    for line in lines {
+        if let Some(property) = Property::parse(line) {
+            card.take(property);
+        }
+    }
+    card.finish()
+}
+
+/// Formats `contact` as a new vCard 3.0 block.
+pub fn format(contact: &Contact) -> String {
+    let lines = update_block(&[], contact);
+    render_block(&lines)
+}
+
+/// Renders one raw card block with RFC line folding and CRLF endings.
+pub fn render_block(lines: &[String]) -> String {
+    let mut out = String::from("BEGIN:VCARD\r\n");
+    for line in lines {
+        push_folded(&mut out, line);
+    }
+    out.push_str("END:VCARD\r\n");
+    out
+}
+
+/// Renders multiple raw card blocks into one `.vcf` file body.
+pub fn render_blocks(blocks: &[Vec<String>]) -> String {
+    let mut out = String::new();
+    for block in blocks {
+        out.push_str(&render_block(block));
+    }
+    out
+}
+
+/// Injects `uid` into a raw card block if it does not already carry one.
+pub fn ensure_uid(lines: &mut Vec<String>, uid: &str) {
+    let has_uid = lines.iter().any(|line| {
+        Property::parse(line)
+            .is_some_and(|p| p.name == "UID" && !unescape(p.value).trim().is_empty())
+    });
+    if !has_uid {
+        lines.push(format!("UID:{}", sanitize_inline(uid)));
+    }
+}
+
+/// Returns the block's UID if present and non-empty.
+pub fn block_uid(lines: &[String]) -> Option<String> {
+    for line in lines {
+        if let Some(property) = Property::parse(line)
+            && property.name == "UID"
+        {
+            let uid = unescape(property.value).trim().to_owned();
+            if !uid.is_empty() {
+                return Some(uid);
             }
         }
     }
-    contacts
+    None
+}
+
+/// Updates an existing card's lines with `contact`, keeping its version,
+/// untouched `N` / `PHOTO`, and all unmanaged properties (such as `ADR`,
+/// `URL`, `X-*`). Passing `&[]` builds a fresh vCard 3.0.
+pub fn update_block(existing: &[String], contact: &Contact) -> Vec<String> {
+    let old = (!existing.is_empty())
+        .then(|| parse_block(existing))
+        .flatten();
+    let version = existing
+        .iter()
+        .find_map(|line| {
+            let prop = Property::parse(line)?;
+            (prop.name == "VERSION").then(|| prop.value.trim().to_owned())
+        })
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "3.0".to_owned());
+    let v4 = version.starts_with("4.");
+
+    let name = contact.name.trim();
+    let name_changed = old.as_ref().is_none_or(|old| old.name != name);
+    let photo_unchanged = old.as_ref().is_some_and(|old| old.photo == contact.photo);
+    let has_n = existing
+        .iter()
+        .any(|line| Property::parse(line).is_some_and(|p| p.name == "N"));
+
+    let mut preserved = Vec::new();
+    for line in existing {
+        let Some(prop) = Property::parse(line) else {
+            continue;
+        };
+        let drop = match prop.name.as_str() {
+            "VERSION" | "UID" | "FN" | "TEL" | "EMAIL" | "ORG" | "BDAY" | "NOTE" | "REV" => true,
+            "N" => name_changed,
+            "PHOTO" => !photo_unchanged,
+            _ => false,
+        };
+        if !drop {
+            preserved.push(line.clone());
+        }
+    }
+
+    let mut out = Vec::new();
+    out.push(format!("VERSION:{version}"));
+    if let Some(uid) = contact
+        .uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        out.push(format!("UID:{}", sanitize_inline(uid)));
+    }
+    out.push(format!("FN:{}", escape_text(name)));
+    if name_changed || !has_n {
+        out.push(format!("N:;{};;;", escape_text(name)));
+    }
+    if let Some(org) = contact
+        .organization
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.push(format!("ORG:{}", escape_text(org)));
+    }
+    for phone in &contact.phones {
+        let number = sanitize_inline(phone.number.trim());
+        if number.is_empty() {
+            continue;
+        }
+        let kind_param = phone_type(phone.kind, v4);
+        if let Some(param) = kind_param {
+            out.push(format!("TEL;TYPE={param}:{number}"));
+        } else {
+            out.push(format!("TEL:{number}"));
+        }
+    }
+    for email in &contact.emails {
+        let address = sanitize_inline(email.address.trim());
+        if address.is_empty() {
+            continue;
+        }
+        let kind_param = email_type(email.kind, v4);
+        if let Some(param) = kind_param {
+            out.push(format!("EMAIL;TYPE={param}:{address}"));
+        } else {
+            out.push(format!("EMAIL:{address}"));
+        }
+    }
+    if let Some(birthday) = contact
+        .birthday
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let normalized = normalize_birthday(birthday).unwrap_or_else(|| sanitize_inline(birthday));
+        out.push(format!("BDAY:{normalized}"));
+    }
+    if let Some(note) = contact
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.push(format!("NOTE:{}", escape_text(note)));
+    }
+    if !photo_unchanged && let Some(bytes) = contact.photo.as_deref().filter(|b| !b.is_empty()) {
+        let encoded = BASE64.encode(bytes);
+        let (v3_type, mime) = photo_format(bytes);
+        if v4 {
+            out.push(format!("PHOTO:data:{mime};base64,{encoded}"));
+        } else {
+            out.push(format!("PHOTO;ENCODING=b;TYPE={v3_type}:{encoded}"));
+        }
+    }
+    out.extend(preserved);
+    out.push(format!("REV:{}", rev_timestamp()));
+    out
+}
+
+fn phone_type(kind: Kind, v4: bool) -> Option<&'static str> {
+    match (kind, v4) {
+        (Kind::Mobile, false) => Some("CELL"),
+        (Kind::Mobile, true) => Some("cell"),
+        (Kind::Home, false) => Some("HOME"),
+        (Kind::Home, true) => Some("home"),
+        (Kind::Work, false) => Some("WORK"),
+        (Kind::Work, true) => Some("work"),
+        (Kind::Main, false) => Some("MAIN"),
+        (Kind::Main, true) => Some("main"),
+        (Kind::Fax, false) => Some("FAX"),
+        (Kind::Fax, true) => Some("fax"),
+        (Kind::Pager, false) => Some("PAGER"),
+        (Kind::Pager, true) => Some("pager"),
+        (Kind::Other, _) => None,
+    }
+}
+
+fn email_type(kind: EmailKind, v4: bool) -> Option<&'static str> {
+    match (kind, v4) {
+        (EmailKind::Home, false) => Some("HOME"),
+        (EmailKind::Home, true) => Some("home"),
+        (EmailKind::Work, false) => Some("WORK"),
+        (EmailKind::Work, true) => Some("work"),
+        (EmailKind::Other, _) => None,
+    }
+}
+
+/// Detects an image's vCard 3.0 TYPE and MIME type from its magic bytes.
+fn photo_format(bytes: &[u8]) -> (&'static str, &'static str) {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => ("PNG", "image/png"),
+        [b'G', b'I', b'F', b'8', ..] => ("GIF", "image/gif"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => ("WEBP", "image/webp"),
+        [b'B', b'M', ..] => ("BMP", "image/bmp"),
+        _ => ("JPEG", "image/jpeg"),
+    }
+}
+
+/// Current UTC timestamp as `YYYYMMDDTHHMMSSZ` for a card's `REV` line.
+fn rev_timestamp() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as libc::time_t);
+    // SAFETY: gmtime_r only writes the tm struct passed to it.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::gmtime_r(&now, &mut tm);
+        tm
+    };
+    format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec,
+    )
+}
+
+/// Escapes a vCard text value (`\`, `,`, `;`, newlines).
+fn escape_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            ',' => out.push_str("\\,"),
+            ';' => out.push_str("\\;"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Strips line breaks from a non-multiline value such as a phone number or UID.
+fn sanitize_inline(text: &str) -> String {
+    text.chars().filter(|&c| c != '\r' && c != '\n').collect()
+}
+
+/// Appends `line` to `out`, folding at 75 octets on UTF-8 character boundaries
+/// and ending with `\r\n`.
+fn push_folded(out: &mut String, line: &str) {
+    let mut rest = line;
+    let mut first = true;
+    while !rest.is_empty() {
+        let limit = if first {
+            MAX_LINE_OCTETS
+        } else {
+            MAX_LINE_OCTETS - 1
+        };
+        if !first {
+            out.push(' ');
+        }
+        if rest.len() <= limit {
+            out.push_str(rest);
+            out.push_str("\r\n");
+            return;
+        }
+        let mut split = 0;
+        for (at, c) in rest.char_indices() {
+            let end = at + c.len_utf8();
+            if end > limit {
+                if split == 0 {
+                    split = end;
+                }
+                break;
+            }
+            split = end;
+        }
+        out.push_str(&rest[..split]);
+        out.push_str("\r\n");
+        rest = &rest[split..];
+        first = false;
+    }
+    if first {
+        out.push_str("\r\n");
+    }
+}
+
+/// Normalizes common vCard BDAY formats (`YYYYMMDD`, `YYYY-MM-DDTHH:MM:SSZ`,
+/// `--MMDD`, `--MM-DD`, `YYYY-MM-DD`) to `YYYY-MM-DD` or `--MM-DD`.
+fn normalize_birthday(raw: &str) -> Option<String> {
+    let value = sanitize_inline(raw.trim());
+    if value.is_empty() {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    // YYYY-MM-DD (optionally followed by T...)
+    if bytes.len() >= 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+        && (bytes.len() == 10 || bytes[10] == b'T' || bytes[10] == b't')
+    {
+        return Some(value[..10].to_owned());
+    }
+    // YYYYMMDD (optionally followed by T...)
+    if bytes.len() >= 8
+        && bytes[0..8].iter().all(u8::is_ascii_digit)
+        && (bytes.len() == 8 || bytes[8] == b'T' || bytes[8] == b't')
+    {
+        return Some(format!(
+            "{}-{}-{}",
+            &value[0..4],
+            &value[4..6],
+            &value[6..8]
+        ));
+    }
+    // --MMDD
+    if bytes.len() == 6 && bytes[0..2] == *b"--" && bytes[2..6].iter().all(u8::is_ascii_digit) {
+        return Some(format!("--{}-{}", &value[2..4], &value[4..6]));
+    }
+    // --MM-DD
+    if bytes.len() == 7
+        && bytes[0..2] == *b"--"
+        && bytes[4] == b'-'
+        && bytes[2..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+    {
+        return Some(value);
+    }
+    Some(value)
 }
 
 /// Logical lines: a line break followed by a space or a tab continues the
@@ -145,6 +541,10 @@ struct Card {
     /// N's five parts: family, given, additional, prefixes, suffixes.
     name: Vec<String>,
     phones: Vec<Phone>,
+    emails: Vec<Email>,
+    organization: Option<String>,
+    birthday: Option<String>,
+    note: Option<String>,
     photo: Option<Vec<u8>>,
 }
 
@@ -180,6 +580,38 @@ impl Card {
                     });
                 }
             }
+            "EMAIL" => {
+                let value = unescape(property.value);
+                let value = value.trim();
+                let address = value
+                    .get(..7)
+                    .filter(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
+                    .map_or(value, |_| &value[7..])
+                    .trim();
+                if !address.is_empty() {
+                    self.emails.push(Email {
+                        address: address.to_owned(),
+                        kind: email_kind(property.param("TYPE")),
+                    });
+                }
+            }
+            "ORG" => {
+                let parts: Vec<String> = split_escaped(property.value, ';')
+                    .into_iter()
+                    .map(|part| unescape(part).trim().to_owned())
+                    .filter(|part| !part.is_empty())
+                    .collect();
+                if !parts.is_empty() {
+                    self.organization = Some(parts.join(", "));
+                }
+            }
+            "BDAY" => {
+                self.birthday = normalize_birthday(&unescape(property.value));
+            }
+            "NOTE" => {
+                let note = unescape(property.value).trim().to_owned();
+                self.note = (!note.is_empty()).then_some(note);
+            }
             "PHOTO" if self.photo.is_none() => self.photo = photo(&property),
             _ => {}
         }
@@ -201,8 +633,26 @@ impl Card {
             uid: self.uid,
             name,
             phones: self.phones,
+            emails: self.emails,
+            organization: self.organization,
+            birthday: self.birthday,
+            note: self.note,
             photo: self.photo,
+            source: None,
+            sim: None,
         })
+    }
+}
+
+/// An email's kind from its TYPE values.
+fn email_kind<'a>(types: impl Iterator<Item = &'a str>) -> EmailKind {
+    let types: Vec<String> = types.map(str::to_ascii_lowercase).collect();
+    if types.iter().any(|t| t == "work") {
+        EmailKind::Work
+    } else if types.iter().any(|t| t == "home") {
+        EmailKind::Home
+    } else {
+        EmailKind::Other
     }
 }
 
@@ -379,5 +829,52 @@ mod tests {
         let text = "BEGIN:VCARD\nFN:A\nEND:VCARD\nBEGIN:vcard\nFN:B\nEND:vcard\n";
         let names: Vec<String> = parse(text).into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["A", "B"]);
+    }
+
+    #[test]
+    fn folds_long_utf8_lines_and_normalizes_birthdays() {
+        let long_note = "Привет мир! ".repeat(20) + "日本語テスト 🎉";
+        let contact = Contact {
+            uid: Some("uid-utf8".into()),
+            name: "Élodie Café".into(),
+            phones: vec![],
+            emails: vec![Email {
+                address: "elodie@example.org".into(),
+                kind: EmailKind::Other,
+            }],
+            organization: Some("Café Lumière".into()),
+            birthday: Some("--0514".into()),
+            note: Some(long_note.clone()),
+            photo: None,
+            source: None,
+            sim: None,
+        };
+        let formatted = format(&contact);
+        for line in formatted.split("\r\n") {
+            assert!(
+                line.len() <= MAX_LINE_OCTETS,
+                "line exceeded 75 octets ({}): {line:?}",
+                line.len()
+            );
+        }
+        let reparsed = parse(&formatted);
+        assert_eq!(reparsed.len(), 1);
+        assert_eq!(reparsed[0].name, "Élodie Café");
+        assert_eq!(reparsed[0].organization.as_deref(), Some("Café Lumière"));
+        assert_eq!(reparsed[0].birthday.as_deref(), Some("--05-14"));
+        assert_eq!(reparsed[0].note.as_deref(), Some(long_note.as_str()));
+        assert_eq!(reparsed[0].emails.len(), 1);
+        assert_eq!(reparsed[0].emails[0].address, "elodie@example.org");
+        assert_eq!(reparsed[0].emails[0].kind, EmailKind::Other);
+
+        assert_eq!(
+            normalize_birthday("1990-05-14T12:00:00Z").as_deref(),
+            Some("1990-05-14")
+        );
+        assert_eq!(
+            normalize_birthday("19900514").as_deref(),
+            Some("1990-05-14")
+        );
+        assert_eq!(normalize_birthday("--0514").as_deref(), Some("--05-14"));
     }
 }

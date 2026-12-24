@@ -2,7 +2,7 @@
 //! buttons, long presses, rows of section islands, blocking states, the
 //! action group under a lifted island, the top group's rows and the dialog.
 
-use denial_look::words::tr;
+use denial_look::words::{fill, tr};
 use std::time::Instant;
 
 use denial_contacts::dialable;
@@ -14,8 +14,9 @@ use denial_look_gpui::{
     lifted, solid,
 };
 use gpui::{
-    Context, Div, FontWeight, HighlightStyle, HitboxBehavior, LongPressEvent, MouseButton,
-    ObjectFit, SharedString, Stateful, TouchPhase, Window, canvas, div, img, prelude::*, px,
+    AnyElement, Context, Div, FontWeight, HighlightStyle, HitboxBehavior, LongPressEvent,
+    MouseButton, ObjectFit, SharedString, Stateful, TouchPhase, Window, canvas, div, img,
+    prelude::*, px,
 };
 
 use super::{Back, Calls, Confirm, Held, Layer, Motion};
@@ -39,6 +40,8 @@ pub(super) enum Fill {
     /// Clear, for an action that destroys something: it reads in the error
     /// colour.
     Danger,
+    /// Clear, in the accent text colour, for an inline add/action row.
+    Link,
     /// The control fill inside an island or group: the foreground, faint.
     Control,
     Accent,
@@ -116,7 +119,7 @@ impl Calls {
     /// which takes the tint of the island or group under it.
     pub(super) fn fill(&self, fill: Fill) -> Option<u32> {
         match fill {
-            Fill::Clear | Fill::Danger | Fill::Control => None,
+            Fill::Clear | Fill::Danger | Fill::Link | Fill::Control => None,
             Fill::Accent => Some(self.look.accent),
             Fill::Destructive => Some(palette::DESTRUCTIVE),
             Fill::Call => Some(palette::CALL),
@@ -136,6 +139,7 @@ impl Calls {
         let ink = match (self.fill(fill), fill) {
             (Some(fill), _) => on_fill(&self.look, fill),
             (None, Fill::Danger) => self.look.palette.error,
+            (None, Fill::Link) => self.look.accent_text,
             (None, _) => self.look.palette.foreground,
         };
         let (glyph, label) = match face {
@@ -405,7 +409,7 @@ impl Calls {
         glyph: Icon,
         title: &'static str,
         body: &'static str,
-        action: Option<Stateful<Div>>,
+        action: Option<AnyElement>,
     ) -> Div {
         island(&self.look)
             .flex()
@@ -443,14 +447,25 @@ impl Calls {
     /// The dialog that asks before something that cannot be undone, in the
     /// bottom zone.
     pub(super) fn dialog(&self, confirm: &Confirm, cx: &mut Context<Self>) -> Div {
-        let (title, consequence, action, glyph) = match confirm {
-            Confirm::DeleteCall(_) => (
-                tr("Delete this call?"),
-                tr("It is removed from Recents on this phone."),
-                tr("Delete"),
-                Icon::Delete,
-            ),
-        };
+        let (title, consequence, action, glyph): (SharedString, &'static str, &'static str, Icon) =
+            match confirm {
+                Confirm::DeleteCall(_) => (
+                    tr("Delete this call?").into(),
+                    tr("It is removed from Recents on this phone."),
+                    tr("Delete"),
+                    Icon::Delete,
+                ),
+                Confirm::DeleteContact { name, on_sim, .. } => (
+                    fill("Delete {name}?", &[("name", name)]).into(),
+                    if *on_sim {
+                        tr("It is removed from the SIM card.")
+                    } else {
+                        tr("Its card is removed from your contacts on this phone.")
+                    },
+                    tr("Delete"),
+                    Icon::Delete,
+                ),
+            };
         let shown = confirm.clone();
         // Where it was on its own island, a gutter in from the sheet's sides.
         div()
@@ -491,7 +506,7 @@ impl Calls {
                         Fill::Destructive,
                         true,
                         cx,
-                        move |this, _, cx| this.confirmed(shown.clone(), cx),
+                        move |this, window, cx| this.confirmed(shown.clone(), window, cx),
                     )),
             )
     }

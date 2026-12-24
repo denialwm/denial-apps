@@ -231,6 +231,42 @@ pub fn list_time(time: i64, now: i64) -> String {
     }
 }
 
+/// Formats an ISO birthday (`YYYY-MM-DD` or `--MM-DD`) in the app's locale;
+/// non-ISO strings pass through as written.
+pub fn birthday(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("--")
+        && let Some((m, d)) = rest.split_once('-')
+        && let (Ok(month), Ok(day)) = (m.parse::<usize>(), d.parse::<u32>())
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+    {
+        return fill(
+            "{day} {month}",
+            &[("day", &day.to_string()), ("month", tr(MONTHS[month - 1]))],
+        );
+    }
+    let mut parts = trimmed.split('-');
+    if let (Some(y), Some(m), Some(d), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+        && y.len() == 4
+        && let (Ok(year), Ok(month), Ok(day)) =
+            (y.parse::<i32>(), m.parse::<usize>(), d.parse::<u32>())
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+    {
+        return fill(
+            "{day} {month} {year}",
+            &[
+                ("day", &day.to_string()),
+                ("month", tr(MONTHS[month - 1])),
+                ("year", &year.to_string()),
+            ],
+        );
+    }
+    trimmed.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +287,12 @@ mod tests {
         assert_eq!(letter("+44 7700"), "#");
         assert_eq!(initials("Giulia Rinaldi"), "GR");
         assert_eq!(initials("+447700900123"), "#");
+    }
+
+    #[test]
+    fn formats_iso_birthdays_and_keeps_others() {
+        assert_eq!(birthday("1992-05-14"), "14 May 1992");
+        assert_eq!(birthday("--05-14"), "14 May");
+        assert_eq!(birthday("May 14"), "May 14");
     }
 }

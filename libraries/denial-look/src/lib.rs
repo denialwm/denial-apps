@@ -440,6 +440,9 @@ pub struct Look {
     pub interface_radius: f32,
     /// Denial's animation duration scale; zero means reduced motion.
     pub duration_scale: f32,
+    /// Denial's vibration strength in percent (0..=200); zero when vibration
+    /// is turned off (`sound.vibration` / `sound.vibrationStrength`).
+    pub vibration_strength: u8,
     /// The user's font family, if they chose one.
     pub font: Option<String>,
 }
@@ -568,6 +571,12 @@ impl Look {
             .as_str()
             .filter(|family| !family.is_empty())
             .map(str::to_owned);
+        let sound = &settings["sound"];
+        let vibration_strength = if sound["vibration"].as_bool() == Some(false) {
+            0
+        } else {
+            (number(&sound["vibrationStrength"], 1.0).clamp(0.0, 2.0) * 100.0).round() as u8
+        };
         Self {
             appearance: scheme,
             palette,
@@ -579,6 +588,7 @@ impl Look {
             window_radius: BASE_RADIUS * window_roundness.max(0.0),
             interface_radius: BASE_RADIUS * interface_roundness.max(0.0),
             duration_scale: number(&settings["animations"]["durationScale"], 1.0).clamp(0.0, 4.0),
+            vibration_strength,
             font,
         }
     }
@@ -914,10 +924,16 @@ mod tests {
             }))
         };
         let shared = look(serde_json::json!({ "opacity": 0.19 }));
-        assert_eq!(shared.backing(), (palette::DARK.glass, palette::DARK.ground_floor));
+        assert_eq!(
+            shared.backing(),
+            (palette::DARK.glass, palette::DARK.ground_floor)
+        );
         assert_eq!(shared.panel_alpha, 0.19);
         let own = look(serde_json::json!({ "opacity": 0.19, "windowOpacity": 0.6 }));
-        assert_eq!(own.backing(), (palette::DARK.glass, palette::DARK.ground_floor));
+        assert_eq!(
+            own.backing(),
+            (palette::DARK.glass, palette::DARK.ground_floor)
+        );
         let deep = look(serde_json::json!({ "windowOpacity": 0.9 }));
         assert_eq!(deep.backing(), (palette::DARK.glass, 0.9));
 

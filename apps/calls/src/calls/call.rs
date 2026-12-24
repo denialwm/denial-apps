@@ -73,7 +73,13 @@ impl Calls {
 
     /// The call screen's bottom zone: Decline and Answer while it rings here,
     /// else the controls, or the in-call keypad, over End.
-    pub(super) fn call_controls(&self, layer: Layer, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn call_controls(
+        &self,
+        layer: Layer,
+        width: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let live = self.live.as_ref()?;
         let active = layer.live() && !live.ended();
         if live.ringing_here() {
@@ -104,7 +110,7 @@ impl Calls {
             );
         }
         let upper = if live.keypad {
-            self.tone_keys(active, cx)
+            self.tone_keys(active, width, now, cx)
         } else {
             self.controls(live, active, cx)
         };

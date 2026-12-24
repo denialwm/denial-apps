@@ -6,6 +6,7 @@ use denial_look::words::{fill, tr};
 use std::ops::Range;
 use std::time::Instant;
 
+use denial_contacts::sim::is_sim_uid;
 use denial_contacts::{dialable, same_number};
 use denial_look::mobile::{AVATAR, CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
 use denial_look::{INSET, floating};
@@ -18,13 +19,13 @@ use gpui::{
 };
 
 use super::parts::{Face, Fill, ICON, ROW_AVATAR, ROW_PAD, Segment, place};
-use super::{Calls, Entry, Found, HISTORY, Held, Layer, Screen, Who};
+use super::{Calls, Confirm, Entry, Found, HISTORY, Held, Layer, Overlay, Screen, Who};
 use crate::data::{self, Direction};
 
 /// A favourite's avatar.
 const FAVOURITE_AVATAR: f32 = 54.0;
 /// The avatar over a name island.
-const LARGE_AVATAR: f32 = 88.0;
+pub(super) const LARGE_AVATAR: f32 = 88.0;
 
 impl Calls {
     /// What the contacts list holds: the favourites, when there are any,
@@ -51,21 +52,29 @@ impl Calls {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.entries.is_empty() {
-            let action = (!self.samples_shown.on()).then(|| {
-                self.button(
+            let mut actions = div().flex().flex_wrap().gap(px(INSET)).child(self.button(
+                "empty-new-contact",
+                Face::Both(Icon::Plus, tr("New contact")),
+                Fill::Accent,
+                layer.live(),
+                cx,
+                |this, window, cx| this.new_contact(None, window, cx),
+            ));
+            if !self.samples_shown.on() {
+                actions = actions.child(self.button(
                     "show-samples",
                     Face::Both(Icon::Person, tr("Show sample contacts")),
-                    Fill::Accent,
+                    Fill::Control,
                     layer.live(),
                     cx,
                     |this, _, cx| this.show_samples(true, cx),
-                )
-            });
+                ));
+            }
             let island = self.state_island(
                 Icon::Person,
                 tr("No contacts"),
-                tr("Contacts are read from the vCard files in ~/.local/share/contacts."),
-                action,
+                tr("Add people you call or message."),
+                Some(actions.into_any_element()),
             );
             return div()
                 .px(px(CONTENT_EDGE))
@@ -188,7 +197,11 @@ impl Calls {
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(contact.name.clone()),
-            );
+            )
+            .when(contact.sim.is_some(), |row| {
+                let ink = solid(self.look.palette.secondary);
+                row.child(icon(Icon::Sim, px(18.), ink))
+            });
         if layer.live() {
             let who = Who::Contact(key.clone());
             row = row.on_click(cx.listener(move |this, _, window, cx| {
@@ -206,12 +219,15 @@ impl Calls {
     }
 
     /// The actions under a held contact: Call and Message on their first
-    /// number, and Favourite.
+    /// number, Favourite, and Edit and Delete for saved contacts.
     fn contact_actions(&self, index: usize, now: Instant, cx: &mut Context<Self>) -> Div {
+        let contact = &self.people.all()[index];
         let key = self.people.key(index).to_owned();
+        let name = contact.name.clone();
+        let (saved, on_sim) = (contact.is_saved(), contact.sim.is_some());
         let favourite = self.favourite(index);
         let mut buttons = Vec::new();
-        if let Some(phone) = self.people.all()[index].phones.first() {
+        if let Some(phone) = contact.phones.first() {
             let (dial, write) = (phone.number.clone(), phone.number.clone());
             buttons.push(self.button(
                 "call",
@@ -230,6 +246,7 @@ impl Calls {
                 move |this, _, cx| this.message(&write, cx),
             ));
         }
+        let fav_key = key.clone();
         buttons.push(self.button(
             "favourite",
             if favourite {
@@ -240,8 +257,38 @@ impl Calls {
             Fill::Clear,
             true,
             cx,
-            move |this, _, cx| this.toggle_favourite(key.clone(), cx),
+            move |this, _, cx| this.toggle_favourite(fav_key.clone(), cx),
         ));
+        if saved {
+            buttons.push(self.button(
+                "edit",
+                Face::Both(Icon::New, tr("Edit")),
+                Fill::Clear,
+                true,
+                cx,
+                move |this, window, cx| {
+                    this.overlay = None;
+                    this.edit_contact(index, None, window, cx);
+                },
+            ));
+            buttons.push(self.button(
+                "delete",
+                Face::Both(Icon::Delete, tr("Delete")),
+                Fill::Danger,
+                true,
+                cx,
+                move |this, _, cx| {
+                    this.show(
+                        Overlay::Confirm(Confirm::DeleteContact {
+                            key: key.clone(),
+                            name: name.clone(),
+                            on_sim,
+                        }),
+                        cx,
+                    );
+                },
+            ));
+        }
         self.action_group(now, buttons)
     }
 
@@ -306,6 +353,14 @@ impl Calls {
             .filter(|&index| {
                 let contact = &people[index];
                 contact.name.to_lowercase().contains(&lower)
+                    || contact
+                        .organization
+                        .as_deref()
+                        .is_some_and(|org| org.to_lowercase().contains(&lower))
+                    || contact
+                        .emails
+                        .iter()
+                        .any(|email| email.address.to_lowercase().contains(&lower))
                     || (number.is_some()
                         && digits.len() >= 2
                         && contact
@@ -385,9 +440,30 @@ impl Calls {
         .into_any_element()
     }
 
-    /// A typed number no contact has, on an accent island of its own.
+    /// A typed number no contact has, on an accent island of its own, with a
+    /// quick button to save it as a contact.
     fn dial_row(&self, number: String, layer: Layer, cx: &mut Context<Self>) -> Div {
         let ink = self.look.on_accent;
+        let save_number = number.clone();
+        let mut save_btn = div()
+            .id("save-typed")
+            .flex_none()
+            .size(px(TOUCH))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(color(ink, 0.15))
+            .child(icon(Icon::Plus, px(ICON), solid(ink)));
+        if layer.live() {
+            save_btn = save_btn
+                .cursor_pointer()
+                .active(move |s| s.bg(color(ink, 0.28)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.new_contact(Some(save_number.clone()), window, cx);
+                }));
+        }
         let mut row = self
             .segment_row("dial-typed", Segment::ALONE)
             .text_color(solid(ink))
@@ -421,7 +497,8 @@ impl Calls {
                             .opacity(0.8)
                             .child(tr("Not in your contacts")),
                     ),
-            );
+            )
+            .child(save_btn);
         if layer.live() {
             row = row.on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -481,9 +558,11 @@ impl Calls {
         self.segment(segment, label, None, None, row)
     }
 
-    /// A detail screen's top group: Back, and Favourite for a contact.
+    /// A detail screen's top group: Back, Favourite, and Edit for a saved
+    /// contact.
     pub(super) fn person_top(&self, who: &Who, layer: Layer, cx: &mut Context<Self>) -> Div {
-        let star = self.contact_of(who).map(|index| {
+        let contact = self.contact_of(who);
+        let star = contact.map(|index| {
             let key = self.people.key(index).to_owned();
             let glyph = if self.favourite(index) {
                 Icon::Starred
@@ -499,11 +578,24 @@ impl Calls {
                 move |this, _, cx| this.toggle_favourite(key.clone(), cx),
             )
         });
-        self.titled_top("", layer, cx).children(star)
+        let edit = contact
+            .filter(|&index| self.people.all()[index].is_saved())
+            .map(|index| {
+                self.button(
+                    "edit-contact",
+                    Face::Icon(Icon::New),
+                    Fill::Clear,
+                    layer.live(),
+                    cx,
+                    move |this, window, cx| this.edit_contact(index, None, window, cx),
+                )
+            });
+        self.titled_top("", layer, cx).children(star).children(edit)
     }
 
     /// The detail of a contact, or of a number no one has: who, the commands
-    /// for them, their numbers and their recent calls.
+    /// for them, their numbers, emails, birthday, notes, recent calls, and
+    /// management actions.
     pub(super) fn person(
         &self,
         who: &Who,
@@ -515,14 +607,20 @@ impl Calls {
         let contact = self.contact_of(who);
         let history: Vec<_> = self.history(who).take(HISTORY).collect();
         let mut parts: Vec<Div> = Vec::new();
+        let mut manage: Option<Div> = None;
         match (who, contact) {
-            (Who::Contact(_), None) => parts.push(self.state_island(
+            (Who::Contact(key), None) => parts.push(self.state_island(
                 Icon::Person,
                 tr("This contact is gone"),
-                tr("Its card was removed from the contacts folder."),
+                if is_sim_uid(key) {
+                    tr("It is no longer on the SIM card.")
+                } else {
+                    tr("Its card was removed from the contacts folder.")
+                },
                 None,
             )),
             (Who::Contact(_), Some(index)) => {
+                let card = &self.people.all()[index];
                 let detail = match history.first() {
                     Some(call) => fill(
                         "Last call {time}",
@@ -530,11 +628,34 @@ impl Calls {
                     ),
                     None => tr("No calls yet").into(),
                 };
-                let name = self.people.all()[index].name.clone();
-                parts.push(self.name_island(Some(index), "", name, vec![self.secondary(detail)]));
+                let mut lines = Vec::new();
+                if let Some(org) = &card.organization {
+                    lines.push(self.secondary(org.clone()));
+                }
+                if card.sim.is_some() {
+                    lines.push(self.secondary(format!("{detail} · {}", tr("SIM card"))));
+                } else if card.is_saved() {
+                    lines.push(self.secondary(detail));
+                } else {
+                    lines.push(self.secondary(format!("{detail} · {}", tr("Sample contact"))));
+                }
+                let name = card.name.clone();
+                parts.push(self.name_island(Some(index), "", name.clone(), lines));
                 let number = self.number_of(who);
                 parts.push(self.commands(number, Some(index), live, cx));
                 parts.push(self.numbers(index, live, cx));
+                if !card.emails.is_empty() {
+                    parts.push(self.emails(index, live, cx));
+                }
+                if let Some(birthday) = &card.birthday {
+                    parts.push(self.detail_island(tr("Birthday"), data::birthday(birthday)));
+                }
+                if let Some(note) = &card.note {
+                    parts.push(self.detail_island(tr("Notes"), note.clone()));
+                }
+                if card.is_saved() {
+                    manage = Some(self.manage_island(index, live, cx));
+                }
             }
             (Who::Number(number), _) => {
                 parts.push(self.name_island(
@@ -544,6 +665,9 @@ impl Calls {
                     vec![self.secondary(tr("Not in your contacts"))],
                 ));
                 parts.push(self.commands(Some(number.clone()), None, live, cx));
+                if dialable(number).is_some() {
+                    parts.push(self.save_number_island(number, live, cx));
+                }
             }
         }
         if !history.is_empty() {
@@ -591,7 +715,9 @@ impl Calls {
             }
             parts.push(calls.pb(px(6.)));
         }
+        parts.extend(manage);
         div()
+            .cull_offscreen()
             .id("person")
             .size_full()
             .overflow_y_scroll()
@@ -820,6 +946,164 @@ impl Calls {
             numbers = numbers.child(row);
         }
         numbers.when(!contact.phones.is_empty(), |numbers| numbers.pb(px(4.)))
+    }
+
+    /// A contact's email addresses in one island, each with Copy and long-press
+    /// copy.
+    fn emails(&self, index: usize, live: bool, cx: &mut Context<Self>) -> Div {
+        let contact = &self.people.all()[index];
+        let palette = &self.look.palette;
+        let radius = px(self.look.group_radius());
+        let mut island = island(&self.look).child(self.island_label(tr("Email")));
+        for (ix, email) in contact.emails.iter().enumerate() {
+            let last = ix + 1 == contact.emails.len();
+            let (copy_btn, copy_hold) = (email.address.clone(), email.address.clone());
+            let mut row = div()
+                .id(("email", ix))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pl(px(ROW_PAD))
+                .pr(px(8.))
+                .py(px(6.))
+                .when(last, |row| row.rounded_b(radius))
+                .when(ix > 0, |row| {
+                    row.border_t(px(floating::EDGE_WIDTH))
+                        .border_color(color(palette.separator, palette.separator_alpha))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().truncate().child(email.address.clone()))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(solid(palette.secondary))
+                                .child(tr(email.kind.label())),
+                        ),
+                )
+                .child(self.button(
+                    ("copy-email", ix),
+                    Face::Icon(Icon::Copy),
+                    Fill::Control,
+                    live,
+                    cx,
+                    move |this, _, cx| this.copy(copy_btn.clone(), tr("Email copied"), cx),
+                ));
+            if live {
+                row = self.long_press(row, cx, move |this, cx| {
+                    this.copy(copy_hold.clone(), tr("Email copied"), cx)
+                });
+            }
+            island = island.child(row);
+        }
+        island.pb(px(4.))
+    }
+
+    /// A single-value detail island such as Birthday or Notes.
+    fn detail_island(&self, label: &'static str, value: impl Into<SharedString>) -> Div {
+        island(&self.look).child(self.island_label(label)).child(
+            div()
+                .px(px(ROW_PAD))
+                .pt(px(4.))
+                .pb(px(14.))
+                .child(value.into()),
+        )
+    }
+
+    /// Copy to phone for a contact on the SIM, and Delete contact, at the
+    /// bottom of a saved contact's detail.
+    fn manage_island(&self, index: usize, live: bool, cx: &mut Context<Self>) -> Div {
+        let contact = self.people.all()[index].clone();
+        let on_sim = contact.sim.is_some();
+        let (key, name) = (self.people.key(index).to_owned(), contact.name.clone());
+        let copy = on_sim.then(|| {
+            self.button(
+                "person-copy-to-phone",
+                Face::Both(Icon::Copy, tr("Copy to phone")),
+                Fill::Clear,
+                live,
+                cx,
+                move |this, _, cx| this.copy_to_phone(vec![contact.clone()], cx),
+            )
+            .w_full()
+            .justify_start()
+        });
+        let delete = self
+            .button(
+                "person-delete-contact",
+                Face::Both(Icon::Delete, tr("Delete contact")),
+                Fill::Danger,
+                live,
+                cx,
+                move |this, _, cx| {
+                    this.show(
+                        Overlay::Confirm(Confirm::DeleteContact {
+                            key: key.clone(),
+                            name: name.clone(),
+                            on_sim,
+                        }),
+                        cx,
+                    );
+                },
+            )
+            .w_full()
+            .justify_start();
+        island(&self.look).p(px(6.)).children(copy).child(delete)
+    }
+
+    /// Save-to-contacts actions on an unknown number's detail screen.
+    fn save_number_island(&self, number: &str, live: bool, cx: &mut Context<Self>) -> Div {
+        let new_num = number.to_owned();
+        let existing_num = number.to_owned();
+        let mut card = island(&self.look)
+            .flex()
+            .flex_col()
+            .child(self.island_label(tr("Contacts")))
+            .child(
+                div().px(px(6.)).child(
+                    self.button(
+                        "number-new-contact",
+                        Face::Both(Icon::Plus, tr("New contact")),
+                        Fill::Link,
+                        live,
+                        cx,
+                        move |this, window, cx| this.new_contact(Some(new_num.clone()), window, cx),
+                    )
+                    .w_full()
+                    .justify_start(),
+                ),
+            );
+        if self.has_saved_contacts() {
+            let palette = &self.look.palette;
+            card = card
+                .child(
+                    div()
+                        .h(px(1.))
+                        .mx(px(ROW_PAD))
+                        .bg(color(palette.separator, palette.separator_alpha)),
+                )
+                .child(
+                    div().px(px(6.)).child(
+                        self.button(
+                            "number-add-existing",
+                            Face::Both(Icon::Person, tr("Add to existing contact")),
+                            Fill::Clear,
+                            live,
+                            cx,
+                            move |this, window, cx| {
+                                this.open(Screen::PickContact(existing_num.clone()), window, cx)
+                            },
+                        )
+                        .w_full()
+                        .justify_start(),
+                    ),
+                );
+        }
+        card.pb(px(6.))
     }
 }
 
