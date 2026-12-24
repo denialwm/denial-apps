@@ -28,6 +28,11 @@ pub fn stills() -> Option<PathBuf> {
     base("XDG_DATA_HOME", ".local/share").map(|dir| dir.join("denial/live-wallpaper"))
 }
 
+/// Gallery's thumbnails.
+pub fn gallery_thumbnails() -> Option<PathBuf> {
+    base("XDG_CACHE_HOME", ".cache").map(|dir| dir.join("denial-gallery/thumbnails-v2"))
+}
+
 /// Writes `bytes` beside `file` and renames them over it, making its folder
 /// when missing.
 pub fn write_whole(file: &Path, bytes: &[u8]) -> std::io::Result<()> {

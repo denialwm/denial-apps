@@ -1177,7 +1177,7 @@ impl Gallery {
     }
 
     /// Asks where the photo or video at `path` goes as a wallpaper; first,
-    /// for a video, whether this device can play it. A desktop's lock screen
+    /// for a video, takes its still, which says whether this device can play it. A desktop's lock screen
     /// shows no video: there one goes to the desktop unasked.
     pub(super) fn ask_wallpaper(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let video = library::media_kind(&path) == Some(MediaKind::Video);
@@ -1186,7 +1186,7 @@ impl Gallery {
                 .background_spawn(async move {
                     let path = std::fs::canonicalize(&path).unwrap_or(path);
                     if video {
-                        denial_wallpaper::video::check(&path)?;
+                        denial_wallpaper::video::still(&path)?;
                         Ok::<_, String>(Want::Video(path))
                     } else {
                         Ok(Want::Picture(denial_wallpaper::resource(&path)))
@@ -1215,7 +1215,7 @@ impl Gallery {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| match set {
-                Ok(()) => view.show_notice(tr("Wallpaper updated"), cx),
+                Ok(_) => view.show_notice(tr("Wallpaper updated"), cx),
                 Err(why) => {
                     let why = translate(&why).unwrap_or(&why);
                     view.show_notice(

@@ -268,14 +268,8 @@ impl Plan {
             "wallpaper".into(),
             json!(own.map_or("", |picture| picture.resource.as_str())),
         );
-        match own.map(|picture| picture.placement) {
-            Some(placement) if placement != Placement::default() => {
-                lock.insert("wallpaperPlacement".into(), placement.kept());
-            }
-            _ => {
-                lock.remove("wallpaperPlacement");
-            }
-        }
+        let placement = own.map(|picture| picture.placement).unwrap_or_default();
+        lock.insert("wallpaperPlacement".into(), placement.kept());
     }
 
     /// Puts where the video shows in the document.

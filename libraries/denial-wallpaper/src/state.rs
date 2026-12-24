@@ -30,9 +30,16 @@ pub(crate) fn write(state: &Value) -> std::io::Result<()> {
 }
 
 /// What the phone or the desktop shows, or the monitor named `output`, and
-/// where it sits.
+/// where it sits. The shell's picker can give the device's own panel an entry
+/// of its own, which is then what it shows.
 pub fn picture(state: &Value, output: Option<&str>) -> Picture {
-    let own = |key: &str| output.map_or(&Value::Null, |name| &state[key][name]);
+    let own = |key: &str| match output {
+        Some(name) => &state[key][name],
+        None => state[key]
+            .as_object()
+            .and_then(|map| map.iter().find(|(name, _)| internal(name)))
+            .map_or(&Value::Null, |(_, own)| own),
+    };
     let at = |axis: &str, whole: &str| {
         number(&own("outputAlignments")[axis])
             .or_else(|| number(&state[whole]))
@@ -179,6 +186,17 @@ mod tests {
             resources(&state).collect::<Vec<_>>(),
             ["file:/new.jpg", "file:/monitor.jpg"]
         );
+    }
+
+    #[test]
+    fn the_panels_own_entry_is_what_it_shows() {
+        let state = json!({
+            "all": "a", "zoom": 1.5,
+            "outputs": {"DP-1": "c", "DSI-1": "b"},
+            "outputZooms": {"DSI-1": 3.0},
+        });
+        let shown = picture(&state, None);
+        assert_eq!((shown.resource.as_str(), shown.placement.zoom), ("b", 3.0));
     }
 
     #[test]

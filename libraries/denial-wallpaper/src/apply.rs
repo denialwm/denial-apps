@@ -1,7 +1,8 @@
 //! Carrying a pick out. The writes go in an order that leaves the wallpapers
 //! whole wherever it stops:
 //!
-//! 1. A video's still is made: until it is there, nothing changes.
+//! 1. A video's still is made, or the video refused: until the still is
+//!    there, nothing changes.
 //! 2. The pictures. The lock screen's comes first when home alone moves on,
 //!    so that it never shows home's new one; when both change, home's comes
 //!    first, and the lock screen then follows it.
@@ -35,7 +36,7 @@ const SHELL_READS: Duration = Duration::from_millis(300);
 pub enum Want {
     /// A picture, as the shell names it.
     Picture(String),
-    /// A video that [`video::check`] takes.
+    /// A video; one the player cannot play is refused.
     Video(PathBuf),
 }
 
@@ -92,10 +93,11 @@ pub(crate) fn turn() -> Turn {
     }
 }
 
-/// Does what is wanted, whole, one pick after another; what went wrong when
-/// it could not. It blocks, for a second or two with a video: call it off
-/// the main thread, and let the program end only when [`working`] says no.
-pub fn set(wanted: Wanted) -> Result<(), String> {
+/// Does what is wanted, whole, one pick after another, and says how the
+/// wallpapers are then; what went wrong when it could not. It blocks, for up
+/// to twelve seconds with a new video: call it off the main thread, and let
+/// the program end only when [`working`] says no.
+pub fn set(wanted: Wanted) -> Result<Current, String> {
     let _turn = turn();
     let shell = state::read();
     let playing = video::playing();
@@ -108,11 +110,7 @@ pub fn set(wanted: Wanted) -> Result<(), String> {
         Wanted::LockFollowsHome => Pick::LockFollowsHome,
         Wanted::Show(Want::Picture(resource), places) => Pick::Picture(resource, places),
         Wanted::Show(Want::Video(file), places) => {
-            let folder = paths::stills().ok_or("No home folder")?;
-            let still = video::still_file(&folder, &file);
-            if !still.is_file() {
-                video::still(&file, &still, None)?;
-            }
+            let still = video::still(&file)?;
             Pick::Video {
                 still: crate::resource(&still),
                 video: file,
@@ -188,7 +186,7 @@ pub fn set(wanted: Wanted) -> Result<(), String> {
         cut(&picture);
     }
     forget_stills();
-    Ok(())
+    Ok(after)
 }
 
 fn play(file: &Path, already: bool) -> Result<(), String> {

@@ -172,7 +172,11 @@ fn the_lock_screen_keeps_its_place_as_home_moves_on() {
     back.put_lock(&mut document);
     assert_eq!(
         document["lockScreen"],
-        json!({"wallpaper": "", "useSystemWallpaper": true})
+        json!({
+            "wallpaper": "",
+            "wallpaperPlacement": {"x": 0.0, "y": 0.0, "zoom": 1.0},
+            "useSystemWallpaper": true,
+        })
     );
 }
 
@@ -279,7 +283,11 @@ fn a_document_without_its_parts_gets_them() {
     assert_eq!(
         document,
         json!({
-            "lockScreen": {"useSystemWallpaper": true, "wallpaper": "file:/still-w.png"},
+            "lockScreen": {
+                "useSystemWallpaper": true,
+                "wallpaper": "file:/still-w.png",
+                "wallpaperPlacement": {"x": 0.0, "y": 0.0, "zoom": 1.0},
+            },
             "appearance": {"liveWallpaperOn": "lock"},
         })
     );
