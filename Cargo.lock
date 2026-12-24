@@ -1113,6 +1113,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "denial-wallpaper"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1749,6 +1757,7 @@ dependencies = [
  "cc",
  "denial-look",
  "denial-look-gpui",
+ "denial-wallpaper",
  "futures-lite",
  "gpui",
  "gpui_platform",

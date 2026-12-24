@@ -1,0 +1,10 @@
+[package]
+name = "denial-wallpaper"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json = "1"
+zbus = "5.19"

@@ -1441,6 +1441,7 @@ impl Gallery {
         let has_next = viewer.index + 1 < self.visible.len();
         let current_item = self.viewer_current_item();
         let is_photo = current_item.is_some_and(|i| i.kind == MediaKind::Photo);
+        let may_be_wallpaper = current_item.is_some_and(|i| self.may_be_wallpaper(&i.path));
         let is_fav = current_item.is_some_and(|i| i.favorite);
         let current_path = current_item.map(|i| i.path.clone());
         let top_y = if self.wide {
@@ -1603,13 +1604,13 @@ impl Gallery {
                         },
                     ))
                 }))
-                .children((self.wide && is_photo).then(|| {
+                .children((self.wide && may_be_wallpaper).then(|| {
                     let wp = current_item.map(|i| i.path.clone());
                     dark_glyph_button("viewer-wp", Glyph::Wallpaper, fg).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
                             if let Some(ref p) = wp {
-                                this.set_wallpaper_for(p.clone(), cx);
+                                this.ask_wallpaper(p.clone(), cx);
                             }
                         },
                     ))

@@ -11,7 +11,6 @@ mod gallery;
 mod icons;
 mod instance;
 mod library;
-mod wallpaper;
 mod video;
 mod words;
 
@@ -139,7 +138,19 @@ fn main() {
                 }
             })
             .detach();
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            // A wallpaper being set is set whole: the program ends after it.
+            cx.on_window_closed(|cx, _| {
+                cx.spawn(async |cx| {
+                    while denial_wallpaper::working() {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(100))
+                            .await;
+                    }
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            })
+            .detach();
             cx.activate(true);
         });
 }

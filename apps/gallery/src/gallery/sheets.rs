@@ -11,6 +11,7 @@ use denial_look::{INSET, motion, on, palette};
 use denial_look_gpui::{
     Icon, control_fill, control_radius, icon, modal_island, modal_layer, modal_sheet, solid,
 };
+use denial_wallpaper::{Places, Want};
 use gpui::{ClipboardItem, Context, Div, FontWeight, div, prelude::*, px};
 
 use super::parts::{hover_bg, pressed_bg, secondary};
@@ -31,6 +32,7 @@ impl Gallery {
         let content = match sheet {
             Sheet::Delete(path) => self.sheet_delete(path, cx),
             Sheet::More(path) => self.sheet_more(path, cx),
+            Sheet::Wallpaper(want) => self.sheet_wallpaper(want, cx),
             Sheet::Info(path) => self.sheet_info(path, cx),
             Sheet::ExternalEditors { path, apps } => self.sheet_external_editors(path, apps, cx),
             Sheet::SaveChoice => self.sheet_save_choice(cx),
@@ -238,7 +240,7 @@ impl Gallery {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr("More")),
             )
-            .children(is_photo.then(|| {
+            .children(self.may_be_wallpaper(&path).then(|| {
                 self.action_row(
                     "more-wallpaper",
                     glyph(Glyph::Wallpaper, px(20.), fg).into_any_element(),
@@ -248,7 +250,7 @@ impl Gallery {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.close_sheet(cx);
-                    this.set_wallpaper_for(wp_path.clone(), cx);
+                    this.ask_wallpaper(wp_path.clone(), cx);
                 }))
             }))
             .children(is_photo.then(|| {
@@ -292,6 +294,47 @@ impl Gallery {
                     this.show_notice(tr("Path copied"), cx);
                 })),
             )
+    }
+
+    /// Where a photo or video goes as a wallpaper.
+    fn sheet_wallpaper(&self, want: Want, cx: &mut Context<Self>) -> Div {
+        let fg = solid(self.look.palette.foreground);
+        let home = if denial_wallpaper::mobile() {
+            (Icon::Home, "Home screen")
+        } else {
+            (Icon::Computer, "Desktop")
+        };
+        let places = [
+            ("wallpaper-home", home, Places::Home),
+            ("wallpaper-lock", (Icon::Lock, "Lock screen"), Places::Lock),
+            ("wallpaper-both", (Icon::Photos, "Both"), Places::Both),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .px(px(12.))
+                    .pb(px(6.))
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("Set as wallpaper")),
+            )
+            .children(places.map(|(id, (glyph, label), places)| {
+                let want = want.clone();
+                self.action_row(
+                    id,
+                    icon(glyph, px(20.), fg).into_any_element(),
+                    tr(label).to_owned(),
+                    None,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_sheet(cx);
+                    this.set_wallpaper(want.clone(), places, cx);
+                }))
+            }))
     }
 
     fn sheet_info(&self, path: PathBuf, cx: &mut Context<Self>) -> Div {

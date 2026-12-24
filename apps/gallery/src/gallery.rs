@@ -24,11 +24,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use denial_look::mobile::ScrollAway;
-use denial_look::words::{fill, tr};
+use denial_look::words::{fill, tr, translate};
 use denial_look::{Look, SettingsWatch, Tween, decelerate, motion};
 use denial_look_gpui::input::TextInput;
 use denial_look_gpui::motion::{ContentEnter, Indicator, Notice, Overlay, Reveal};
 use denial_look_gpui::{backing, keep_count, list_state, solid};
+use denial_wallpaper::{Places, Want, Wanted};
 use gpui::{
     AnyView, App, AsyncApp, AsyncWindowContext, Bounds, Context, Entity, FocusHandle, Focusable,
     Font, KeyboardInset, ListState, Pixels, RenderImage, SharedString, StyleRefinement,
@@ -150,6 +151,8 @@ pub(super) enum GridRow {
 pub(super) enum Sheet {
     Delete(PathBuf),
     More(PathBuf),
+    /// Where the photo or video goes as a wallpaper.
+    Wallpaper(Want),
     Info(PathBuf),
     ExternalEditors {
         path: PathBuf,
@@ -301,6 +304,8 @@ pub struct Gallery {
     retired: Vec<crate::video::Player>,
     video_muted: bool,
     pub(super) sheet: Overlay<Sheet>,
+    /// A video can be the wallpaper: its player is installed.
+    plays_wallpapers: bool,
     pub(super) details_cache: HashMap<PathBuf, MediaDetails>,
     pub(super) notice: Notice<SharedString>,
     notice_seq: u64,
@@ -447,6 +452,7 @@ impl Gallery {
             retired: Vec::new(),
             video_muted: false,
             sheet: Overlay::default(),
+            plays_wallpapers: denial_wallpaper::video::installed(),
             details_cache: HashMap::new(),
             notice: Notice::default(),
             notice_seq: 0,
@@ -1160,20 +1166,63 @@ impl Gallery {
         });
     }
 
-    pub(super) fn set_wallpaper_for(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    /// Whether the photo or video at `path` can be the wallpaper: a video
+    /// where its player is installed.
+    pub(super) fn may_be_wallpaper(&self, path: &Path) -> bool {
+        match library::media_kind(path) {
+            Some(MediaKind::Photo) => true,
+            Some(MediaKind::Video) => self.plays_wallpapers,
+            None => false,
+        }
+    }
+
+    /// Asks where the photo or video at `path` goes as a wallpaper; first,
+    /// for a video, whether this device can play it. A desktop's lock screen
+    /// shows no video: there one goes to the desktop unasked.
+    pub(super) fn ask_wallpaper(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let video = library::media_kind(&path) == Some(MediaKind::Video);
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { crate::wallpaper::set_as_wallpaper(&path) })
+            let checked = cx
+                .background_spawn(async move {
+                    let path = std::fs::canonicalize(&path).unwrap_or(path);
+                    if video {
+                        denial_wallpaper::video::check(&path)?;
+                        Ok::<_, String>(Want::Video(path))
+                    } else {
+                        Ok(Want::Picture(denial_wallpaper::resource(&path)))
+                    }
+                })
                 .await;
-            let _ = this.update(cx, |view, cx| match result {
+            let _ = this.update(cx, |view, cx| match checked {
+                Ok(want) if video && !denial_wallpaper::mobile() => {
+                    view.set_wallpaper(want, Places::Desktop, cx)
+                }
+                Ok(want) => view.open_sheet(Sheet::Wallpaper(want), cx),
+                Err(why) => {
+                    let said = translate(&why).map_or(why.clone(), str::to_owned);
+                    view.show_notice(said, cx)
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn set_wallpaper(&mut self, want: Want, places: Places, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let set = cx
+                .background_spawn(async move {
+                    denial_wallpaper::set(Wanted::Show(want, places))
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| match set {
                 Ok(()) => view.show_notice(tr("Wallpaper updated"), cx),
-                Err(error) => view.show_notice(
-                    fill(
-                        "Could not set wallpaper: {error}",
-                        &[("error", &error.to_string())],
-                    ),
-                    cx,
-                ),
+                Err(why) => {
+                    let why = translate(&why).unwrap_or(&why);
+                    view.show_notice(
+                        fill("Could not set wallpaper: {error}", &[("error", why)]),
+                        cx,
+                    )
+                }
             });
         })
         .detach();

@@ -33,9 +33,10 @@ Works on both wide desktop windows and phones:
   as a copy or replace the original, plus an **External editor** button inside
   the editor to open the photo in any installed image editor (GIMP, Krita,
   Darktable, etc.) or the system default handler.
-- **Denial wallpaper**: set any photo as Denial's wallpaper directly from the
-  viewer (`$XDG_STATE_HOME/denial/wallpaper`), kicking off `wallpaper-depth` in
-  the background when installed.
+- **Denial wallpaper**: set a photo as the wallpaper of the home screen, the
+  lock screen or both from the viewer, and a video too where Phonewave's
+  `video-wallpaper` is installed and can play it. Settings sets them the same
+  way: both go through [`denial-wallpaper`](../../libraries/denial-wallpaper).
 - **Videos**: play in the viewer, with sound, a scrubber and mute, and the same
   swipes and zoom as photos. A video opened from another app starts by itself;
   the bars go after three seconds, and hiding the window pauses it. See "How

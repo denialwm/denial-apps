@@ -119,4 +119,11 @@ pub const CHINESE: &[(&str, &str)] = &[
     ("Zoom out", "缩小"),
     ("Fit to window", "适应窗口"),
     ("Library", "媒体库"),
+    ("Home screen", "主屏幕"),
+    ("Desktop", "桌面"),
+    ("Lock screen", "锁屏"),
+    ("Both", "两者"),
+    ("Denial does not answer", "Denial 没有响应"),
+    ("The video has no picture", "该视频没有画面"),
+    ("This video cannot be a wallpaper", "该视频不能用作壁纸"),
 ];
