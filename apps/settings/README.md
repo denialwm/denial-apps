@@ -359,11 +359,11 @@ where its value lives (`src/settings/bound.rs`):
   language, Android starting.
 - The tones (`src/tones.rs`, `src/settings/tones.rs`): the ringtone and the
   message, notification and alarm sounds, each with a picker: the default,
-  named, None, Denial's tones of that kind (`/usr/share/sounds/denial`, from
-  the `denial-sounds` package), the person's own
+  named, None, Denial's tones of that kind (code, which the `denial-sounds`
+  program lists and plays), the person's own
   (`$XDG_DATA_HOME/sounds/denial`) and "Add a file", which copies a file
   there under its own name, or with a number after it when that is taken. A
-  tap picks a tone and plays it with `pw-play` at its volume, for 20 seconds
+  tap picks a tone and plays it at its volume, for 20 seconds
   at most; a second tap, leaving the screen or the window stops it. One's own
   can be removed, and what used it goes back to the default. The ringtone,
   the message sound, the ring volume and vibrating for calls show with a

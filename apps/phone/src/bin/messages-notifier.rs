@@ -15,6 +15,7 @@ use denial_contacts::sim::Sim;
 use futures_lite::{StreamExt, future};
 use phone::dmail::Messages1Proxy;
 use phone::instance::InstanceProxy;
+use phone::tone::{self, Tone};
 use zbus::Connection;
 use zbus::proxy;
 use zbus::zvariant::Value;
@@ -219,9 +220,10 @@ async fn post(
     };
     // Every call of this is a new message, so each brings its sound, also
     // when it takes the place of the conversation's last notification.
-    let sound = match phone::tone::of(&denial_look::settings()) {
-        Some(file) => ("sound-file", Value::from(file)),
-        None => ("suppress-sound", Value::from(true)),
+    let sound = match tone::of(&denial_look::settings()) {
+        Tone::File(path) => ("sound-file", Value::from(path)),
+        Tone::Denial(name) => ("sound-name", Value::from(name)),
+        Tone::Silent => ("suppress-sound", Value::from(true)),
     };
     let hints = HashMap::from([
         ("desktop-entry", Value::from(MESSAGES)),

@@ -151,8 +151,8 @@ running Phone, or starts Phone on it, with Denial's activation token;
 "Mark as read" marks the conversation read in dmail. A conversation read or
 deleted anywhere takes its notification away. Each new message names the
 message tone in its notification, which deniald plays: Denial's
-`sound.messageTone`, by default `notifications/Message.wav` of Phonewave's
-denial-sounds, and silence for `none` or without that package. They keep the
+`sound.messageTone`, by default Denial's own `Message`, and silence for
+`none`. They keep the
 messages icon and stack apart from missed calls (`desktop-entry` `org.denialwm.Messages`). `packaging/messages-notifier.service`
 starts it with the graphical session.
 

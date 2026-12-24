@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use denial_clock::audio::PREVIEW;
 use denial_clock::model::{AlarmTone, BuiltInTone};
-use denial_clock::tones::{INSTALLED, add, in_folder, own_folder};
+use denial_clock::tones::{add, in_folder, own_folder};
 use denial_look::mobile::GESTURE_INSET;
 use denial_look::words::{tr, translate};
 use denial_look::{Look, motion as look_motion};
@@ -69,36 +69,29 @@ impl EventEmitter<ToneEvent> for TonePicker {}
 
 /// What a tone is called on screen. A file of the person's keeps its name.
 pub(super) fn tone_label(tone: &AlarmTone) -> SharedString {
-    let own = match tone {
-        AlarmTone::File(path) => !Path::new(path).starts_with(INSTALLED),
-        AlarmTone::BuiltIn(_) | AlarmTone::Silent => false,
-    };
+    let own = matches!(tone, AlarmTone::File(_));
     match translate(tone.label()) {
         Some(word) if !own => word.into(),
         _ => tone.label().to_owned().into(),
     }
 }
 
-/// Denial's tones with silence first, then the person's own. `selected` is
-/// among them even if it lies elsewhere, as long as it is there.
-fn scan(selected: &AlarmTone) -> (Vec<AlarmTone>, Vec<AlarmTone>) {
-    let mut denial = vec![AlarmTone::Silent];
-    denial.extend(BuiltInTone::ALL.map(AlarmTone::BuiltIn));
-    let installed = in_folder(Path::new(INSTALLED));
-    denial.extend(
-        installed
-            .into_iter()
-            .filter(|tone| matches!(tone, AlarmTone::File(_))),
-    );
+/// Denial's tones, silence first.
+fn denial() -> impl Iterator<Item = AlarmTone> {
+    std::iter::once(AlarmTone::Silent).chain(BuiltInTone::ALL.map(AlarmTone::BuiltIn))
+}
+
+/// The person's own tones. `selected` is among them even if it lies
+/// elsewhere, as long as it is there. Reads their folder.
+fn own(selected: &AlarmTone) -> Vec<AlarmTone> {
     let mut own = own_folder().map_or_else(Vec::new, |folder| in_folder(&folder));
     if let AlarmTone::File(path) = selected
-        && !denial.contains(selected)
         && !own.contains(selected)
         && Path::new(path).is_file()
     {
         own.push(selected.clone());
     }
-    (denial, own)
+    own
 }
 
 /// The items for `denial` tones of Denial's and `own` of the person's.
@@ -144,11 +137,8 @@ impl TonePicker {
         self.refused = None;
         self.reveal.set(true, &self.look);
         // What needs no folder is there at once.
-        let denial = std::iter::once(AlarmTone::Silent)
-            .chain(BuiltInTone::ALL.map(AlarmTone::BuiltIn))
-            .collect();
         self.list.reset(0);
-        self.show(denial, Vec::new());
+        self.show(Vec::new());
         self.refresh(true, cx);
         cx.notify();
     }
@@ -161,10 +151,9 @@ impl TonePicker {
         }
     }
 
-    fn show(&mut self, denial: Vec<AlarmTone>, own: Vec<AlarmTone>) {
-        self.lines = lines(denial.len(), own.len());
-        self.rows = denial
-            .into_iter()
+    fn show(&mut self, own: Vec<AlarmTone>) {
+        self.lines = lines(denial().count(), own.len());
+        self.rows = denial()
             .chain(own)
             .map(|tone| Row {
                 label: tone_label(&tone),
@@ -174,13 +163,13 @@ impl TonePicker {
         keep_count(&self.list, self.lines.len());
     }
 
-    /// Reads the folders again. `reveal` brings the chosen tone on screen.
+    /// Reads the person's folder again. `reveal` brings the chosen tone on screen.
     fn refresh(&mut self, reveal: bool, cx: &mut Context<Self>) {
         let selected = self.selected.clone();
         cx.spawn(async move |this, cx| {
-            let (denial, own) = cx.background_spawn(async move { scan(&selected) }).await;
+            let own = cx.background_spawn(async move { own(&selected) }).await;
             let _ = this.update(cx, |view, cx| {
-                view.show(denial, own);
+                view.show(own);
                 let chosen = view.lines.iter().position(|line| match line {
                     Line::Tone(ix, _) => view.rows[*ix].tone == view.selected,
                     _ => false,
@@ -523,11 +512,8 @@ mod tests {
     #[test]
     fn a_chosen_file_elsewhere_is_listed_while_it_is_there() {
         let here = AlarmTone::File(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md").into());
-        let (denial, own) = scan(&here);
-        assert_eq!(denial[0], AlarmTone::Silent);
-        assert!(denial.contains(&AlarmTone::default()));
-        assert_eq!(own.last(), Some(&here));
+        assert_eq!(own(&here).last(), Some(&here));
         let gone = AlarmTone::File("/nonexistent/gone.ogg".into());
-        assert!(!scan(&gone).1.contains(&gone));
+        assert!(!own(&gone).contains(&gone));
     }
 }

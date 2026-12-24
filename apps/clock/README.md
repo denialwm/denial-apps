@@ -13,9 +13,8 @@ anchored bottom tab bar with sliding accent pill) and a wide desktop layout
   tone, snooze duration, vibration (`hapticd`), and gradual volume fade-in.
   Shows the next upcoming alarm countdown and whether hardware `s2idle` wake is
   armed.
-- **Alarm tones**: the built-in Dawn, Chime, Bells, Pulse and Classic, the
-  files in `/usr/share/sounds/denial/alarms` (Phonewave's denial-sounds), the
-  person's own in `$XDG_DATA_HOME/sounds/denial/alarms`, or none. A tap in the
+- **Alarm tones**: Denial's own, which are code built in from Phonewave's
+  `services/audio/sounds`, the person's own in `$XDG_DATA_HOME/sounds/denial/alarms`, or none. A tap in the
   picker chooses a tone and plays six seconds of it; "Add a sound file" opens
   the system's file picker and copies a WAV, FLAC, Ogg, Opus or MP3 file to
   the person's own. A new alarm starts with Denial's `sound.alarmTone`.

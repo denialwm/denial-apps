@@ -8,19 +8,21 @@ use serde::{Deserialize, Serialize};
 pub enum BuiltInTone {
     #[default]
     Dawn,
-    Chime,
     Bells,
-    Pulse,
+    Chime,
     Classic,
+    Horizon,
+    Pulse,
 }
 
 impl BuiltInTone {
-    pub const ALL: [BuiltInTone; 5] = [
+    pub const ALL: [BuiltInTone; 6] = [
         BuiltInTone::Dawn,
-        BuiltInTone::Chime,
         BuiltInTone::Bells,
-        BuiltInTone::Pulse,
+        BuiltInTone::Chime,
         BuiltInTone::Classic,
+        BuiltInTone::Horizon,
+        BuiltInTone::Pulse,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -30,9 +32,11 @@ impl BuiltInTone {
             BuiltInTone::Bells => "bells",
             BuiltInTone::Pulse => "pulse",
             BuiltInTone::Classic => "classic",
+            BuiltInTone::Horizon => "horizon",
         }
     }
 
+    /// What denial-sounds calls it.
     pub const fn label(self) -> &'static str {
         match self {
             BuiltInTone::Dawn => "Dawn",
@@ -40,6 +44,7 @@ impl BuiltInTone {
             BuiltInTone::Bells => "Bells",
             BuiltInTone::Pulse => "Pulse",
             BuiltInTone::Classic => "Classic",
+            BuiltInTone::Horizon => "Horizon",
         }
     }
 }
@@ -70,26 +75,21 @@ impl AlarmTone {
         }
     }
 
+    /// The tone of an alarm's `tone` or of Denial's `sound.alarmTone`, which
+    /// calls one of Denial's own `denial:` and its name.
     pub fn from_id(id: &str) -> Self {
         if id == "none" {
             return Self::Silent;
         }
-        if let Some(tone) = BuiltInTone::ALL.into_iter().find(|tone| tone.id() == id) {
-            return Self::BuiltIn(tone);
+        if id.starts_with('/') {
+            return Self::File(id.to_owned());
         }
-        if !id.starts_with('/') {
-            return Self::default();
-        }
-        // The installed files of the built-in tones are the same tones; the
-        // id also rings where they are not installed.
-        let installed = id
-            .strip_prefix(crate::tones::INSTALLED)
-            .and_then(|name| name.strip_prefix('/')?.strip_suffix(".wav"))
-            .and_then(|name| BuiltInTone::ALL.into_iter().find(|t| t.label() == name));
-        match installed {
-            Some(tone) => Self::BuiltIn(tone),
-            None => Self::File(id.to_owned()),
-        }
+        let name = id.strip_prefix(denial_sounds::PREFIX);
+        BuiltInTone::ALL
+            .into_iter()
+            .find(|tone| tone.id() == id || Some(tone.label()) == name)
+            .map(Self::BuiltIn)
+            .unwrap_or_default()
     }
 
     /// The tone's name, in English for the tones built in.
@@ -399,6 +399,7 @@ mod tests {
         for (tone, expected) in [
             (r#""""#, AlarmTone::default()),
             (r#""a tone of the future""#, AlarmTone::default()),
+            (r#""denial:A tone of the future""#, AlarmTone::default()),
             ("null", AlarmTone::default()),
             ("7", AlarmTone::default()),
             (r#"{"file":"/a.ogg"}"#, AlarmTone::default()),
@@ -417,14 +418,13 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_built_in_tone_is_the_tone_built_in() {
+    fn denials_alarms_are_the_tones_built_in() {
+        let names: Vec<&str> = denial_sounds::Kind::Alarms.tones().collect();
+        assert_eq!(BuiltInTone::ALL.map(BuiltInTone::label)[..], names);
         assert_eq!(
-            AlarmTone::from_id("/usr/share/sounds/denial/alarms/Pulse.wav"),
+            AlarmTone::from_id("denial:Pulse"),
             AlarmTone::BuiltIn(BuiltInTone::Pulse)
         );
-        let horizon = AlarmTone::from_id("/usr/share/sounds/denial/alarms/Horizon.wav");
-        assert_eq!(horizon.label(), "Horizon");
-        assert!(matches!(horizon, AlarmTone::File(_)));
         // Someone's own file of that name is theirs.
         let own = AlarmTone::from_id("/home/user/Pulse.wav");
         assert_eq!((own.label(), own.id()), ("Pulse", "/home/user/Pulse.wav"));

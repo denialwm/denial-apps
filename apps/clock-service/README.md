@@ -11,9 +11,10 @@ Background services for Denial's Clock app (`apps/clock`):
   holding a `systemd-logind` `sleep` block inhibitor across RTC wake handoff
   and active ringing.
 
-An alarm's `tone` is a string: the id of a built-in tone (`dawn`, `chime`,
-`bells`, `pulse`, `classic`), `none`, or a sound file's absolute path; anything
-else is `dawn`. A file that is gone, damaged or not ready within a second rings
+An alarm's `tone` is a string: the id of a built-in tone (`dawn`, `bells`,
+`chime`, `classic`, `horizon`, `pulse`), `none`, or a sound file's absolute
+path; anything else is `dawn`. The built-in tones are code, from Phonewave's
+`services/audio/sounds`. A file that is gone, damaged or not ready within a second rings
 as `dawn` too. Files are decoded by Phonewave's
 `services/audio/tone-decoder`, which keeps their first minute and loops it.
 `denial-clockd` feeds the sound to `pw-play`, else `paplay`, else `aplay`

@@ -3,7 +3,7 @@
 //! tap picks a tone and plays it; another stops it, as leaving the screen
 //! or the window does.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{Dialog, Screen, Settings};
 use crate::denial;
-use crate::tones::{self, Kind, Picked, Sound, Standard};
+use crate::tones::{self, Kind, Picked, Sound, Standard, Tone};
 
 /// How often a tone that plays is asked whether it has ended.
 const LISTEN: Duration = Duration::from_millis(200);
@@ -35,7 +35,7 @@ pub(in crate::settings) struct Tones {
 
 /// A tone being tried, until it ends or has played long enough.
 struct Playing {
-    file: PathBuf,
+    tone: Tone,
     sound: Sound,
     _until: Task<()>,
 }
@@ -47,7 +47,7 @@ enum Row {
     Title(&'static str),
     Default {
         name: SharedString,
-        file: Option<PathBuf>,
+        tone: Option<Tone>,
         segment: Segment,
     },
     None {
@@ -55,8 +55,7 @@ enum Row {
     },
     Tone {
         name: SharedString,
-        file: PathBuf,
-        own: bool,
+        tone: Tone,
         segment: Segment,
     },
     Add {
@@ -67,19 +66,19 @@ enum Row {
 /// What the default is called.
 fn default_name(standard: &Standard) -> SharedString {
     match standard {
-        Standard::Tone(file) => fill("Default ({tone})", &[("tone", &tones::name(file))]).into(),
+        Standard::Tone(tone) => fill("Default ({tone})", &[("tone", &tone.name())]).into(),
         Standard::BuiltIn => say("Default"),
         Standard::Silent => say("Default (no sound)"),
     }
 }
 
 /// The rows of a picker whose default is `standard`.
-fn rows(standard: &Standard, theirs: Vec<PathBuf>, own: Vec<PathBuf>) -> Vec<Row> {
+fn rows(standard: &Standard, theirs: Vec<Tone>, own: Vec<Tone>) -> Vec<Row> {
     let mut rows = vec![
         Row::Default {
             name: default_name(standard),
-            file: match standard {
-                Standard::Tone(file) => Some(file.clone()),
+            tone: match standard {
+                Standard::Tone(tone) => Some(tone.clone()),
                 Standard::BuiltIn | Standard::Silent => None,
             },
             segment: Segment::at(0, 2),
@@ -88,25 +87,24 @@ fn rows(standard: &Standard, theirs: Vec<PathBuf>, own: Vec<PathBuf>) -> Vec<Row
             segment: Segment::at(1, 2),
         },
     ];
-    let island = |files: Vec<PathBuf>, own: bool, count: usize| {
-        files
+    let island = |tones: Vec<Tone>, count: usize| {
+        tones
             .into_iter()
             .enumerate()
-            .map(move |(ix, file)| Row::Tone {
-                name: tones::name(&file).into(),
-                file,
-                own,
+            .map(move |(ix, tone)| Row::Tone {
+                name: tone.name().into(),
+                tone,
                 segment: Segment::at(ix, count),
             })
     };
     if !theirs.is_empty() {
         let count = theirs.len();
         rows.push(Row::Title("Denial's tones"));
-        rows.extend(island(theirs, false, count));
+        rows.extend(island(theirs, count));
     }
     let count = own.len() + 1;
     rows.push(Row::Title("Your tones"));
-    rows.extend(island(own, true, count));
+    rows.extend(island(own, count));
     rows.push(Row::Add {
         segment: Segment::at(count - 1, count),
     });
@@ -145,7 +143,7 @@ impl Settings {
             let shown = match Picked::of(document, each) {
                 Picked::Default => default_name(&tones::standard(each, denial_wallpaper::mobile())),
                 Picked::None => say("None"),
-                Picked::File(file) => tones::name(&file).into(),
+                Picked::Tone(tone) => tone.name().into(),
             };
             self.tones.shown[each as usize] = shown;
         }
@@ -161,7 +159,7 @@ impl Settings {
         }
     }
 
-    /// Reads the folders of `kind` into the picker's rows.
+    /// Reads the tones of `kind` into the picker's rows.
     fn read_tones(&mut self, kind: Kind, cx: &mut Context<Self>) {
         self.tones.reading = Some(cx.spawn(async move |this, cx| {
             let rows = cx
@@ -205,7 +203,7 @@ impl Settings {
             Row::Title(title) => Item::apart(self.chip_row(*title)),
             Row::Default {
                 name,
-                file,
+                tone,
                 segment,
             } => {
                 let picked = self.tones.picked == Picked::Default;
@@ -213,7 +211,7 @@ impl Settings {
                 Item::row(
                     *segment,
                     Some(0.0),
-                    self.tone_row(row, kind, Picked::Default, file.clone(), picked, live, cx),
+                    self.tone_row(row, kind, Picked::Default, tone.clone(), picked, live, cx),
                 )
             }
             Row::None { segment } => {
@@ -227,25 +225,28 @@ impl Settings {
             }
             Row::Tone {
                 name,
-                file,
-                own,
+                tone,
                 segment,
             } => {
-                let tone = Picked::File(file.clone());
-                let picked = self.tones.picked == tone;
-                let id = SharedString::from(file.to_string_lossy().into_owned());
+                let pick = Picked::Tone(tone.clone());
+                let picked = self.tones.picked == pick;
+                let id = SharedString::from(tone.kept());
                 let row = self.row(id, None, name.clone(), None, ends(segment));
-                let mut row = self.tone_row(row, kind, tone, Some(file.clone()), picked, live, cx);
-                if *own {
+                let mut row = self.tone_row(row, kind, pick, Some(tone.clone()), picked, live, cx);
+                // The person's own.
+                if let Tone::File(file) = tone {
                     let file = file.clone();
                     // The button is as high as a row without it.
-                    row = row.py(gpui::px(0.)).pr(gpui::px(6.)).child(self.icon_button(
-                        "tone-remove",
-                        Icon::Delete,
-                        live,
-                        cx,
-                        move |this, _, cx| this.ask_remove_tone(file.clone(), cx),
-                    ));
+                    row = row
+                        .py(gpui::px(0.))
+                        .pr(gpui::px(6.))
+                        .child(self.icon_button(
+                            "tone-remove",
+                            Icon::Delete,
+                            live,
+                            cx,
+                            move |this, _, cx| this.ask_remove_tone(file.clone(), cx),
+                        ));
                 }
                 Item::row(*segment, Some(0.0), row)
             }
@@ -266,55 +267,46 @@ impl Settings {
         }
     }
 
-    /// `row` with its mark and its tap: it picks `tone` and plays `file`.
+    /// `row` with its mark and its tap: it picks `pick` and plays `tone`.
     #[expect(clippy::too_many_arguments)]
     fn tone_row(
         &self,
         row: Stateful<gpui::Div>,
         kind: Kind,
-        tone: Picked,
-        file: Option<PathBuf>,
+        pick: Picked,
+        tone: Option<Tone>,
         picked: bool,
         live: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
-        // The default and its tone in the list are one file: the picked row
+        // The default and its tone in the list are one tone: the picked row
         // says it plays.
-        let plays = picked && file.is_some() && self.tone_playing() == file.as_deref();
+        let plays = picked && tone.is_some() && self.tone_playing() == tone.as_ref();
         let row = row
             .when(plays, |row| row.child(self.value("Playing")))
             .child(self.radio(picked));
         self.live(row, live, cx, move |this, _, cx| {
-            this.pick_tone(kind, tone.clone(), file.clone(), cx)
+            this.pick_tone(kind, pick.clone(), tone.clone(), cx)
         })
     }
 
-    fn tone_playing(&self) -> Option<&Path> {
-        self.tones
-            .playing
-            .as_ref()
-            .map(|playing| playing.file.as_path())
+    fn tone_playing(&self) -> Option<&Tone> {
+        self.tones.playing.as_ref().map(|playing| &playing.tone)
     }
 
-    /// Picks `tone` and plays `file`; the picked one that plays stops.
-    fn pick_tone(
-        &mut self,
-        kind: Kind,
-        tone: Picked,
-        file: Option<PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
-        let again = self.tones.picked == tone;
+    /// Picks `pick` and plays `tone`; the picked one that plays stops.
+    fn pick_tone(&mut self, kind: Kind, pick: Picked, tone: Option<Tone>, cx: &mut Context<Self>) {
+        let again = self.tones.picked == pick;
         if again && self.tones.playing.is_some() {
             return self.stop_tone(cx);
         }
         if !again {
-            self.set_tone(kind, tone, cx);
+            self.set_tone(kind, pick, cx);
         }
         self.tones.playing = None;
         // Denial that does not answer keeps nothing: nothing plays as if.
-        if let Some(file) = file.filter(|_| self.denial.document.is_some()) {
-            self.play_tone(kind, file, cx);
+        if let Some(tone) = tone.filter(|_| self.denial.document.is_some()) {
+            self.play_tone(kind, tone, cx);
         }
     }
 
@@ -329,12 +321,12 @@ impl Settings {
         self.follow_tones(cx);
     }
 
-    fn play_tone(&mut self, kind: Kind, file: PathBuf, cx: &mut Context<Self>) {
+    fn play_tone(&mut self, kind: Kind, tone: Tone, cx: &mut Context<Self>) {
         let document = self.denial.document.as_ref().unwrap_or(&Value::Null);
-        let sound = match Sound::play(&file, kind.volume(document)) {
+        let sound = match Sound::play(&tone, kind.volume(document)) {
             Ok(sound) => sound,
             Err(error) => {
-                eprintln!("settings: playing {}: {error}", file.display());
+                eprintln!("settings: playing {}: {error}", tone.kept());
                 return self.note("Could not play the sound", cx);
             }
         };
@@ -360,7 +352,7 @@ impl Settings {
             }
         });
         self.tones.playing = Some(Playing {
-            file,
+            tone,
             sound,
             _until: until,
         });
@@ -387,7 +379,7 @@ impl Settings {
                     .await;
                 let _ = this.update(cx, |view, cx| match added {
                     Ok(file) => {
-                        view.set_tone(kind, Picked::File(file), cx);
+                        view.set_tone(kind, Picked::Tone(Tone::File(file)), cx);
                         if view.tones.kind == Some(kind) {
                             view.read_tones(kind, cx);
                         }
@@ -422,7 +414,7 @@ impl Settings {
     /// Removes a tone of the person's own; every kind that had it goes back
     /// to its default first.
     fn remove_tone(&mut self, file: PathBuf, cx: &mut Context<Self>) {
-        let gone = Picked::File(file.clone());
+        let gone = Picked::Tone(Tone::File(file.clone()));
         let document = self.denial.document.as_ref().unwrap_or(&Value::Null);
         let used: Vec<Kind> = Kind::ALL
             .into_iter()
@@ -467,14 +459,14 @@ impl Settings {
 mod tests {
     use super::*;
 
-    fn files(names: &[&str]) -> Vec<PathBuf> {
-        names.iter().map(PathBuf::from).collect()
+    fn denial(name: &str) -> Tone {
+        Tone::Denial(name.into())
     }
 
     #[test]
     fn a_picker_without_denials_tones_has_the_rest() {
         let rows = rows(&Standard::BuiltIn, Vec::new(), Vec::new());
-        assert!(matches!(rows[0], Row::Default { file: None, .. }));
+        assert!(matches!(rows[0], Row::Default { tone: None, .. }));
         assert!(matches!(rows[1], Row::None { .. }));
         assert_eq!(rows[2], Row::Title("Your tones"));
         assert_eq!(
@@ -488,9 +480,9 @@ mod tests {
     #[test]
     fn denials_tones_come_before_the_persons() {
         let rows = rows(
-            &Standard::Tone("/d/Denial.wav".into()),
-            files(&["/d/Denial.wav", "/d/Glass.wav"]),
-            files(&["/o/Mine.mp3"]),
+            &Standard::Tone(denial("Denial")),
+            vec![denial("Denial"), denial("Tide")],
+            vec![Tone::File("/o/Mine.mp3".into())],
         );
         let names: Vec<&str> = rows
             .iter()
@@ -509,13 +501,15 @@ mod tests {
                 "none",
                 "Denial's tones",
                 "Denial",
-                "Glass",
+                "Tide",
                 "Your tones",
                 "Mine",
                 "add"
             ]
         );
-        assert!(matches!(&rows[6], Row::Tone { own: true, segment, .. }
-            if *segment == Segment::at(0, 2)));
+        assert!(
+            matches!(&rows[6], Row::Tone { tone: Tone::File(_), segment, .. }
+            if *segment == Segment::at(0, 2))
+        );
     }
 }

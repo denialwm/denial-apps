@@ -5,25 +5,27 @@ use std::path::Path;
 
 use serde_json::Value;
 
-/// The message tone of a phone, from the denial-sounds package.
-const DEFAULT: &str = "/usr/share/sounds/denial/notifications/Message.wav";
+/// The message tone until another is picked, one of Denial's own.
+const DEFAULT: &str = "denial:Message";
 
-/// The file a new message plays, none for silence. `""` is the default tone
-/// and so is a file that is gone; `"none"` is silence, and so is a default
-/// that is not installed: a message never takes the sound of the other
-/// notifications.
-pub fn of(settings: &Value) -> Option<String> {
-    choose(&settings["sound"]["messageTone"], DEFAULT)
+/// What a new message plays.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Tone {
+    Silent,
+    /// A sound file's absolute path.
+    File(String),
+    /// One of Denial's own: `denial:` and its name.
+    Denial(String),
 }
 
-fn choose(tone: &Value, default: &str) -> Option<String> {
-    let there = |path: &&str| path.starts_with('/') && Path::new(path).is_file();
-    match tone.as_str() {
-        Some("none") => None,
-        tone => tone
-            .filter(there)
-            .or_else(|| Some(default).filter(there))
-            .map(str::to_owned),
+/// The tone `settings` have. `""` is the default one and so is a file that
+/// is gone.
+pub fn of(settings: &Value) -> Tone {
+    match settings["sound"]["messageTone"].as_str() {
+        Some("none") => Tone::Silent,
+        Some(path) if path.starts_with('/') && Path::new(path).is_file() => Tone::File(path.into()),
+        Some(name) if name.starts_with("denial:") => Tone::Denial(name.into()),
+        _ => Tone::Denial(DEFAULT.into()),
     }
 }
 
@@ -34,27 +36,21 @@ mod tests {
 
     #[test]
     fn follows_the_setting_as_far_as_it_can_play() {
-        let default = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let of = |tone: Value| of(&json!({"sound": {"messageTone": tone}}));
         let own = concat!(env!("CARGO_MANIFEST_DIR"), "/README.md");
-        let choose = |tone: Value| choose(&tone, default);
-        assert_eq!(choose(json!(own)).as_deref(), Some(own));
+        assert_eq!(of(json!(own)), Tone::File(own.into()));
+        assert_eq!(of(json!("denial:Ping")), Tone::Denial("denial:Ping".into()));
+        assert_eq!(of(json!("none")), Tone::Silent);
+        // A folder is no tone.
         for tone in [
             json!(""),
             Value::Null,
             json!(5),
             json!("/gone.ogg"),
             json!("a.ogg"),
+            json!("/"),
         ] {
-            assert_eq!(choose(tone).as_deref(), Some(default));
+            assert_eq!(of(tone), Tone::Denial(DEFAULT.into()));
         }
-        // A folder is no tone.
-        assert_eq!(choose(json!("/")).as_deref(), Some(default));
-        assert_eq!(choose(json!("none")), None);
-        assert_eq!(super::choose(&json!(""), "/gone.wav"), None);
-        assert_eq!(of(&json!({"sound": {"messageTone": "none"}})), None);
-        assert_eq!(
-            of(&json!({"sound": {"messageTone": own}})).as_deref(),
-            Some(own)
-        );
     }
 }

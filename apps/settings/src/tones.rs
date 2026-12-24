@@ -1,7 +1,8 @@
-//! The tones to pick from: Denial's own, from the `denial-sounds` package,
-//! and the person's, in their data folder. A tone in Denial's settings is a
-//! file's path, "none", or nothing for the default; a file that has gone is
-//! the default too. A tone is called after its file.
+//! The tones to pick from: Denial's own, which are code in the
+//! `denial-sounds` program, and the person's, files in their data folder. A
+//! tone in Denial's settings is `denial:` and a name, a file's path, "none",
+//! or nothing for the default; a file that has gone is the default too. A
+//! file's tone is called after it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -13,8 +14,10 @@ use crate::denial;
 
 /// Plays a file through PipeWire.
 const PLAYER: &str = "pw-play";
-/// Denial's tones, a folder for each kind.
-const DENIAL: &str = "/usr/share/sounds/denial";
+/// Lists and plays Denial's tones.
+const DENIAL: &str = "/usr/bin/denial-sounds";
+/// What one of Denial's tones starts with in its settings.
+const PREFIX: &str = "denial:";
 /// The files the players take, by extension.
 const EXTENSIONS: [&str; 6] = ["wav", "flac", "ogg", "oga", "opus", "mp3"];
 
@@ -64,6 +67,8 @@ impl Kind {
         }
     }
 
+    /// Its tones' folder among the person's, and what `denial-sounds` calls
+    /// them.
     fn folder(self) -> &'static str {
         match self {
             Kind::Ringtone => "ringtones",
@@ -72,14 +77,17 @@ impl Kind {
         }
     }
 
-    /// Denial's own tone for it.
-    fn default_file(self) -> PathBuf {
-        Path::new(DENIAL).join(match self {
-            Kind::Ringtone => "ringtones/Denial.wav",
-            Kind::Message => "notifications/Message.wav",
-            Kind::Notification => "notifications/Notification.wav",
-            Kind::Alarm => "alarms/Dawn.wav",
-        })
+    /// Denial's tone it has by default.
+    fn default_tone(self) -> Tone {
+        Tone::Denial(
+            match self {
+                Kind::Ringtone => "Denial",
+                Kind::Message => "Message",
+                Kind::Notification => "Notification",
+                Kind::Alarm => "Dawn",
+            }
+            .to_owned(),
+        )
     }
 
     /// How long it plays at most when it is tried.
@@ -104,13 +112,38 @@ impl Kind {
     }
 }
 
+/// Something that plays.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tone {
+    /// One of Denial's own, by name.
+    Denial(String),
+    File(PathBuf),
+}
+
+impl Tone {
+    pub fn name(&self) -> String {
+        match self {
+            Tone::Denial(name) => name.clone(),
+            Tone::File(file) => name(file),
+        }
+    }
+
+    /// As Denial's settings keep it.
+    pub fn kept(&self) -> String {
+        match self {
+            Tone::Denial(name) => format!("{PREFIX}{name}"),
+            Tone::File(file) => file.to_string_lossy().into_owned(),
+        }
+    }
+}
+
 /// What is picked.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Picked {
     #[default]
     Default,
     None,
-    File(PathBuf),
+    Tone(Tone),
 }
 
 impl Picked {
@@ -119,8 +152,11 @@ impl Picked {
         match denial::at(document, kind.path()).as_str() {
             None | Some("") => Picked::Default,
             Some("none") => Picked::None,
-            Some(file) if Path::new(file).is_file() => Picked::File(file.into()),
-            Some(_) => Picked::Default,
+            Some(file) if Path::new(file).is_file() => Picked::Tone(Tone::File(file.into())),
+            Some(kept) => match kept.strip_prefix(PREFIX) {
+                Some(name) => Picked::Tone(Tone::Denial(name.to_owned())),
+                None => Picked::Default,
+            },
         }
     }
 
@@ -129,7 +165,7 @@ impl Picked {
         match self {
             Picked::Default => String::new(),
             Picked::None => "none".to_owned(),
-            Picked::File(file) => file.to_string_lossy().into_owned(),
+            Picked::Tone(tone) => tone.kept(),
         }
     }
 }
@@ -138,8 +174,8 @@ impl Picked {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Standard {
     /// Denial's tone.
-    Tone(PathBuf),
-    /// Without the package, the tone inside the program that rings.
+    Tone(Tone),
+    /// Without `denial-sounds`, the tone inside the program that rings.
     BuiltIn,
     Silent,
 }
@@ -148,11 +184,10 @@ pub enum Standard {
 /// notifications make no sound until one is picked.
 pub fn standard(kind: Kind, phone: bool) -> Standard {
     let notifies = matches!(kind, Kind::Message | Kind::Notification);
-    let file = kind.default_file();
     if notifies && !phone {
         Standard::Silent
-    } else if file.is_file() {
-        Standard::Tone(file)
+    } else if Path::new(DENIAL).is_file() {
+        Standard::Tone(kind.default_tone())
     } else if notifies {
         Standard::Silent
     } else {
@@ -178,14 +213,25 @@ pub fn is_tone(file: &Path) -> bool {
         })
 }
 
-/// The tones of `kind`: Denial's, then the person's, each by name.
-pub fn list(kind: Kind) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    (
-        list_in(&Path::new(DENIAL).join(kind.folder())),
-        own_folder(kind)
-            .map(|folder| list_in(&folder))
-            .unwrap_or_default(),
-    )
+/// The tones of `kind`: Denial's as it lists them, then the person's by name.
+/// Runs a program and reads a folder.
+pub fn list(kind: Kind) -> (Vec<Tone>, Vec<Tone>) {
+    let theirs = Command::new(DENIAL)
+        .args(["list", kind.folder()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|listed| {
+            String::from_utf8_lossy(&listed.stdout)
+                .lines()
+                .map(|name| Tone::Denial(name.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let own = own_folder(kind)
+        .map(|folder| list_in(&folder))
+        .unwrap_or_default();
+    (theirs, own.into_iter().map(Tone::File).collect())
 }
 
 fn list_in(folder: &Path) -> Vec<PathBuf> {
@@ -218,8 +264,7 @@ fn own_folder(kind: Kind) -> Option<PathBuf> {
 /// then. One that is a tone of that kind already stays where it is.
 pub fn add(kind: Kind, file: &Path) -> std::io::Result<PathBuf> {
     let folder = own_folder(kind).ok_or(std::io::ErrorKind::NotFound)?;
-    let theirs = Path::new(DENIAL).join(kind.folder());
-    if file.parent() == Some(&folder) || file.parent() == Some(&theirs) {
+    if file.parent() == Some(&folder) {
         return Ok(file.to_owned());
     }
     copy_into(&folder, file)
@@ -268,11 +313,24 @@ pub fn remove(file: &Path) -> std::io::Result<()> {
 pub struct Sound(Child);
 
 impl Sound {
-    pub fn play(file: &Path, volume: f64) -> std::io::Result<Self> {
-        Command::new(PLAYER)
-            .arg(format!("--volume={volume:.3}"))
-            .arg("--")
-            .arg(file)
+    pub fn play(tone: &Tone, volume: f64) -> std::io::Result<Self> {
+        let mut player = match tone {
+            Tone::Denial(name) => {
+                let mut player = Command::new(DENIAL);
+                player.args(["play", name]);
+                player
+            }
+            Tone::File(file) => {
+                let mut player = Command::new(PLAYER);
+                player.arg(file);
+                player
+            }
+        };
+        player
+            // A linear amplitude, which is a volume's cube: as loud as when
+            // it rings. Read with the locale's decimal separator.
+            .arg(format!("--volume={:.4}", volume.powi(3)))
+            .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -351,7 +409,12 @@ mod tests {
         let root = folder("picked");
         let file = root.join("a.wav");
         std::fs::write(&file, "").unwrap();
-        for picked in [Picked::Default, Picked::None, Picked::File(file.clone())] {
+        for picked in [
+            Picked::Default,
+            Picked::None,
+            Picked::Tone(Tone::File(file.clone())),
+            Picked::Tone(Tone::Denial("Night Train".into())),
+        ] {
             let document = json!({"sound": {"ringtone": picked.kept()}});
             assert_eq!(Picked::of(&document, Kind::Ringtone), picked);
         }
@@ -364,7 +427,6 @@ mod tests {
 
     #[test]
     fn only_a_persons_own_tone_is_removed() {
-        assert!(remove(&Kind::Alarm.default_file()).is_err());
         assert!(remove(Path::new("/tmp/x.wav")).is_err());
         assert!(is_tone(Path::new("a.OPUS")) && !is_tone(Path::new("a.m4a")));
     }

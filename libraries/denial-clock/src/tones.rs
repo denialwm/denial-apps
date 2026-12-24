@@ -1,14 +1,10 @@
-//! The alarm tones there are as files: those Denial installs and the
-//! person's own.
+//! The person's own alarm tones, files of theirs.
 
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::model::AlarmTone;
-
-/// Denial's own alarms, from the denial-sounds package.
-pub const INSTALLED: &str = "/usr/share/sounds/denial/alarms";
 
 /// What a tone file may be called.
 const EXTENSIONS: [&str; 6] = ["wav", "flac", "ogg", "oga", "opus", "mp3"];
