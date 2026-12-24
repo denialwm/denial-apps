@@ -22,6 +22,7 @@ use crate::sites;
 use crate::smooth::smooth;
 use crate::strip::Place;
 use crate::tabs::{Face, Tab};
+use crate::windows::Windows;
 
 /// The smallest window with these. A phone on its side is too low for them.
 const WIDE: f32 = 760.0;
@@ -502,7 +503,7 @@ impl Browser {
                     solid(self.look.palette.foreground),
                 )),
             )
-            .children((strip.dragging() || self.carries()).then(|| Self::watch_drag(cx)))
+            .children((strip.dragging() || Windows::carrying(cx)).then(|| Self::watch_drag(cx)))
     }
 
     fn open_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -523,11 +524,16 @@ impl Browser {
                         let _ = browser.update(cx, |this, cx| this.drag_tab(event, window, cx));
                     }
                 });
-                // The system's drag, which `carry` starts, is over.
+                // The system's drag, which `carry` starts.
                 window.on_mouse_event(move |event: &FileDropEvent, phase, window, cx| {
-                    if phase.capture() && matches!(event, FileDropEvent::Ended) {
-                        let _ = ending.update(cx, |this, cx| this.end_carry(window, cx));
+                    if !phase.capture() {
+                        return;
                     }
+                    let _ = ending.update(cx, |this, cx| match event {
+                        FileDropEvent::Exited => this.carry_off(window, cx),
+                        FileDropEvent::Ended => this.end_carry(window, cx),
+                        _ => {}
+                    });
                 });
                 window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
                     if phase.capture() {
@@ -550,7 +556,11 @@ impl Browser {
         let off = (-y).max(y - STRIP).max(-x).max(x - self.across);
         if event.pressed_button != Some(MouseButton::Left) {
             self.strip.drop();
-        } else if self.tab_is_out() {
+        } else if Windows::carries_other(window, cx) {
+            if off <= 0.0 {
+                self.take_over(x - EDGE, window, cx);
+            }
+        } else if self.tab_is_away() {
             if off <= 0.0 {
                 self.put_back(x - EDGE, window, cx);
             }

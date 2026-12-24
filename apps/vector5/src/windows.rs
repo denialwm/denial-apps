@@ -11,8 +11,8 @@ use async_channel::{Receiver, Sender};
 use futures_lite::future;
 use gpui::{
     App, AsyncApp, Bounds, Context, Entity, EntityId, Global, Pixels, Size, Task, TitlebarOptions,
-    WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, prelude::*,
-    px, size,
+    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions,
+    prelude::*, px, size,
 };
 
 use crate::browser::{self, Browser, Content};
@@ -45,6 +45,17 @@ struct Open {
     window: WindowHandle<Browser>,
 }
 
+/// A tab the pointer drags out of a row, for as long as the system's drag is on.
+#[derive(Clone)]
+pub struct Carry {
+    /// The window that started it, and is told of its end.
+    pub started: WindowHandle<Browser>,
+    /// The one that has the tab.
+    pub carrier: WindowHandle<Browser>,
+    /// The tab was the only one where it started.
+    pub emptied: bool,
+}
+
 pub struct Windows {
     requests: Sender<Request>,
     received: Receiver<Request>,
@@ -55,6 +66,7 @@ pub struct Windows {
     opening: usize,
     /// The write of the tabs that is to come.
     saving: Task<()>,
+    carry: Option<Carry>,
 }
 
 impl Global for Windows {}
@@ -69,6 +81,7 @@ impl Windows {
             open: Vec::new(),
             opening: 0,
             saving: Task::ready(()),
+            carry: None,
         }
     }
 
@@ -243,6 +256,100 @@ impl Windows {
         open.filter(|open| open.app.is_none())
             .filter_map(|open| open.browser.upgrade())
             .collect()
+    }
+
+    /// Whether there is one window of the browser's.
+    pub fn only_one(cx: &App) -> bool {
+        let open = cx.global::<Self>().open.iter();
+        open.filter(|open| open.app.is_none()).count() == 1
+    }
+
+    /// `window` has the system drag a tab: `Browser::carry`.
+    pub fn start_carry(window: &Window, cx: &mut Context<Browser>) {
+        let Some(window) = window.window_handle().downcast() else {
+            return;
+        };
+        cx.global_mut::<Self>().carry = Some(Carry {
+            started: window,
+            carrier: window,
+            emptied: false,
+        });
+        // They watch for it to come.
+        Self::share(cx, |_, cx| cx.notify());
+    }
+
+    /// Whether the pointer has a tab, of any window.
+    pub fn carrying(cx: &App) -> bool {
+        cx.global::<Self>().carry.is_some()
+    }
+
+    /// Whether it has one of another window than this.
+    pub fn carries_other(window: &Window, cx: &App) -> bool {
+        Self::carrier(cx).is_some_and(|carrier| *carrier != window.window_handle())
+    }
+
+    /// The window that has the tab the pointer has.
+    pub fn carrier(cx: &App) -> Option<WindowHandle<Browser>> {
+        let carry = cx.global::<Self>().carry.as_ref()?;
+        Some(carry.carrier)
+    }
+
+    /// `window` has the tab now.
+    pub fn carried_by(window: &Window, cx: &mut App) {
+        if let Some(carry) = &mut cx.global_mut::<Self>().carry
+            && let Some(window) = window.window_handle().downcast()
+        {
+            carry.carrier = window;
+        }
+    }
+
+    /// The window that has the tab gives its only one.
+    pub fn emptied(cx: &mut App) {
+        if let Some(carry) = &mut cx.global_mut::<Self>().carry {
+            carry.emptied |= carry.carrier == carry.started;
+        }
+    }
+
+    /// Whether the tab was the only one where it started, and is off all rows.
+    pub fn waits_empty(cx: &App) -> bool {
+        let carry = cx.global::<Self>().carry.as_ref();
+        carry.is_some_and(|carry| {
+            let carrier = carry.carrier.read(cx);
+            carry.emptied && carrier.is_ok_and(Browser::tab_is_away)
+        })
+    }
+
+    /// The tab comes to `window`. Whether it was the only one there.
+    pub fn refilled(window: &Window, cx: &mut App) -> bool {
+        let carry = &mut cx.global_mut::<Self>().carry;
+        carry.as_mut().is_some_and(|carry| {
+            *carry.started == window.window_handle() && std::mem::take(&mut carry.emptied)
+        })
+    }
+
+    pub fn end_carry(cx: &mut Context<Browser>) -> Option<Carry> {
+        let carry = cx.global_mut::<Self>().carry.take()?;
+        Self::share(cx, |_, cx| cx.notify());
+        Some(carry)
+    }
+
+    /// `closing` closes: a drag it started has no end that anyone hears of,
+    /// and a tab it has goes with it.
+    pub fn drop_carry(closing: EntityId, cx: &mut App) {
+        let open = &cx.global::<Self>().open;
+        let of = |open: &&Open| open.browser.entity_id() == closing;
+        let Some(window) = open.iter().find(of).map(|open| open.window) else {
+            return;
+        };
+        let carry = &mut cx.global_mut::<Self>().carry;
+        let involved = |carry: &mut Carry| carry.started == window || carry.carrier == window;
+        if let Some(carry) = carry.take_if(involved)
+            && carry.carrier != window
+        {
+            let _ = carry
+                .carrier
+                .update(cx, |browser, _, cx| browser.keep_carried(cx));
+        }
     }
 
     /// Has the browser's other windows take what changed in this one, which

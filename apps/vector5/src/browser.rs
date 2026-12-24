@@ -731,6 +731,7 @@ impl Browser {
 
     /// Takes the page out of the window, which closes.
     pub fn close(&mut self, cx: &mut App) {
+        Windows::drop_carry(self.id(), cx);
         if self.app.is_none() {
             Windows::save_closing(self, cx);
             self.save_shortcuts_now();
@@ -1521,8 +1522,7 @@ impl Browser {
             .iter()
             .position(|tab| tab.id == self.current)
             .map_or(self.tabs.len(), |at| at + 1);
-        let mut tab = Tab::new(self.next_tab, url);
-        self.next_tab += 1;
+        let mut tab = Tab::new(self.next_id(), url);
         tab.private = private;
         tab.live = true;
         tab.loading = true;
@@ -1643,7 +1643,7 @@ impl Browser {
         };
         self.release_image(dropped_preview, Some(window), cx);
         self.release_image(dropped_hero, Some(window), cx);
-        let closes = self.app.is_some() || (!self.phone && !self.tab_is_out());
+        let closes = self.app.is_some() || (!self.phone && !Windows::carrying(cx));
         if self.tabs.is_empty() && closes {
             // An app goes with its last page, and a computer's window with its
             // last tab.
@@ -1679,10 +1679,15 @@ impl Browser {
         cx.notify();
     }
 
-    /// An empty tab, which is the current one then.
-    fn add_tab(&mut self) {
-        self.current = self.next_tab;
+    /// The number of one more tab.
+    pub(crate) fn next_id(&mut self) -> i64 {
         self.next_tab += 1;
+        self.next_tab - 1
+    }
+
+    /// An empty tab, which is the current one then.
+    pub(crate) fn add_tab(&mut self) {
+        self.current = self.next_id();
         self.tabs.push(Tab::new(self.current, ""));
     }
 
