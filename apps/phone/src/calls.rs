@@ -28,6 +28,7 @@ use denial_look::mobile::{
 };
 use denial_look::{INSET, Look, SettingsWatch, Tween, decelerate, motion};
 use denial_look_gpui::input::TextInput;
+use denial_look_gpui::motion::Indicator;
 use denial_look_gpui::{Icon, backing, solid};
 use gpui::{
     AnyElement, App, AsyncApp, AsyncWindowContext, ClipboardItem, Context, Div, Entity,
@@ -352,6 +353,8 @@ pub struct Calls {
     /// none.
     trail: Vec<Screen>,
     arrival: Arrival<Screen>,
+    /// The tab bar's pill, on its way to the shown tab.
+    tab_indicator: Indicator,
     /// The on-screen keyboard, which the window is laid out around.
     keyboard: Keyboard,
     recents: ListState,
@@ -488,6 +491,7 @@ impl Calls {
             motion: look.tween(0),
         };
         Self {
+            tab_indicator: Indicator::new(screen.tab_index().unwrap_or(0), &look),
             look,
             font,
             focus_handle,
@@ -620,6 +624,7 @@ impl Calls {
                     editor.restyle(&look, cx);
                 }
                 view.haptics.set_strength(look.vibration_strength);
+                view.tab_indicator.restyle(&look, Instant::now());
                 view.look = Rc::new(look);
                 let look = view.look.clone();
                 view.messages
@@ -1335,6 +1340,13 @@ impl Calls {
             _ => None,
         };
         let leaving = std::mem::replace(&mut self.screen, screen);
+        if let Some(tab) = self.screen.tab_index() {
+            if leaving.tab() {
+                self.tab_indicator.set(tab, Instant::now());
+            } else {
+                self.tab_indicator.jump(tab);
+            }
+        }
         self.top_away = ScrollAway::shown(self.scrolled(&self.screen).unwrap_or(0.0));
         let clock = self.look.tween(0);
         let call_bar = self.call_behind(&leaving);
@@ -1387,6 +1399,7 @@ impl Calls {
         self.overlay = None;
         if self.screen.messages() {
             self.screen = Screen::Messages;
+            self.tab_indicator.jump(1);
             return self
                 .messages
                 .update(cx, |messages, cx| messages.open_peer(peer, window, cx));
@@ -1558,6 +1571,7 @@ impl Calls {
             Some(self.keyboard.motion),
         ];
         self.arrival.running(now)
+            || self.tab_indicator.running()
             || self.key_feedback.running(now, self.look.duration_scale)
             || tweens.iter().flatten().any(|tween| tween.running(now))
     }
@@ -1811,7 +1825,7 @@ impl Calls {
                 .left_0()
                 .right_0()
                 .bottom(px(-(1.0 - up) * height))
-                .child(self.tab_bar(screen, layer, now, cx))
+                .child(self.tab_bar(screen, layer, cx))
         });
         // The call bar, while a call goes on behind the shown screen or the
         // leaving one.
@@ -2093,6 +2107,7 @@ impl Render for Calls {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
         self.key_feedback.prune(now, self.look.duration_scale);
+        self.tab_indicator.advance(now);
         let size = window.viewport_size();
         let viewport = (f32::from(size.width), f32::from(size.height));
         let root = div()

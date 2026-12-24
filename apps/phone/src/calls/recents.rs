@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use denial_contacts::dialable;
 use denial_look::mobile::{CONTENT_EDGE, GESTURE_INSET, GROUP_HEIGHT, TAB_BAR};
-use denial_look::{INSET, floating};
+use denial_look::{INSET, floating, lerp_rgb};
 use denial_look_gpui::{Icon, bar_fill, color, glass_group, icon, solid};
 use gpui::{AnyElement, Context, Div, FontWeight, Window, div, list, prelude::*, px, relative};
 
@@ -15,9 +15,13 @@ use super::{Calls, Confirm, Held, Layer, Overlay, Screen};
 use crate::data::{self, Direction};
 
 /// The accent pill under the shown tab's icon.
-const PILL_WIDTH: f32 = 56.0;
-const PILL_HEIGHT: f32 = 28.0;
-const PILL_TOP: f32 = 6.0;
+/// The tab bar's measures, as in Files, Clock and Gallery.
+const PILL_WIDTH: f32 = 62.0;
+const PILL_HEIGHT: f32 = 32.0;
+const PILL_TOP: f32 = 20.0;
+const TAB_ICON_SIZE: f32 = 24.0;
+/// What the tabs leave free of the gesture zone, at the window's edge.
+const TAB_GESTURE_PAD: f32 = 16.0;
 
 /// The tabs, left to right.
 const TABS: [(Screen, Icon, &str); 4] = [
@@ -273,45 +277,34 @@ impl Calls {
     }
 
     /// The tab bar, anchored at the bottom: opaque, the window's full width,
-    /// down to its edge with the gesture zone under the tabs. Each tab is its
+    /// down to its edge, the names of the tabs just into the gesture zone. Each tab is its
     /// icon over its name; the shown one's icon sits on an accent pill that
     /// slides along as the tabs do.
-    pub(super) fn tab_bar(
-        &self,
-        shown: &Screen,
-        layer: Layer,
-        now: Instant,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn tab_bar(&self, shown: &Screen, layer: Layer, cx: &mut Context<Self>) -> Div {
         let live = layer.live();
         let palette = &self.look.palette;
-        let to = shown.tab_index().unwrap_or(0) as f32;
-        let at = match (&self.arrival.leaving, self.arrival.gone(now)) {
-            (Some(from), Some(slid)) if self.arrival.slide.is_some() => {
-                let from = from.tab_index().unwrap_or(0) as f32;
-                denial_look::lerp(from, to, slid)
-            }
-            _ => to,
-        };
+        let at = self.tab_indicator.value();
         let count = TABS.len() as f32;
-        let mut tabs = div().relative().h(px(TAB_BAR)).flex().child(
-            div()
-                .absolute()
-                .top(px(PILL_TOP))
-                .left(relative((at + 0.5) / count))
-                .ml(-px(PILL_WIDTH / 2.))
-                .w(px(PILL_WIDTH))
-                .h(px(PILL_HEIGHT))
-                .rounded_full()
-                .bg(solid(self.look.accent)),
-        );
+        let mut tabs = div()
+            .relative()
+            .h(px(TAB_BAR + GESTURE_INSET - TAB_GESTURE_PAD))
+            .flex()
+            .child(
+                div()
+                    .absolute()
+                    .top(px(PILL_TOP))
+                    .left(relative((at + 0.5) / count))
+                    .ml(-px(PILL_WIDTH / 2.))
+                    .w(px(PILL_WIDTH))
+                    .h(px(PILL_HEIGHT))
+                    .rounded_full()
+                    .bg(solid(self.look.accent)),
+            );
         for (ix, (screen, glyph, label)) in TABS.into_iter().enumerate() {
-            let selected = (at - ix as f32).abs() < 0.5;
-            let (glyph_ink, label_ink) = if selected {
-                (self.look.on_accent, palette.foreground)
-            } else {
-                (palette.secondary, palette.secondary)
-            };
+            let selected = *shown == screen;
+            let under = (1.0 - (at - ix as f32).abs()).clamp(0.0, 1.0);
+            let glyph_ink = lerp_rgb(palette.secondary, self.look.on_accent, under);
+            let label_ink = lerp_rgb(palette.secondary, palette.foreground, under);
             let mut tab = div()
                 .id(label)
                 .flex_1()
@@ -320,8 +313,9 @@ impl Calls {
                 .flex_col()
                 .items_center()
                 .pt(px(PILL_TOP))
-                .gap(px(2.))
+                .gap(px(3.))
                 .text_size(px(11.))
+                .line_height(px(14.))
                 .font_weight(if selected {
                     FontWeight::BOLD
                 } else {
@@ -335,7 +329,7 @@ impl Calls {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(glyph, px(20.), solid(glyph_ink))),
+                        .child(icon(glyph, px(TAB_ICON_SIZE), solid(glyph_ink))),
                 )
                 .child(div().max_w_full().truncate().child(tr(label)));
             if live && *shown != screen {
@@ -355,7 +349,7 @@ impl Calls {
             .bg(bar_fill(&self.look))
             .border_t(px(floating::EDGE_WIDTH))
             .border_color(color(palette.foreground, palette.edge_alpha))
-            .pb(px(GESTURE_INSET))
+            .pb(px(TAB_GESTURE_PAD))
             .child(tabs)
     }
 
