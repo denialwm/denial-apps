@@ -7,13 +7,15 @@
  * bookmarks, the history. It sends the whole list again whenever it changes.
  *
  * In:  {cmd: "list", list, text} (shows a list, with `text` in its rows, and
- *      follows it; null: none is shown), {cmd: "row", id, action} ("open":
- *      a tap on it, "end": a tap on what is at its end),
+ *      follows it; null: none is shown), {cmd: "newest", most} (the same for
+ *      the newest downloads; 0: no longer), {cmd: "row", id, action, newest}
+ *      ("open": a tap on it, "end": a tap on what is at its end; `newest`: on
+ *      one of those),
  *      {cmd: "star", tab} (makes its page a bookmark, or none any more),
  *      {cmd: "noticed", id} (a notice's button), {cmd: "alert", id} (nobody
  *      looks at the browser: the notice is for the system to show)
  * Out: {event: "list", list, text, rows: [{id, title, detail, icon, end,
- *      progress, heading}]}, {event: "show", list}, {event: "open", url, how}
+ *      progress, heading}]}, {event: "newest", rows}, {event: "show", list}, {event: "open", url, how}
  *      ("here", "new", "private"), {event: "copy", text},
  *      {event: "launch", what} (a file or an address for another app),
  *      {event: "starred", tab, on}, {event: "notice", id, text, button}
@@ -425,28 +427,37 @@ const visited = {
 
 const LISTS = { downloads, bookmarks, history: visited };
 
-/** The list on screen: its name, what is looked for in it and its rows. */
-let listed = null;
+/**
+ * What shows, by where: the list on "screen", and the "newest" downloads over
+ * it. Each has its list's name, what is looked for in it, how many rows it has
+ * at most, and those.
+ */
+const listed = new Map();
 
-async function showList(list, text = "") {
-  const opened = list && listed?.list != list;
-  listed = list && { list, text, rows: new Map() };
-  await sendList(!!opened);
+async function showList(where, next) {
+  const opened = next && listed.get(where)?.list != next.list;
+  if (next) {
+    listed.set(where, { ...next, rows: new Map() });
+  } else {
+    listed.delete(where);
+  }
+  await sendList(where, !!opened);
 }
 
-async function sendList(refresh = false) {
-  const showing = listed;
+async function sendList(where, refresh = false) {
+  const showing = listed.get(where);
   if (!showing) {
     return;
   }
-  const { list, text } = showing;
-  const rows = await LISTS[list].rows(text.trim().toLowerCase(), refresh);
-  if (showing != listed) {
+  const { list, text = "", most } = showing;
+  const all = await LISTS[list].rows(text.trim().toLowerCase(), refresh);
+  if (showing != listed.get(where)) {
     return;
   }
+  const rows = all.slice(0, most);
   showing.rows = new Map(rows.map((row, id) => [id, row]));
   control.send({
-    event: "list",
+    event: where == "newest" ? "newest" : "list",
     list,
     text,
     rows: rows.map((row, id) => ({
@@ -461,22 +472,26 @@ async function sendList(refresh = false) {
   });
 }
 
-let listTimer = 0;
+const listTimers = new Map();
 
 /** What a list shows has changed. */
 function listChanged(list) {
-  if (listed?.list == list && !listTimer) {
-    listTimer = window.setTimeout(() => {
-      listTimer = 0;
-      sendList().catch(console.error);
-    }, LIST_EVERY);
+  for (const [where, showing] of listed) {
+    if (showing.list == list && !listTimers.has(where)) {
+      const send = () => {
+        listTimers.delete(where);
+        sendList(where).catch(console.error);
+      };
+      listTimers.set(where, window.setTimeout(send, LIST_EVERY));
+    }
   }
 }
 
-async function rowTapped(id, action) {
-  const row = listed?.rows.get(id);
+async function rowTapped(where, id, action) {
+  const showing = listed.get(where);
+  const row = showing?.rows.get(id);
   if (row) {
-    await LISTS[listed.list].tap(row, action);
+    await LISTS[showing.list].tap(row, action);
   }
 }
 

@@ -105,6 +105,8 @@ pub enum Event {
     Fullscreen(bool),
     /// What a list has in it now.
     List(List, Vec<Entry>),
+    /// The newest downloads as they are now.
+    Newest(Vec<Entry>),
     /// A list is to be looked at.
     ShowList(List),
     Open {
@@ -582,6 +584,18 @@ impl Engine {
         self.send(json!({ "cmd": "set", "name": name, "value": value.into() }));
     }
 
+    /// Follows the newest downloads, so many of them: `Event::Newest`. None is
+    /// followed after 0.
+    pub fn newest(&self, most: usize) {
+        self.send(json!({ "cmd": "newest", "most": most }));
+    }
+
+    /// A tap on one of the newest downloads, as `row`.
+    pub fn newest_row(&self, id: i64, end: bool) {
+        let action = if end { "end" } else { "open" };
+        self.send(json!({ "cmd": "row", "id": id, "action": action, "newest": true }));
+    }
+
     /// Shows a list with `text` in its rows, and follows it: `Event::List`.
     /// None is followed after `None`.
     pub fn list(&self, list: Option<List>, text: &str) {
@@ -877,6 +891,7 @@ fn parse(line: &str) -> Option<Event> {
             List::from(&value["list"])?,
             value["rows"].as_array()?.iter().map(parse_entry).collect(),
         ),
+        "newest" => Event::Newest(value["rows"].as_array()?.iter().map(parse_entry).collect()),
         "show" => Event::ShowList(List::from(&value["list"])?),
         "open" => Event::Open {
             url: text("url")?,

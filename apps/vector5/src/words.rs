@@ -93,6 +93,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Bookmarks", "书签"),
     ("History", "历史"),
     ("Downloads", "下载"),
+    ("Show all", "显示全部"),
     ("Tab closed", "标签页已关闭"),
     ("Undo", "撤销"),
     ("Copied", "已复制"),

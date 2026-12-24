@@ -268,7 +268,7 @@ impl Browser {
                 }
             });
         }
-        if over.emptied && self.tabs.len() == 1 && self.tabs[0].url.is_empty() {
+        if over.emptied && self.tabs.len() == 1 && self.tabs[0].is_empty() {
             // Its only tab went.
             self.close(cx);
             window.remove_window();

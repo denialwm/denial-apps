@@ -14,6 +14,15 @@ use denial_look_gpui::say;
 use gpui::{Image, ImageFormat, RenderImage, SharedString};
 use serde_json::{Value, json};
 
+use crate::engine::List;
+
+/// A screen of ours. On a computer it is a tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Settings,
+    List(List),
+}
+
 #[derive(Clone)]
 pub struct Tab {
     /// Positive for those opened here, negative for those a page opened.
@@ -22,6 +31,8 @@ pub struct Tab {
     pub key: u64,
     /// It shows the home: it is empty, or Back went past its first page.
     pub at_home: bool,
+    /// What it has for a home, if not that of an empty tab.
+    pub screen: Option<Screen>,
     pub url: String,
     pub title: SharedString,
     /// The address as the bar shows it.
@@ -62,6 +73,7 @@ pub struct Face {
     pub host: SharedString,
     pub icon: Option<Arc<Image>>,
     pub at_home: bool,
+    pub screen: Option<Screen>,
     pub private: bool,
     pub loading: bool,
 }
@@ -88,6 +100,7 @@ impl Tab {
             id,
             key: new_key(),
             at_home: url.is_empty(),
+            screen: None,
             url: String::new(),
             title: SharedString::default(),
             host: SharedString::default(),
@@ -129,14 +142,40 @@ impl Tab {
             host: self.host.clone(),
             icon: self.icon.clone(),
             at_home: self.at_home,
+            screen: self.shown_screen(),
             private: self.private,
             loading: self.loading,
         }
     }
 
+    /// One of ours, with `screen` in it.
+    pub fn of_screen(id: i64, screen: Screen) -> Self {
+        Self {
+            screen: Some(screen),
+            ..Self::new(id, "")
+        }
+    }
+
+    /// The screen of ours it shows now.
+    pub fn shown_screen(&self) -> Option<Screen> {
+        self.screen.filter(|_| self.at_home)
+    }
+
+    /// It shows the home of an empty tab.
+    pub fn shows_home(&self) -> bool {
+        self.at_home && self.screen.is_none()
+    }
+
+    /// Nothing was opened in it yet.
+    pub fn is_empty(&self) -> bool {
+        self.shows_home() && self.url.is_empty()
+    }
+
     /// Its page's title, or where it is until the page has one.
     pub fn name(&self) -> SharedString {
-        if self.at_home && self.private {
+        if let Some(screen) = self.shown_screen() {
+            say(screen.choice().face().0)
+        } else if self.at_home && self.private {
             say("Private tab")
         } else if self.at_home {
             say("New tab")
@@ -329,6 +368,22 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(modes, [0o700, 0o700]);
         assert!(kept);
+    }
+
+    #[test]
+    fn a_screen_is_the_home_of_its_tab() {
+        let list = Screen::List(List::History);
+        let mut tab = Tab::of_screen(1, list);
+        assert_eq!((tab.name(), tab.is_empty()), ("History".into(), false));
+        assert_eq!(tab.face().screen, Some(list));
+        // A page opened from it, and Back to it.
+        tab.go("https://a.b/".into());
+        tab.at_home = false;
+        assert_eq!((tab.name(), tab.shown_screen()), ("a.b".into(), None));
+        tab.at_home = true;
+        assert_eq!(tab.shown_screen(), Some(list));
+        assert_eq!(saved([&[tab][..]]), "[[]]");
+        assert!(Tab::new(1, "").is_empty());
     }
 
     #[test]

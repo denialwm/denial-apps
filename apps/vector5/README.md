@@ -111,6 +111,14 @@ button for the overview of the tabs, downloads have one instead, and what can
 be clicked lights up under the pointer (`src/hover.rs`). A tablet is as wide
 but keeps the button and the size of its controls.
 
+The button for the downloads shows the newest ones under it. A click on one
+opens it, and **Show all** goes to the list. The settings and the lists are tabs
+on a computer (`Browser::open_screen`): the window's tab that has one comes up,
+or an empty tab gets it, or a new one. The screen is that tab's home, so Back
+from a page opened out of the history leads to the history. Such tabs are not
+kept for the next time. On a phone and in a web app the screens come over the
+page, with a button back.
+
 Pages are told of a phone, by Firefox for Android's user agent and a
 phone's layout, only on a device whose device tree says it is a phone or a
 tablet, whatever the window's size.

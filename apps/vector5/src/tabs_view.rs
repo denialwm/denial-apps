@@ -184,7 +184,7 @@ impl Browser {
                 .relative()
                 .overflow_hidden()
                 .rounded(radius);
-            match (tab.at_home, zooming) {
+            match (tab.shows_home(), zooming) {
                 // The zoom draws all of it.
                 (true, true) => pane.into_any_element(),
                 (true, false) => pane
@@ -207,7 +207,10 @@ impl Browser {
                     .items_center()
                     .justify_center()
                     .child(icon(
-                        Icon::Language,
+                        match tab.shown_screen() {
+                            Some(screen) => screen.choice().face().1,
+                            None => Icon::Language,
+                        },
                         px(30.),
                         solid(self.look.palette.secondary),
                     ))

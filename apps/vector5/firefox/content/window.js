@@ -260,7 +260,13 @@ async function command(message) {
       }
       break;
     case "list":
-      await showList(message.list, text);
+      await showList("screen", message.list && { list: message.list, text });
+      break;
+    case "newest":
+      await showList(
+        "newest",
+        message.most && { list: "downloads", most: message.most }
+      );
       break;
     case "suggest":
       await suggest(text);
@@ -272,7 +278,11 @@ async function command(message) {
       await sendSiteIcon(text);
       break;
     case "row":
-      await rowTapped(message.id, message.action);
+      await rowTapped(
+        message.newest ? "newest" : "screen",
+        message.id,
+        message.action
+      );
       break;
     case "star":
       await bookmarks.toggle(tab);

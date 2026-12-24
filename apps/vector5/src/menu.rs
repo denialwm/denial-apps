@@ -5,15 +5,17 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use denial_look::mobile::TOUCH;
-use denial_look::{INSET, Look, PRESSED_FILL, Tween, ease_out_cubic};
+use denial_look::{Look, PRESSED_FILL, Tween, ease_out_cubic};
 use denial_look_gpui::{Icon, color, control_radius, icon, modal_island, motion, say, solid};
 use gpui::{
     Context, Font, MouseButton, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px,
 };
 
 use crate::browser::Browser;
-use crate::engine::List;
+use crate::engine::{Entry, List};
 use crate::hover::glows;
+use crate::lists::{detail, progress};
+use crate::tabs::Screen;
 
 /// How long it takes to appear, and how far it drops meanwhile.
 pub const APPEAR: u64 = 140;
@@ -22,6 +24,8 @@ const DROP: f32 = 8.0;
 const GOES: u64 = 100;
 /// A row for a pointer.
 const ROW: f32 = 36.0;
+/// How wide the newest downloads are.
+const NEWEST: f32 = 340.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -44,6 +48,8 @@ pub enum Choice {
     AddToHome,
     AddToApps,
     Settings,
+    /// From the newest ones to all of them.
+    AllDownloads,
     /// The tab of this number gets a window of its own.
     TabToWindow(i64),
 }
@@ -72,6 +78,7 @@ impl Choice {
             Choice::AddToHome => ("Add to home", Icon::Home),
             Choice::AddToApps => ("Add to apps", Icon::Apps),
             Choice::Settings => ("Settings", Icon::Settings),
+            Choice::AllDownloads => ("Show all", Icon::List),
             Choice::TabToWindow(_) => ("Move to new window", Icon::Outgoing),
         }
     }
@@ -84,12 +91,22 @@ impl Choice {
             Choice::Reopen => "Ctrl+Shift+T",
             Choice::List(List::Bookmarks) => "Ctrl+Shift+O",
             Choice::List(List::History) => "Ctrl+H",
-            Choice::List(List::Downloads) => "Ctrl+J",
+            Choice::List(List::Downloads) | Choice::AllDownloads => "Ctrl+J",
             Choice::List(List::Extensions) => "Ctrl+Shift+A",
             Choice::Find => "Ctrl+F",
             Choice::Settings => "Ctrl+,",
             _ => return None,
         })
+    }
+}
+
+impl Screen {
+    /// What opens it.
+    pub fn choice(self) -> Choice {
+        match self {
+            Screen::Settings => Choice::Settings,
+            Screen::List(list) => Choice::List(list),
+        }
     }
 }
 
@@ -101,10 +118,14 @@ pub struct Menu {
     pub buttons: Vec<(Choice, bool)>,
     /// Under them, in groups with a line between.
     pub choices: Vec<Vec<Choice>>,
+    /// The newest downloads, over the choices.
+    pub downloads: Option<Vec<Entry>>,
     /// Where it starts, under the button.
     pub top: f32,
-    /// Its left end. It is at the window's right without.
+    /// Its left end.
     pub left: Option<f32>,
+    /// How far it is from the window's right end, without that.
+    pub right: f32,
     /// It is for a pointer and a keyboard, not for a finger.
     pub desk: bool,
     pub appeared: Tween,
@@ -175,7 +196,94 @@ impl Menu {
             }))
     }
 
+    /// The newest downloads, each to open or to be asked what to do with.
+    fn newest(&self, downloads: &[Entry]) -> gpui::AnyElement {
+        let list = div().w(px(NEWEST)).flex().flex_col();
+        if downloads.is_empty() {
+            let nothing = say(List::Downloads.nothing());
+            return list
+                .p(px(12.))
+                .text_size(px(14.))
+                .text_color(solid(self.look.palette.secondary))
+                .child(nothing)
+                .into_any_element();
+        }
+        list.children(downloads.iter().map(|one| self.download(one)))
+            .into_any_element()
+    }
+
+    fn download(&self, one: &Entry) -> Stateful<gpui::Div> {
+        let secondary = solid(self.look.palette.secondary);
+        let runs = one.progress.is_some();
+        let button = one.end.map(|glyph| {
+            let button = div()
+                .id(("end", one.id as usize))
+                .flex_none()
+                .size(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(control_radius(&self.look));
+            self.taps(button, one.id, true, runs)
+                .child(icon(glyph, px(18.), secondary))
+        });
+        let row = div()
+            .id(("download", one.id as usize))
+            .h(px(if runs { 58. } else { 50. }))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .rounded(control_radius(&self.look));
+        self.taps(row, one.id, false, runs)
+            .children(one.icon.map(|glyph| icon(glyph, px(20.), secondary)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .text_size(px(14.))
+                    .child(div().truncate().child(one.title.clone()))
+                    .children((!one.detail.is_empty()).then(|| detail(&self.look, &one.detail)))
+                    .children(one.progress.map(|at| progress(&self.look, at))),
+            )
+            .children(button)
+    }
+
+    /// Has Firefox do what a tap on a download does, or on its button (`end`).
+    /// The menu goes, unless the download `runs`: that is seen here.
+    fn taps(
+        &self,
+        element: Stateful<gpui::Div>,
+        id: i64,
+        end: bool,
+        runs: bool,
+    ) -> Stateful<gpui::Div> {
+        self.presses(element, move |browser, _, cx| {
+            if let Some(engine) = &browser.engine {
+                engine.newest_row(id, end);
+            }
+            if !runs {
+                browser.close_menu(cx);
+            }
+        })
+    }
+
     fn chooses(&self, element: Stateful<gpui::Div>, choice: Choice) -> Stateful<gpui::Div> {
+        self.presses(element, move |browser, window, cx| {
+            browser.close_menu(cx);
+            browser.choose(choice, window, cx);
+        })
+    }
+
+    fn presses(
+        &self,
+        element: Stateful<gpui::Div>,
+        does: impl Fn(&mut Browser, &mut Window, &mut Context<Browser>) + 'static,
+    ) -> Stateful<gpui::Div> {
         let foreground = self.look.palette.foreground;
         let browser = self.browser.clone();
         element
@@ -189,11 +297,12 @@ impl Menu {
             })
             .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
             .on_click(move |_, window, cx| {
+                // A row's button is not the row.
+                cx.stop_propagation();
                 let _ = browser.update(cx, |browser, cx| {
                     // One that fades takes no other choice.
                     if browser.menu_up(cx) {
-                        browser.close_menu(cx);
-                        browser.choose(choice, window, cx);
+                        does(browser, window, cx);
                     }
                 });
             })
@@ -208,8 +317,11 @@ impl Render for Menu {
         let going = self.goes.is_some_and(|goes| goes.running(now));
         motion::drive(window, self.appeared.running(now) || going);
         let mut rows = Vec::new();
+        if let Some(downloads) = &self.downloads {
+            rows.push(self.newest(downloads));
+        }
         for (index, group) in self.choices.clone().into_iter().enumerate() {
-            if index > 0 {
+            if index > 0 || self.downloads.is_some() {
                 let line = color(self.look.palette.foreground, 0.1);
                 rows.push(
                     div()
@@ -256,10 +368,11 @@ impl Render for Menu {
                     .top(px(top))
                     .map(|menu| match self.left {
                         Some(left) => menu.left(px(left)).min_w(px(196.)),
-                        None => {
-                            menu.right(px(INSET))
-                                .min_w(px(if self.desk { 272. } else { 196. }))
-                        }
+                        None => menu.right(px(self.right)).min_w(px(if self.desk {
+                            272.
+                        } else {
+                            196.
+                        })),
                     })
                     .p(px(6.))
                     .flex()

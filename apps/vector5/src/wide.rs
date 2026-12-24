@@ -7,11 +7,12 @@ use std::time::Instant;
 use denial_look::mobile::{GROUP_HEIGHT, TOUCH};
 use denial_look::{Appearance, INSET, Tween, ease_out_cubic, floating, lerp, lerp_rgb};
 use denial_look_gpui::input::press_anywhere;
-use denial_look_gpui::{Icon, color, icon, motion, solid};
+use denial_look_gpui::{Icon, color, icon, motion, say, solid};
 use gpui::{
-    Action, App, Bounds, BoxShadow, Context, Div, FileDropEvent, FontWeight, Hsla, IntoElement,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder,
-    Pixels, ScrollEvent, SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
+    Action, AnyElement, App, Bounds, BoxShadow, Context, Div, FileDropEvent, FontWeight, Hsla,
+    IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path,
+    PathBuilder, Pixels, ScrollEvent, SharedString, Stateful, Window, canvas, div, point,
+    prelude::*, px,
 };
 
 use crate::browser::{Browser, View};
@@ -46,6 +47,8 @@ const ROUNDEST: f32 = 11.0;
 /// how large a pointer's buttons are.
 const TOOLBAR: f32 = 50.0;
 const CONTROL: f32 = 36.0;
+/// Between two of them.
+const GAP: f32 = 4.0;
 /// The address is no wider, and so much wider while it is typed in.
 const FIELD: f32 = 720.0;
 const TYPED: f32 = 72.0;
@@ -249,8 +252,9 @@ impl Browser {
     }
 
     /// Goes to a tab without the zoom from its card.
-    fn switch(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current == id && self.view == View::Page {
+    pub(crate) fn switch(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let screen = self.has_screen_tabs() && matches!(self.view, View::Settings | View::List);
+        if self.current == id && (self.view == View::Page || screen) {
             return;
         }
         self.ask_picture();
@@ -733,10 +737,10 @@ impl Browser {
             .justify_center()
             .rounded(radius);
         if face.at_home || face.private {
-            let glyph = if face.private {
-                Icon::Private
-            } else {
-                Icon::Home
+            let glyph = match face.screen {
+                Some(screen) => screen.choice().face().1,
+                None if face.private => Icon::Private,
+                None => Icon::Home,
             };
             return tile.child(icon(
                 glyph,
@@ -762,21 +766,28 @@ impl Browser {
 
     /// The buttons, and the address in the middle between them.
     pub(crate) fn address_row(&self, view: View, tab: &Tab, cx: &mut Context<Self>) -> Div {
+        let middle = self.address(view, tab, cx).into_any_element();
+        self.toolbar_row(self.page_buttons(view, cx), middle, cx)
+    }
+
+    fn toolbar_row(
+        &self,
+        buttons: Vec<Stateful<Div>>,
+        middle: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let desk = self.desk();
-        let gap = 4.0;
-        let side = 3.0 * self.control() + 2.0 * gap;
+        let side = 3.0 * self.control() + 2.0 * GAP;
         let end = div()
             .flex_none()
             .flex()
             .justify_end()
-            .gap(px(gap))
+            .gap(px(GAP))
             .when(desk, |end| {
-                end.w(px(side)).child(self.button(
-                    "downloads",
-                    Icon::Update,
-                    cx,
-                    |this, window, cx| this.choose(Choice::List(List::Downloads), window, cx),
-                ))
+                end.w(px(side))
+                    .child(self.button("downloads", Icon::Update, cx, |this, _, _| {
+                        this.open_newest()
+                    }))
             })
             .when(!desk, |end| end.child(self.tabs_button(cx)))
             .child(self.menu_button(cx));
@@ -791,8 +802,8 @@ impl Browser {
                     .flex_none()
                     .w(px(side))
                     .flex()
-                    .gap(px(gap))
-                    .children(self.page_buttons(view, cx)),
+                    .gap(px(GAP))
+                    .children(buttons),
             )
             .child(
                 div()
@@ -800,9 +811,50 @@ impl Browser {
                     .min_w_0()
                     .flex()
                     .justify_center()
-                    .child(self.address(view, tab, cx)),
+                    .child(middle),
             )
             .child(end)
+    }
+
+    /// The same for a tab with the settings or a list: no page's buttons, and
+    /// the search in the list.
+    pub(crate) fn screen_row(
+        &self,
+        view: View,
+        row: Div,
+        field: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let search = self.listed.as_ref().filter(|_| view == View::List);
+        let middle = match search.map(|listed| listed.search.clone()) {
+            Some(search) => {
+                let secondary = solid(self.look.palette.secondary);
+                let field = press_anywhere(field, &search).id("list-search");
+                field
+                    .when(self.desk(), |field| {
+                        self.hovers(field.flex_none().w_full().max_w(px(FIELD)))
+                    })
+                    .child(icon(Icon::Search, px(18.), secondary))
+                    .child(div().flex_1().min_w_0().child(search))
+                    .into_any_element()
+            }
+            None => div()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(say("Settings"))
+                .into_any_element(),
+        };
+        if self.wide {
+            return self.toolbar_row(Vec::new(), middle, cx);
+        }
+        row.child(div().flex_1().min_w_0().flex().px(px(4.)).child(middle))
+            .child(self.tabs_button(cx))
+            .child(self.menu_button(cx))
+    }
+
+    /// How far the button beside the menu's is from the window's right end.
+    pub(crate) fn beside_menu(&self) -> f32 {
+        8.0 + self.control() + GAP
     }
 
     fn address(&self, view: View, tab: &Tab, cx: &mut Context<Self>) -> Stateful<Div> {

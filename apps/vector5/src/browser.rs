@@ -43,7 +43,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, Raw
 
 use crate::carried::Carried;
 use crate::default;
-use crate::engine::{Ask, Engine, Event, How, List, Pane, Settings, Visited};
+use crate::engine::{Ask, Engine, Entry, Event, How, List, Pane, Settings, Visited};
 use crate::find::Find;
 use crate::hero::{self, CardPlace, Hero};
 use crate::home::{self, COLUMN, DeskTile, Dragged, Grid};
@@ -60,7 +60,7 @@ use crate::shuffle::{self, Shuffle, Slot};
 use crate::sites::{self, Site, SiteIcon};
 use crate::slide::Slide;
 use crate::strip::Strip;
-use crate::tabs::{self, Tab};
+use crate::tabs::{self, Screen, Tab};
 use crate::tray::{Offer, Tray};
 use crate::web_app::WebApp;
 use crate::wide::{self, Load};
@@ -99,6 +99,8 @@ const FROST: u64 = 140;
 
 /// How many closed tabs can be brought back.
 const CLOSED: usize = 20;
+/// How many of the newest downloads their button shows.
+const NEWEST: usize = 6;
 /// Wait briefly at launch before decoding saved tab previews in the background
 /// so startup and first page paint stay uncontested.
 const PREVIEW_START_DELAY: Duration = Duration::from_millis(400);
@@ -225,6 +227,10 @@ pub struct Browser {
     /// The tabs that were closed, with their place, the last one last.
     closed: Vec<(usize, Tab)>,
     pub(crate) listed: Option<Listed>,
+    /// The lists of the other tabs.
+    pub(crate) lists: Vec<Listed>,
+    /// The newest downloads show in the menu, or are about to.
+    newest: bool,
     pub(crate) find: Option<Find>,
     next_tab: i64,
     pub(crate) tab_list: ListState,
@@ -514,6 +520,8 @@ impl Browser {
             notice_goes: Task::ready(()),
             closed: Vec::new(),
             listed: None,
+            lists: Vec::new(),
+            newest: false,
             find: None,
             next_tab: current + 1,
             tab_list: list_state(grid_rows(tabs.len(), columns)),
@@ -582,7 +590,7 @@ impl Browser {
         self.close_menu(cx);
         let empty = self
             .current_tab()
-            .is_some_and(|tab| tab.url.is_empty() && !tab.private && !private);
+            .is_some_and(|tab| tab.is_empty() && !tab.private && !private);
         if !empty {
             self.add_tab();
             if let Some(tab) = self.tabs.last_mut() {
@@ -988,7 +996,8 @@ impl Browser {
             }
             Event::Unask(id) => self.asks.retain(|ask| ask.id != id),
             Event::List(list, rows) => self.take_list(list, rows),
-            Event::ShowList(list) => self.open_list(list, window, cx),
+            Event::Newest(rows) => return self.take_newest(rows, cx),
+            Event::ShowList(list) => self.open_screen(Screen::List(list), window, cx),
             Event::Open { url, how } if self.app.is_some() => {
                 self.open_in_browser(url, how == How::Private, cx);
             }
@@ -1091,6 +1100,8 @@ impl Browser {
 
     /// Tabs came or went.
     fn tabs_changed(&mut self, cx: &mut Context<Self>) {
+        let tabs = &self.tabs;
+        self.lists.retain(|listed| listed.is_of(tabs));
         self.fit_tab_list();
         self.save_soon(cx);
     }
@@ -1210,7 +1221,7 @@ impl Browser {
     /// An empty tab in a wide window waits for an address. On a phone that
     /// would bring the keyboard up over the sites.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let empty = self.current_tab().is_some_and(|tab| tab.at_home);
+        let empty = self.current_tab().is_some_and(Tab::shows_home);
         let focus = if self.wide && empty {
             self.search.focus_handle(cx)
         } else {
@@ -1221,7 +1232,8 @@ impl Browser {
 
     /// Shows a tab: its page, or its home.
     pub(crate) fn select(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(home) = self.tab(id).map(|tab| tab.at_home) else {
+        let of = |tab: &Tab| (tab.at_home, tab.shown_screen());
+        let Some((home, screen)) = self.tab(id).map(of) else {
             return;
         };
         let comes = self.current != id || self.view != View::Home;
@@ -1232,6 +1244,11 @@ impl Browser {
         }
         self.current = id;
         self.focus(window, cx);
+        if let Some(screen) = screen
+            && self.engine.is_some()
+        {
+            return self.show_screen(screen, window, cx);
+        }
         if home {
             if self.desk() && comes {
                 self.arrived = self.look.tween(home::ARRIVES);
@@ -1263,7 +1280,7 @@ impl Browser {
         let Some(tab) = self.tab(id) else {
             return;
         };
-        let (picture, home) = (self.picture(tab), tab.at_home);
+        let (picture, home) = (self.picture(tab), tab.shows_home());
         let (mut hero, replaced) = match self.hero.take() {
             // Back to the page it is still leaving.
             Some(hero) if hero.tab == id => (hero, None),
@@ -1314,7 +1331,7 @@ impl Browser {
         let from_page = over_page || self.view == View::Page;
         let tab = self.current_tab();
         let picture = tab.and_then(|tab| self.picture(tab));
-        let home = tab.is_some_and(|tab| tab.at_home);
+        let home = tab.is_some_and(Tab::shows_home);
         let (mut hero, replaced) = match self.hero.take() {
             Some(hero) if hero.tab == self.current => (hero, None),
             other => (
@@ -1501,7 +1518,7 @@ impl Browser {
         let places = self.places();
         // The empty one that took its place.
         self.tabs
-            .retain(|tab| !tab.url.is_empty() || tab.private || tab.id != self.current);
+            .retain(|tab| !tab.is_empty() || tab.private || tab.id != self.current);
         self.tabs.insert(at.min(self.tabs.len()), tab);
         self.tabs_changed(cx);
         if self.tab(self.current).is_none() {
@@ -1672,7 +1689,12 @@ impl Browser {
                 .opener
                 .filter(|opener| self.tab(*opener).is_some())
                 .unwrap_or(self.tabs[beside].id);
-            if matches!(self.view, View::Page | View::Home) {
+            let shows_tab = match self.view {
+                View::Page | View::Home => true,
+                View::Settings | View::List => self.has_screen_tabs(),
+                View::Tabs => false,
+            };
+            if shows_tab {
                 self.select(self.current, window, cx);
             }
         }
@@ -1719,16 +1741,18 @@ impl Browser {
         self.forget_tabs(cx);
         Windows::share(cx, |other, cx| {
             other.forget_tabs(cx);
-            if other.view != View::Settings {
+            let screen = other.current_tab().and_then(Tab::shown_screen);
+            if other.view != View::Settings && screen.is_none() {
                 other.go(View::Home, cx);
             }
         });
         self.clearing = Clearing::Running;
     }
 
-    /// Closes the tabs for good.
+    /// Closes the tabs for good, but for those with a screen of ours.
     fn forget_tabs(&mut self, cx: &mut Context<Self>) {
         let mut dropped = Vec::new();
+        let mut stay = Vec::new();
         for mut tab in self.tabs.drain(..) {
             if let Some(engine) = &self.engine {
                 engine.close(tab.id);
@@ -1736,7 +1760,10 @@ impl Browser {
             if let Some(preview) = tab.preview.take() {
                 dropped.push(preview);
             }
+            let screen = tab.shown_screen();
+            stay.extend(screen.map(|screen| Tab::of_screen(tab.id, screen)));
         }
+        self.tabs = stay;
         self.closed.clear();
         self.recent.clear();
         self.visited.clear();
@@ -1750,7 +1777,9 @@ impl Browser {
         for image in dropped {
             self.release_image(Some(image), None, cx);
         }
-        self.add_tab();
+        if self.current_tab().is_none() {
+            self.add_tab();
+        }
         self.tabs_changed(cx);
         cx.notify();
     }
@@ -1774,7 +1803,7 @@ impl Browser {
     }
 
     /// Has the settings or a list come in from the side, or go out, as the
-    /// view goes from `was` to what it is.
+    /// view goes from `was` to what it is. Those of a tab are just there.
     fn turn(&mut self, was: View, cx: &mut Context<Self>) {
         let aside = |view| matches!(view, View::Settings | View::List);
         let view = self.view;
@@ -1787,7 +1816,7 @@ impl Browser {
         };
         let zooms = self.hero.is_some() || was == View::Tabs || view == View::Tabs;
         self.slide = match (aside(was), aside(view)) {
-            _ if zooms => None,
+            _ if zooms || self.has_screen_tabs() => None,
             (false, true) => {
                 let on_its_way = before.filter(|slide| slide.screen == view);
                 let page = self.page.as_ref().is_some_and(Page::shown);
@@ -1850,7 +1879,7 @@ impl Browser {
         if slide.base != View::Page {
             let old = self.slide.take().and_then(|slide| slide.picture);
             self.release_image(old, Some(window), cx);
-            self.listed = None;
+            self.put_list_by();
             return;
         }
         self.show_page();
@@ -1861,7 +1890,7 @@ impl Browser {
                     if view.view == View::Page && view.slide.as_ref().is_some_and(Slide::at_base) {
                         let old = view.slide.take().and_then(|slide| slide.picture);
                         let whole = view.whole.take().map(|(_, whole)| whole);
-                        view.listed = None;
+                        view.put_list_by();
                         view.release_image(old, None, cx);
                         view.release_image(whole, None, cx);
                         cx.notify();
@@ -2124,6 +2153,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_newest();
         self.menu = None;
         self.answer(None, None, window, cx);
         self.sheet = None;
@@ -2190,7 +2220,7 @@ impl Browser {
         }
         // It shows until it is out of sight.
         if view != View::List && self.slide.is_none() {
-            self.listed = None;
+            self.put_list_by();
         }
         if view == View::Home {
             self.search.update(cx, |search, cx| search.clear(cx));
@@ -2198,8 +2228,46 @@ impl Browser {
         cx.notify();
     }
 
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_picture();
+    /// Whether the settings and the lists are tabs, as on a computer. On a
+    /// phone and in a web app they come over what is there, with a way back.
+    pub(crate) fn has_screen_tabs(&self) -> bool {
+        !self.phone && self.app.is_none()
+    }
+
+    /// Goes to the settings or a list. The tab that has it comes up, or an
+    /// empty one gets it, or a new one.
+    fn open_screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_screen_tabs() {
+            self.ask_picture();
+            return self.show_screen(screen, window, cx);
+        }
+        let mut tabs = self.tabs.iter();
+        if let Some(tab) = tabs.find(|tab| tab.shown_screen() == Some(screen)) {
+            return self.switch(tab.id, window, cx);
+        }
+        let mut tab = Tab::of_screen(self.current, screen);
+        let current = self.tabs.iter().position(|tab| tab.id == self.current);
+        if let Some(at) = current.filter(|at| self.tabs[*at].is_empty()) {
+            self.tabs[at] = tab;
+            self.tabs_changed(cx);
+            return self.switch(self.current, window, cx);
+        }
+        tab.opener = Some(self.current);
+        let id = self.next_id();
+        tab.id = id;
+        self.tabs.push(tab);
+        self.tabs_changed(cx);
+        self.switch(id, window, cx);
+    }
+
+    fn show_screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        match screen {
+            Screen::Settings => self.show_settings(window, cx),
+            Screen::List(list) => self.show_list(list, window, cx),
+        }
+    }
+
+    fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clearing = Clearing::No;
         window.focus(&self.focus_handle, cx);
         self.go(View::Settings, cx);
@@ -2233,6 +2301,10 @@ impl Browser {
 
     /// The page's address, to change it.
     pub(crate) fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let screen = self.current_tab().and_then(Tab::shown_screen);
+        if screen.is_some() && !self.phone {
+            return self.new_tab(false, window, cx);
+        }
         if self.current_tab().is_none_or(|tab| tab.at_home) {
             self.select(self.current, window, cx);
             return window.focus(&self.search.focus_handle(cx), cx);
@@ -2338,7 +2410,12 @@ impl Browser {
                 self.clearing = Clearing::No;
                 cx.notify();
             }
-            View::Settings | View::List => self.select(self.current, window, cx),
+            View::Settings | View::List => {
+                if self.has_screen_tabs() {
+                    return self.close_tab(self.current, window, cx);
+                }
+                self.select(self.current, window, cx)
+            }
             View::Tabs => self.zoom_in(self.current, window, cx),
             View::Home if self.editing => self.stop_editing(window, cx),
             View::Home => {
@@ -2356,7 +2433,9 @@ impl Browser {
         let stays = match self.view {
             View::Page => true,
             View::Home => !self.editing,
-            View::Tabs | View::Settings | View::List => false,
+            View::Settings if self.clearing == Clearing::Asked => false,
+            View::Settings | View::List => self.has_screen_tabs(),
+            View::Tabs => false,
         };
         if up || !stays {
             self.back(&Back, window, cx);
@@ -2368,11 +2447,13 @@ impl Browser {
             return;
         };
         let (id, opener) = (tab.id, tab.opener);
+        // It goes back to the list its page is from.
+        let of_screen = tab.screen.is_some();
         if tab.can_go_back {
             if let Some(engine) = &self.engine {
                 engine.back(id);
             }
-        } else if opener.is_some_and(|opener| self.tab(opener).is_some()) {
+        } else if !of_screen && opener.is_some_and(|opener| self.tab(opener).is_some()) {
             self.close_tab(id, window, cx);
         } else if self.app.is_some() {
             self.close(cx);
@@ -2382,7 +2463,10 @@ impl Browser {
             if let Some(tab) = self.tab_mut(id) {
                 tab.at_home = true;
             }
-            self.go(View::Home, cx);
+            match self.current_tab().and_then(Tab::shown_screen) {
+                Some(screen) => self.show_screen(screen, window, cx),
+                None => self.go(View::Home, cx),
+            }
         }
     }
 
@@ -2474,8 +2558,10 @@ impl Browser {
             browser: cx.entity().downgrade(),
             buttons,
             choices,
+            downloads: None,
             top: self.page_top() + 2.0,
             left: None,
+            right: INSET,
             desk: self.desk(),
             goes: None,
             appeared: self.look.tween(menu::APPEAR),
@@ -2497,8 +2583,10 @@ impl Browser {
             browser: cx.entity().downgrade(),
             buttons: Vec::new(),
             choices: vec![vec![Choice::TabToWindow(id)]],
+            downloads: None,
             top: self.status_top + wide::STRIP,
             left: Some(x.min(self.across - 240.0)),
+            right: 0.0,
             desk: self.desk(),
             goes: None,
             appeared: self.look.tween(menu::APPEAR),
@@ -2506,6 +2594,54 @@ impl Browser {
         self.menu = Some(cx.new(|_| menu));
         self.close_notice(cx);
         cx.notify();
+    }
+
+    /// Shows the newest downloads under their button, once Firefox has said
+    /// which those are.
+    pub(crate) fn open_newest(&mut self) {
+        if let Some(engine) = &self.engine {
+            engine.newest(NEWEST);
+            self.newest = true;
+        }
+    }
+
+    fn take_newest(&mut self, rows: Vec<Entry>, cx: &mut Context<Self>) {
+        if !self.newest {
+            return;
+        }
+        if let Some(menu) = &self.menu {
+            return menu.update(cx, |menu, cx| {
+                if menu.downloads.is_some() {
+                    menu.downloads = Some(rows);
+                    cx.notify();
+                }
+            });
+        }
+        let menu = Menu {
+            look: self.look.clone(),
+            font: self.font.clone(),
+            browser: cx.entity().downgrade(),
+            buttons: Vec::new(),
+            choices: vec![vec![Choice::AllDownloads]],
+            downloads: Some(rows),
+            top: self.page_top() + 2.0,
+            left: None,
+            right: self.beside_menu(),
+            desk: self.desk(),
+            goes: None,
+            appeared: self.look.tween(menu::APPEAR),
+        };
+        self.menu = Some(cx.new(|_| menu));
+        self.close_notice(cx);
+        cx.notify();
+    }
+
+    fn leave_newest(&mut self) {
+        if std::mem::take(&mut self.newest)
+            && let Some(engine) = &self.engine
+        {
+            engine.newest(0);
+        }
     }
 
     fn open_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2572,6 +2708,7 @@ impl Browser {
     }
 
     pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.leave_newest();
         self.close_tray(cx);
         if let Some(menu) = &self.menu {
             menu.update(cx, |menu, _| menu.leave());
@@ -2614,7 +2751,8 @@ impl Browser {
             Choice::NewTab => self.new_tab(false, window, cx),
             Choice::PrivateTab => self.new_tab(true, window, cx),
             Choice::Reopen => self.reopen(window, cx),
-            Choice::List(list) => self.open_list(list, window, cx),
+            Choice::List(list) => self.open_screen(Screen::List(list), window, cx),
+            Choice::AllDownloads => self.open_screen(Screen::List(List::Downloads), window, cx),
             Choice::Find => self.open_find(window, cx),
             Choice::DesktopSite | Choice::PhoneSite => {
                 let desktop = choice == Choice::DesktopSite;
@@ -2626,7 +2764,7 @@ impl Browser {
                 }
             }
             Choice::AddToHome | Choice::AddToApps => self.add_to_home(),
-            Choice::Settings => self.open_settings(window, cx),
+            Choice::Settings => self.open_screen(Screen::Settings, window, cx),
         }
     }
 
@@ -2980,6 +3118,9 @@ impl Browser {
                     .child(self.button("new-tab", Icon::Plus, cx, |this, window, cx| {
                         this.new_tab(false, window, cx)
                     }))
+            }
+            (View::Settings | View::List, _) if self.has_screen_tabs() => {
+                self.screen_row(view, row, field, cx)
             }
             (View::Settings, _) => row.child(self.back_button(cx)).child(title("Settings")),
             (View::List, _) => {
