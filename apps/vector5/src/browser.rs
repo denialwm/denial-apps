@@ -779,7 +779,7 @@ impl Browser {
                 forward,
             } => {
                 let was_wait = self.wait;
-                let Some(at) = self.tab_mut(tab) else {
+                let Some(at) = self.told_of(tab) else {
                     return;
                 };
                 let was_host = at.host.clone();
@@ -819,7 +819,7 @@ impl Browser {
                 height,
             } => return self.take_carried(tab, path, (width, height), window, cx),
             Event::Title { tab, title } => {
-                let Some(at) = self.tab_mut(tab) else {
+                let Some(at) = self.told_of(tab) else {
                     return;
                 };
                 if title.is_empty() || at.title == title {
@@ -834,7 +834,7 @@ impl Browser {
                 }
             }
             Event::Loading { tab, on } => {
-                let Some(at) = self.tab_mut(tab) else {
+                let Some(at) = self.told_of(tab) else {
                     return;
                 };
                 if at.loading == on {
@@ -866,7 +866,7 @@ impl Browser {
                 return;
             }
             Event::Icon { tab, png } => {
-                let Some(at) = self.tab_mut(tab) else {
+                let Some(at) = self.told_of(tab) else {
                     return;
                 };
                 at.icon = Some(tabs::site_icon(png.clone()));
@@ -892,7 +892,7 @@ impl Browser {
                 let mut opened = Tab::new(tab, "");
                 opened.popup = popup;
                 opened.private = from
-                    .and_then(|from| self.tab(from))
+                    .and_then(|from| self.told_of(from))
                     .is_some_and(|tab| tab.private);
                 opened.live = true;
                 opened.at_home = false;
@@ -918,10 +918,15 @@ impl Browser {
                 }
             }
             Event::Closed(tab) => {
+                self.lose_carried(tab, window);
+                if let Some(at) = self.told_of(tab) {
+                    // Should it come back, its page loads again.
+                    at.live = false;
+                }
                 self.drop_tab(tab, window, cx);
             }
             Event::Gone(tab) => {
-                let Some(at) = self.tab_mut(tab) else {
+                let Some(at) = self.told_of(tab) else {
                     return;
                 };
                 at.live = false;
@@ -1011,7 +1016,7 @@ impl Browser {
                 }
             }
             Event::Starred { tab, on } => {
-                if let Some(tab) = self.tab_mut(tab) {
+                if let Some(tab) = self.told_of(tab) {
                     tab.starred = on;
                 }
                 return;
@@ -1022,7 +1027,7 @@ impl Browser {
                 asked,
             } => {
                 let current = tab == self.current;
-                let Some(tab) = self.tab_mut(tab) else {
+                let Some(tab) = self.told_of(tab) else {
                     return;
                 };
                 if tab.zoom == percent && !asked {
@@ -1068,6 +1073,15 @@ impl Browser {
 
     fn tab_mut(&mut self, id: i64) -> Option<&mut Tab> {
         self.tabs.iter_mut().find(|tab| tab.id == id)
+    }
+
+    /// The tab Firefox says something of. Also one that may come back: out of
+    /// the row with the pointer, or closed. Its page goes on meanwhile.
+    fn told_of(&mut self, id: i64) -> Option<&mut Tab> {
+        let out = self.carried.as_mut().and_then(Carried::tab_out);
+        let closed = self.closed.iter_mut().map(|(_, tab)| tab);
+        let mut all = self.tabs.iter_mut().chain(out).chain(closed);
+        all.find(|tab| tab.id == id)
     }
 
     pub(crate) fn current_tab(&self) -> Option<&Tab> {
@@ -1424,6 +1438,10 @@ impl Browser {
         let Some(mut tab) = self.drop_tab(id, window, cx) else {
             return;
         };
+        if self.tabs.is_empty() {
+            // The window went with it.
+            return;
+        }
         if let Some(places) = places {
             self.shuffle(&places, rows, Some((at, card)), cx);
         }
@@ -1625,8 +1643,10 @@ impl Browser {
         };
         self.release_image(dropped_preview, Some(window), cx);
         self.release_image(dropped_hero, Some(window), cx);
-        if self.tabs.is_empty() && self.app.is_some() {
-            // Its last page closes the app.
+        let closes = self.app.is_some() || (!self.phone && !self.tab_is_out());
+        if self.tabs.is_empty() && closes {
+            // An app goes with its last page, and a computer's window with its
+            // last tab.
             if let Some(engine) = &self.engine {
                 engine.close(id);
             }

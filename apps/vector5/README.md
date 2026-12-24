@@ -101,7 +101,7 @@ system's, whose picture of the tab and its page Firefox draws. Back over the
 strip the tab is in it again, and let go anywhere else it gets a window of its
 own, as from **Move to new window** under the right button. Its page goes there
 as it is, with what was typed and where Back leads (`firefox/content/move.js`).
-A window's only tab takes the window along.
+A window's only tab takes the window along, and closing it closes the window.
 
 On a computer nothing is made for a finger (`Browser::desk`): there is no
 button for the overview of the tabs, downloads have one instead, and what can

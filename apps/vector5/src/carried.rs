@@ -36,6 +36,10 @@ pub struct Carried {
 }
 
 impl Carried {
+    pub(crate) fn tab_out(&mut self) -> Option<&mut Tab> {
+        self.out.as_mut()
+    }
+
     fn show(&self, window: &Window) {
         let picture = self.picture.as_ref().filter(|_| self.out.is_some());
         window.set_item_drag_image(picture.map(|picture| {
@@ -150,6 +154,16 @@ impl Browser {
             });
         })
         .detach();
+    }
+
+    /// The page of `id` closed itself: there is no tab to let go of then.
+    pub(crate) fn lose_carried(&mut self, id: i64, window: &mut Window) {
+        if let Some(carried) = &mut self.carried
+            && carried.out.take_if(|tab| tab.id == id).is_some()
+        {
+            carried.picture = None;
+            carried.show(window);
+        }
     }
 
     /// The pointer let go of the tab.
