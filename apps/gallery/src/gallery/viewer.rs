@@ -1,8 +1,8 @@
 //! Full-screen photo and video viewer:
 //! - Hero open and close animations flying between the photo's grid tile and
 //!   its fitted stage rectangle.
-//! - Mobile: touch swipe between items, tap to toggle chrome, double-tap to
-//!   zoom around tap, free 2D touch-drag pan with fling deceleration.
+//! - Mobile: touch swipe between items, tap to toggle chrome, double-tap and
+//!   two-finger pinch to zoom, free 2D touch-drag pan with fling deceleration.
 //! - Desktop: keyboard arrows, hoverable prev/next chevrons, mouse wheel zoom
 //!   around cursor, trackpad pinch zoom, mouse drag pan when zoomed, zoom bar
 //!   controls and a frosted glass Info panel sliding in as an overlay on the
@@ -38,6 +38,8 @@ const EDGE_GIVE: f32 = 0.32;
 const BOTTOM_BAR: f32 = 56.0;
 const DOUBLE_TAP_ZOOM: f32 = 2.5;
 const MAX_ZOOM: f32 = 6.0;
+const MIN_PINCH_SCALE: f32 = 0.72;
+const MAX_PINCH_SCALE: f32 = MAX_ZOOM * 1.25;
 const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(270);
 const FLING_SECS: f32 = motion::SLIDE as f32 / 1000.0 / 4.0;
 const STILL_THRESHOLD: Duration = Duration::from_millis(60);
@@ -111,6 +113,61 @@ impl ZoomView {
             y: self.y.clamp(-ry, ry),
         }
     }
+
+    /// Applies one incremental pinch step with simultaneous two-finger pan
+    /// around the finger midpoint and soft rubber-band resistance outside
+    /// `[1.0, MAX_ZOOM]`.
+    fn pinch_step(
+        self,
+        prev_at: (f32, f32),
+        next_at: (f32, f32),
+        delta: f32,
+        fitted: Option<(f32, f32)>,
+        area: (f32, f32),
+    ) -> Self {
+        let factor = (1.0 + delta).clamp(0.5, 2.0);
+        let raw_scale = self.scale * factor;
+        let next_scale = if raw_scale < 1.0 && factor < 1.0 {
+            let resist =
+                ((self.scale - MIN_PINCH_SCALE) / (1.0 - MIN_PINCH_SCALE)).clamp(0.0, 1.0);
+            (self.scale * (1.0 + delta * (0.25 + 0.55 * resist))).max(MIN_PINCH_SCALE)
+        } else if raw_scale > MAX_ZOOM && factor > 1.0 {
+            let resist =
+                ((MAX_PINCH_SCALE - self.scale) / (MAX_PINCH_SCALE - MAX_ZOOM)).clamp(0.0, 1.0);
+            (self.scale * (1.0 + delta * (0.2 + 0.5 * resist))).min(MAX_PINCH_SCALE)
+        } else {
+            raw_scale.clamp(MIN_PINCH_SCALE, MAX_PINCH_SCALE)
+        };
+        let prev_m = (prev_at.0 - area.0 / 2.0, prev_at.1 - area.1 / 2.0);
+        let next_m = (next_at.0 - area.0 / 2.0, next_at.1 - area.1 / 2.0);
+        let grow = next_scale / self.scale.max(0.01);
+        if next_scale <= 1.0 {
+            Self {
+                scale: next_scale,
+                x: (self.x + (next_m.0 - prev_m.0) * 0.45).clamp(-area.0 * 0.2, area.0 * 0.2),
+                y: (self.y + (next_m.1 - prev_m.1) * 0.45).clamp(-area.1 * 0.2, area.1 * 0.2),
+            }
+        } else {
+            let x = next_m.0 - (prev_m.0 - self.x) * grow;
+            let y = next_m.1 - (prev_m.1 - self.y) * grow;
+            match fitted {
+                Some(f) => {
+                    let room = |fs: f32, w: f32| ((fs * next_scale - w) / 2.0).max(0.0);
+                    let (rx, ry) = (room(f.0, area.0), room(f.1, area.1));
+                    Self {
+                        scale: next_scale,
+                        x: x.clamp(-rx, rx),
+                        y: y.clamp(-ry, ry),
+                    }
+                }
+                None => Self {
+                    scale: next_scale,
+                    x,
+                    y,
+                },
+            }
+        }
+    }
 }
 
 struct PanTrack {
@@ -133,6 +190,7 @@ pub(super) struct ViewerState {
     zoom_from: ZoomView,
     zoom_tween: Option<Tween>,
     touch_pan: Option<PanTrack>,
+    pinching: Option<(f32, f32)>,
     mouse_pan: Option<(f32, f32)>,
     mouse_dragged: bool,
     /// A video opened from outside plays without a tap.
@@ -156,6 +214,7 @@ impl ViewerState {
             zoom_from: ZoomView::default(),
             zoom_tween: None,
             touch_pan: None,
+            pinching: None,
             mouse_pan: None,
             mouse_dragged: false,
             play_when_open: false,
@@ -175,7 +234,10 @@ impl ViewerState {
 
     /// Whether a finger or the mouse holds the page.
     pub(super) fn held(&self) -> bool {
-        self.dragging_swipe || self.touch_pan.is_some() || self.mouse_pan.is_some()
+        self.dragging_swipe
+            || self.touch_pan.is_some()
+            || self.pinching.is_some()
+            || self.mouse_pan.is_some()
     }
 
     pub(super) fn reset_zoom(&mut self) {
@@ -183,6 +245,7 @@ impl ViewerState {
         self.zoom_from = ZoomView::default();
         self.zoom_tween = None;
         self.touch_pan = None;
+        self.pinching = None;
         self.mouse_pan = None;
     }
 
@@ -396,6 +459,7 @@ impl Gallery {
             }
             viewer._single_tap = None;
             viewer.touch_pan = None;
+            viewer.pinching = None;
             viewer.mouse_pan = None;
             viewer.dragging_swipe = false;
 
@@ -841,20 +905,58 @@ impl Gallery {
     }
 
     fn on_viewer_pinch(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_open() {
+        if self.sheet.is_open() || self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
             return;
         }
-        let Some(viewer) = &self.viewer else {
+        let area = self.stage_area(window);
+        let fitted = self.fitted_current(area);
+        let now = Instant::now();
+        let at = (f32::from(event.position.x), f32::from(event.position.y));
+        let Some(viewer) = &mut self.viewer else {
             return;
         };
-        if viewer.is_closing() {
-            return;
+        match event.phase {
+            TouchPhase::Started => {
+                viewer.zoom = viewer.zoom_at(now);
+                viewer.zoom_tween = None;
+                viewer._single_tap = None;
+                viewer.touch_pan = None;
+                viewer.mouse_pan = None;
+                viewer.dragging_swipe = false;
+                viewer.pinching = Some(at);
+            }
+            TouchPhase::Moved => {
+                let prev = viewer.pinching.unwrap_or(at);
+                viewer.pinching = Some(at);
+                let cur = viewer.zoom_at(now);
+                viewer.zoom = cur.pinch_step(prev, at, event.delta, fitted, area);
+                viewer.zoom_tween = None;
+                self.sync_full_image(window);
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if viewer.pinching.take().is_none() {
+                    return;
+                }
+                let target = if viewer.zoom.scale <= 1.02 {
+                    ZoomView::default()
+                } else if let Some(f) = fitted {
+                    viewer.zoom.clamped(f, area)
+                } else {
+                    viewer.zoom
+                };
+                let needs_settle = (target.scale - viewer.zoom.scale).abs() > 0.002
+                    || (target.x - viewer.zoom.x).abs() > 0.5
+                    || (target.y - viewer.zoom.y).abs() > 0.5;
+                if needs_settle {
+                    viewer.animate_zoom(target, &self.look);
+                } else {
+                    viewer.zoom = target;
+                    viewer.zoom_tween = None;
+                }
+                self.sync_full_image(window);
+            }
         }
-        if event.phase == TouchPhase::Moved {
-            let cur = viewer.zoom_at(Instant::now()).scale;
-            let next = (cur * (1.0 + event.delta)).clamp(1.0, MAX_ZOOM);
-            self.zoom_around(next, event.position, false, window, cx);
-        }
+        cx.notify();
     }
 
     fn on_viewer_scroll(
@@ -907,7 +1009,11 @@ impl Gallery {
         }
 
         // Touch swipe (or trackpad horizontal swipe at 1x) navigates prev/next.
-        if self.viewer.as_ref().is_some_and(|v| v.zoom.zoomed()) {
+        if self
+            .viewer
+            .as_ref()
+            .is_some_and(|v| v.zoom.zoomed() || v.pinching.is_some())
+        {
             return;
         }
         let width = self.stage_area(window).0 + GAP;
@@ -1018,19 +1124,21 @@ impl Gallery {
                 let Some(pan) = viewer.touch_pan.take() else {
                     return false;
                 };
-                let vel = if now - pan.at > STILL_THRESHOLD {
-                    (0.0, 0.0)
-                } else {
-                    pan.velocity
-                };
-                if let Some(f) = fitted {
-                    let flung = ZoomView {
-                        x: viewer.zoom.x + vel.0 * FLING_SECS,
-                        y: viewer.zoom.y + vel.1 * FLING_SECS,
-                        ..viewer.zoom
+                if event.phase == TouchPhase::Ended {
+                    let vel = if now - pan.at > STILL_THRESHOLD {
+                        (0.0, 0.0)
+                    } else {
+                        pan.velocity
+                    };
+                    if let Some(f) = fitted {
+                        let flung = ZoomView {
+                            x: viewer.zoom.x + vel.0 * FLING_SECS,
+                            y: viewer.zoom.y + vel.1 * FLING_SECS,
+                            ..viewer.zoom
+                        }
+                        .clamped(f, area);
+                        viewer.animate_zoom(flung, &self.look);
                     }
-                    .clamped(f, area);
-                    viewer.animate_zoom(flung, &self.look);
                 }
             }
         }
@@ -1253,6 +1361,7 @@ impl Gallery {
             });
 
             let this_touch = cx.entity().downgrade();
+            let this_pinch = cx.entity().downgrade();
             let this_mouse_down = cx.entity().downgrade();
             let this_mouse_move = cx.entity().downgrade();
             let this_mouse_up = cx.entity().downgrade();
@@ -1272,6 +1381,16 @@ impl Gallery {
                         if claimed && event.phase == TouchPhase::Started {
                             window.prevent_default();
                         }
+                    });
+                    let hb_pinch = hitbox.clone();
+                    window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble
+                            || (event.phase == TouchPhase::Started && !hb_pinch.is_hovered(window))
+                        {
+                            return;
+                        }
+                        let _ =
+                            this_pinch.update(cx, |view, cx| view.on_viewer_pinch(event, window, cx));
                     });
                     let hb2 = hitbox.clone();
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -1305,9 +1424,6 @@ impl Gallery {
                 .child(drag_surface)
                 .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                     this.on_viewer_scroll(event, window, cx);
-                }))
-                .on_pinch(cx.listener(|this, event: &PinchEvent, window, cx| {
-                    this.on_viewer_pinch(event, window, cx);
                 }))
                 .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                     this.on_viewer_click(event, window, cx);
@@ -1792,5 +1908,45 @@ mod tests {
         }
         assert!(rev.at_rest());
         assert_eq!(rev.value(), 0.0);
+    }
+
+    #[test]
+    fn pinch_step_keeps_focal_point_under_fingers_and_resists_bounds() {
+        let area = (400.0, 800.0);
+        let fitted = Some((400.0, 600.0));
+        // Zooming 2x around (300, 500) while panning the midpoint by (+20, -10).
+        let start = ZoomView {
+            scale: 2.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let prev = (250.0, 450.0);
+        let next_mid = (270.0, 440.0);
+        let stepped = start.pinch_step(prev, next_mid, 0.5, fitted, area);
+        assert!((stepped.scale - 3.0).abs() < 1e-4);
+        // Photo coordinate under `prev` before step must sit under `next_mid` after.
+        let photo_before = (
+            (prev.0 - area.0 / 2.0 - start.x) / start.scale,
+            (prev.1 - area.1 / 2.0 - start.y) / start.scale,
+        );
+        let photo_after = (
+            (next_mid.0 - area.0 / 2.0 - stepped.x) / stepped.scale,
+            (next_mid.1 - area.1 / 2.0 - stepped.y) / stepped.scale,
+        );
+        assert!((photo_before.0 - photo_after.0).abs() < 1e-3);
+        assert!((photo_before.1 - photo_after.1).abs() < 1e-3);
+
+        // Under-pinching at 1x gives soft resistance above MIN_PINCH_SCALE.
+        let under = ZoomView::default().pinch_step((200.0, 400.0), (200.0, 400.0), -0.3, fitted, area);
+        assert!(under.scale < 1.0 && under.scale >= MIN_PINCH_SCALE);
+
+        // Over-pinching past MAX_ZOOM resists below MAX_PINCH_SCALE.
+        let over = ZoomView {
+            scale: MAX_ZOOM,
+            x: 0.0,
+            y: 0.0,
+        }
+        .pinch_step((200.0, 400.0), (200.0, 400.0), 0.5, fitted, area);
+        assert!(over.scale > MAX_ZOOM && over.scale <= MAX_PINCH_SCALE);
     }
 }
