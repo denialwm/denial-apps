@@ -2,6 +2,8 @@
 //! launching files in a chosen desktop app or through `xdg-open`.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -76,7 +78,11 @@ pub fn image_editors(path: &Path) -> Vec<ExternalApp> {
 }
 
 /// Launches `app` with `path`, detached from Gallery.
-pub fn launch(app: &ExternalApp, path: &Path) -> std::io::Result<()> {
+pub fn launch(
+    app: &ExternalApp,
+    path: &Path,
+    activation_token: Option<&str>,
+) -> std::io::Result<()> {
     let args = expand_exec(&app.exec, path);
     let Some((program, rest)) = args.split_first() else {
         return Err(std::io::Error::new(
@@ -84,26 +90,59 @@ pub fn launch(app: &ExternalApp, path: &Path) -> std::io::Result<()> {
             "empty Exec command",
         ));
     };
-    spawn_detached(program, rest)
+    spawn_detached(program, rest, activation_token)
 }
 
-/// Opens `path` using the system's default handler (`xdg-open`, falling back
-/// to `gio open`).
-pub fn open_system_default(path: &Path) -> std::io::Result<()> {
-    let target = path.to_string_lossy().into_owned();
-    if spawn_detached("xdg-open", std::slice::from_ref(&target)).is_ok() {
+/// Opens `path` using the system's default handler (OpenURI portal when
+/// available, falling back to `gio open` and `xdg-open`).
+pub fn open_system_default(
+    path: &Path,
+    activation_token: Option<&str>,
+) -> std::io::Result<()> {
+    let token = activation_token.filter(|t| !t.is_empty());
+    if open_via_portal(path, token).is_ok() {
         return Ok(());
     }
-    spawn_detached("gio", &["open".to_owned(), target])
+    let target = path.to_string_lossy().into_owned();
+    if spawn_detached("gio", &["open".to_owned(), target.clone()], token).is_ok() {
+        return Ok(());
+    }
+    spawn_detached("xdg-open", std::slice::from_ref(&target), token)
 }
 
-fn spawn_detached(program: &str, args: &[String]) -> std::io::Result<()> {
-    let mut child = Command::new(program)
-        .args(args)
+fn open_via_portal(path: &Path, activation_token: Option<&str>) -> std::io::Result<()> {
+    let file = File::open(path)?;
+    let fd = zbus::zvariant::Fd::from(file.as_fd());
+    let mut options: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+    if let Some(token) = activation_token {
+        options.insert("activation_token", zbus::zvariant::Value::from(token));
+    }
+    let bus = zbus::blocking::Connection::session().map_err(std::io::Error::other)?;
+    bus.call_method(
+        Some("org.freedesktop.portal.Desktop"),
+        "/org/freedesktop/portal/desktop",
+        Some("org.freedesktop.portal.OpenURI"),
+        "OpenFile",
+        &("", fd, options),
+    )
+    .map_err(std::io::Error::other)?;
+    Ok(())
+}
+
+fn spawn_detached(
+    program: &str,
+    args: &[String],
+    activation_token: Option<&str>,
+) -> std::io::Result<()> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    if let Some(token) = activation_token.filter(|t| !t.is_empty()) {
+        cmd.env("XDG_ACTIVATION_TOKEN", token);
+    }
+    let mut child = cmd.spawn()?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });

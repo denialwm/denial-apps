@@ -172,9 +172,9 @@ impl Files {
                                 tr("Open"),
                                 false,
                                 cx,
-                                move |this, _, cx| {
+                                move |this, window, cx| {
                                     this.close_context_menu(cx);
-                                    this.open_entry(open_entry.clone(), cx);
+                                    this.open_entry(open_entry.clone(), window, cx);
                                 },
                             )
                             .into_any_element(),
@@ -835,7 +835,7 @@ impl Files {
                     cx,
                     move |this, window, cx| {
                         this.close_sheet(window, cx);
-                        this.open_entry(open_entry.clone(), cx);
+                        this.open_entry(open_entry.clone(), window, cx);
                     },
                 ));
                 let info_entry = entry.clone();

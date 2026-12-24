@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use denial_look::mobile::bottom_inset;
-use denial_look::words::{fill, tr};
+use denial_look::words::tr;
 use denial_look::{INSET, motion, on, palette};
 use denial_look_gpui::{
     Icon, control_fill, control_radius, icon, modal_island, modal_layer, modal_sheet, solid,
@@ -270,18 +270,10 @@ impl Gallery {
                     tr("Open with system app").to_owned(),
                     None,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.close_sheet(cx);
-                    if let Err(error) = crate::external::open_system_default(&open_path) {
-                        this.show_notice(
-                            fill(
-                                "Could not open app: {error}",
-                                &[("error", &error.to_string())],
-                            ),
-                            cx,
-                        );
-                    }
+                    this.open_in_system_app(open_path.clone(), window, cx);
                 })),
             )
             .child(
@@ -437,18 +429,10 @@ impl Gallery {
                         name,
                         subtitle,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close_sheet(cx);
-                        if let Err(error) = crate::external::launch(&app_clone, &p) {
-                            this.show_notice(
-                                fill(
-                                    "Could not open app: {error}",
-                                    &[("error", &error.to_string())],
-                                ),
-                                cx,
-                            );
-                        }
+                        this.open_external_app(app_clone.clone(), p.clone(), window, cx);
                     })),
                 );
             }
@@ -461,18 +445,10 @@ impl Gallery {
                 tr("Open with system app").to_owned(),
                 None,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.close_sheet(cx);
-                if let Err(error) = crate::external::open_system_default(&default_path) {
-                    this.show_notice(
-                        fill(
-                            "Could not open app: {error}",
-                            &[("error", &error.to_string())],
-                        ),
-                        cx,
-                    );
-                }
+                this.open_in_system_app(default_path.clone(), window, cx);
             })),
         );
 

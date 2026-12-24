@@ -10,9 +10,10 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use async_io::Async;
+use async_io::{Async, Timer};
+use futures_lite::future;
 use gpui::{RenderImage, SharedString};
 use image::codecs::gif::GifDecoder;
 use image::imageops::FilterType;
@@ -398,6 +399,8 @@ pub fn scan(extra_roots: &[PathBuf], favorites: &HashSet<PathBuf>) -> LibrarySna
 
     // Newest first, breaking ties cleanly by path descending.
     items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.path.cmp(&a.path)));
+    watched_dirs.sort();
+    watched_dirs.dedup();
 
     let albums = build_albums(&items);
     LibrarySnapshot {
@@ -790,11 +793,19 @@ pub struct LibraryWatch {
     watched: HashMap<PathBuf, i32>,
 }
 
+/// Coalesces bursts of filesystem writes (such as camera bursts or batch imports).
+const WATCH_SETTLE: Duration = Duration::from_millis(180);
+/// Upper bound on coalescing so continuous saves still refresh the grid.
+const WATCH_MAX_COALESCE: Duration = Duration::from_millis(800);
+
 const WATCH_EVENTS: u32 = libc::IN_CREATE
     | libc::IN_DELETE
     | libc::IN_MOVED_FROM
     | libc::IN_MOVED_TO
-    | libc::IN_CLOSE_WRITE;
+    | libc::IN_CLOSE_WRITE
+    | libc::IN_ATTRIB
+    | libc::IN_DELETE_SELF
+    | libc::IN_MOVE_SELF;
 
 impl LibraryWatch {
     pub fn new(dirs: &[PathBuf]) -> io::Result<Self> {
@@ -846,9 +857,33 @@ impl LibraryWatch {
         }
     }
 
-    /// Waits until any watched folder reports a filesystem event, draining all
-    /// queued events.
+    /// Waits until any watched folder reports a filesystem event and the burst
+    /// settles, draining all queued events.
     pub async fn changed(&self) -> io::Result<()> {
+        self.drain().await?;
+        let now = Instant::now();
+        let deadline = now + WATCH_MAX_COALESCE;
+        let mut settled = (now + WATCH_SETTLE).min(deadline);
+        loop {
+            let next = future::or(async { Some(self.drain().await) }, async {
+                Timer::at(settled).await;
+                None
+            });
+            match next.await {
+                None => return Ok(()),
+                Some(Ok(())) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Ok(());
+                    }
+                    settled = (now + WATCH_SETTLE).min(deadline);
+                }
+                Some(Err(error)) => return Err(error),
+            }
+        }
+    }
+
+    async fn drain(&self) -> io::Result<()> {
         let mut buf = [0u8; 4096];
         self.inotify
             .read_with(|fd| {

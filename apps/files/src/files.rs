@@ -28,8 +28,8 @@ use gpui::{
     AnyElement, AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Entity,
     FocusHandle, Focusable, Font, FontWeight, KeyboardInset, ListState, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, RenderImage,
-    ScrollHandle, SharedString, StyleRefinement, Subscription, Task, WeakEntity, Window, actions,
-    canvas, div, point, prelude::*, px,
+    ScrollHandle, SharedString, StyleRefinement, Subscription, Task, WeakEntity, Window,
+    WindowVisibility, actions, canvas, div, point, prelude::*, px,
 };
 
 use crate::model::{
@@ -336,6 +336,7 @@ pub struct Files {
     _thumbs: Task<()>,
     _load: Task<()>,
     _load_timer: Task<()>,
+    watched_dirs: Vec<PathBuf>,
     _watch: Task<()>,
     _search: Task<()>,
     _places: Task<()>,
@@ -397,6 +398,12 @@ impl Files {
         let (status_top, insets) =
             denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
         subscriptions.extend(insets);
+        subscriptions.push(cx.observe_window_visibility(window, |this, visibility, _, cx| {
+            if visibility == WindowVisibility::Visible {
+                this.load_location(true, cx);
+                this.refresh_places(cx);
+            }
+        }));
 
         let (start_folder, pending_select) = match initial {
             Some(path) if path.is_dir() => (path, None),
@@ -530,6 +537,7 @@ impl Files {
             _thumbs: cx.spawn(async move |this, cx| Self::follow_thumbs(this, thumb_rx, cx).await),
             _load: Task::ready(()),
             _load_timer: Task::ready(()),
+            watched_dirs: Vec::new(),
             _watch: Task::ready(()),
             _search: Task::ready(()),
             _places: Task::ready(()),
@@ -871,13 +879,8 @@ impl Files {
             });
         });
 
-        // Start inotify watcher for real directories and Trash/files.
-        let watch_path = match &location {
-            Location::Folder(path) => Some(path.clone()),
-            Location::Trash => ops::trash_root().map(|r| r.join("files")),
-            Location::Recent => None,
-        };
-        self.start_watcher(watch_path, cx);
+        // Keep inotify watches aligned with the active folder, Trash, Recent, or Browse view.
+        self.sync_watcher(cx);
 
         self._load = cx.spawn(async move |this, cx| {
             let loc = location.clone();
@@ -904,6 +907,28 @@ impl Files {
                     Ok(entries) => {
                         let had_trash_banner =
                             view.location == Location::Trash && !view.entries.is_empty();
+                        // Clear cached/failed thumbnails for files whose size or mtime changed
+                        // (e.g. a file first noticed mid-write via IN_CREATE, finished on IN_CLOSE_WRITE).
+                        let prev_meta: HashMap<&PathBuf, (u64, i64)> = view
+                            .entries
+                            .iter()
+                            .map(|e| (&e.path, (e.size, e.modified_secs)))
+                            .collect();
+                        let mut changed_paths = Vec::new();
+                        for entry in &entries {
+                            let changed = match prev_meta.get(&entry.path) {
+                                Some(&(sz, mt)) => sz != entry.size || mt != entry.modified_secs,
+                                None => true,
+                            };
+                            if changed {
+                                changed_paths.push(entry.path.clone());
+                            }
+                        }
+                        for path in changed_paths {
+                            view.thumbnails.remove(&path);
+                            view.thumb_failed.remove(&path);
+                            view.thumb_pending.remove(&path);
+                        }
                         view.entries = entries;
                         view.error = None;
                         view.restock(!keep_existing);
@@ -960,29 +985,51 @@ impl Files {
         cx.notify();
     }
 
-    fn start_watcher(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
-        let Some(folder) = folder else {
+    fn desired_watch_dirs(&self) -> Vec<PathBuf> {
+        if !self.wide && self.mobile_tab == MobileTab::Browse {
+            return ops::browse_watch_dirs(&self.home);
+        }
+        let mut dirs = match &self.location {
+            Location::Folder(path) => vec![path.clone()],
+            Location::Trash => {
+                let mut out = Vec::new();
+                if let Some(root) = ops::trash_root() {
+                    let files = root.join("files");
+                    if files.is_dir() {
+                        out.push(files);
+                    } else if root.is_dir() {
+                        out.push(root);
+                    }
+                }
+                out
+            }
+            Location::Recent => ops::recent_watch_dirs(&self.home),
+        };
+        dirs.retain(|dir| dir.is_dir());
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
+    fn sync_watcher(&mut self, cx: &mut Context<Self>) {
+        let dirs = self.desired_watch_dirs();
+        if dirs == self.watched_dirs {
+            return;
+        }
+        self.watched_dirs = dirs.clone();
+        if dirs.is_empty() {
             self._watch = Task::ready(());
             return;
-        };
+        }
         self._watch = cx.spawn(async move |this, cx| {
-            let mut watch = match FolderWatch::new(&folder) {
+            let mut watch = match FolderWatch::new(&dirs) {
                 Ok(w) => w,
                 Err(_) => return,
             };
             while watch.changed().await.is_ok() {
                 let updated = this.update(cx, |view, cx| {
-                    let still_here = match &view.location {
-                        Location::Folder(p) => p == &folder,
-                        Location::Trash => {
-                            ops::trash_root().is_some_and(|r| r.join("files") == folder)
-                        }
-                        Location::Recent => false,
-                    };
-                    if still_here {
-                        view.load_location(true, cx);
-                        view.refresh_places(cx);
-                    }
+                    view.load_location(true, cx);
+                    view.refresh_places(cx);
                 });
                 if updated.is_err() {
                     return;
@@ -1205,6 +1252,9 @@ impl Files {
             self.navigate(Location::Folder(folder), cx);
         } else if tab == MobileTab::Browse {
             self.refresh_places(cx);
+            self.sync_watcher(cx);
+        } else {
+            self.sync_watcher(cx);
         }
         cx.notify();
     }
@@ -1261,7 +1311,7 @@ impl Files {
                 self.load_preview(entry.clone(), cx);
             }
             if event.click_count() >= 2 && !mods.control && !mods.shift {
-                self.open_entry(entry, cx);
+                self.open_entry(entry, window, cx);
             } else {
                 cx.notify();
             }
@@ -1272,11 +1322,11 @@ impl Files {
             self.restock_status();
             cx.notify();
         } else {
-            self.open_entry(entry, cx);
+            self.open_entry(entry, window, cx);
         }
     }
 
-    pub(super) fn open_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
+    pub(super) fn open_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
         if self.location == Location::Trash {
             self.open_sheet(Sheet::Actions(entry), cx);
             return;
@@ -1287,8 +1337,24 @@ impl Files {
         }
         let fallback_entry = entry.clone();
         let path = entry.path;
+        let token_rx = window.request_activation_token();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { ops::open_path(&path) }).await;
+            let token = match token_rx {
+                Some(rx) => futures_lite::future::or(
+                    async move { rx.await.ok() },
+                    async {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(150))
+                            .await;
+                        None
+                    },
+                )
+                .await,
+                None => None,
+            };
+            let result = cx
+                .background_spawn(async move { ops::open_path(&path, token.as_deref()) })
+                .await;
             if let Err(error) = result {
                 let _ = this.update(cx, |view, cx| {
                     let previewable = fallback_entry.can_thumbnail()
@@ -2046,9 +2112,14 @@ impl Files {
         }
     }
 
-    fn action_open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+    fn action_open_selected(
+        &mut self,
+        _: &OpenSelected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(entry) = self.first_selected_entry() {
-            self.open_entry(entry, cx);
+            self.open_entry(entry, window, cx);
         }
     }
 

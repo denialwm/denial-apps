@@ -85,13 +85,7 @@ pub fn read_recent(home: &Path) -> Vec<Entry> {
     }
 
     // Fallback: gather recent non-hidden files from standard user folders.
-    let folders = [
-        home.join("Downloads"),
-        home.join("Documents"),
-        home.join("Pictures"),
-        home.join("Pictures/Camera"),
-        home.join("Desktop"),
-    ];
+    let folders = recent_source_dirs(home);
     for folder in folders {
         let Ok(dir) = fs::read_dir(&folder) else {
             continue;
@@ -116,6 +110,50 @@ pub fn read_recent(home: &Path) -> Vec<Entry> {
     entries.sort_by_key(|e| std::cmp::Reverse(e.modified_secs));
     entries.truncate(100);
     entries
+}
+
+fn recent_source_dirs(home: &Path) -> Vec<PathBuf> {
+    vec![
+        home.join("Downloads"),
+        home.join("Documents"),
+        home.join("Pictures"),
+        home.join("Pictures/Camera"),
+        home.join("Pictures/Screenshots"),
+        home.join("Videos"),
+        home.join("Videos/Screen recordings"),
+        home.join("Music"),
+        home.join("Desktop"),
+    ]
+}
+
+/// Directories to watch with inotify while showing the Recent view.
+pub fn recent_watch_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs = recent_source_dirs(home);
+    if let Some(data) = data_dir() {
+        dirs.push(data);
+    }
+    dirs.retain(|dir| dir.is_dir());
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+/// Directories to watch with inotify while showing the mobile Browse home.
+pub fn browse_watch_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs = recent_source_dirs(home);
+    dirs.push(home.to_path_buf());
+    if let Some(trash) = trash_root() {
+        let files = trash.join("files");
+        if files.is_dir() {
+            dirs.push(files);
+        } else if trash.is_dir() {
+            dirs.push(trash);
+        }
+    }
+    dirs.retain(|dir| dir.is_dir());
+    dirs.sort();
+    dirs.dedup();
+    dirs
 }
 
 /// Lightweight parser for `<bookmark href="file://..." modified="..." visited="..."/>`
@@ -350,24 +388,28 @@ pub fn folder_stats(root: &Path, cancel: &AtomicBool) -> (u64, usize, usize) {
 }
 
 /// Opens `path` in the default app: tries `org.freedesktop.portal.OpenURI`
-/// (`OpenFile` with a file descriptor, which uses Denial's app chooser when
-/// needed), falling back to `gio open` (Denial phones carry no `xdg-utils`)
-/// and finally `xdg-open`.
-pub fn open_path(path: &Path) -> Result<(), String> {
-    if open_via_portal(path).is_ok() {
+/// (`OpenFile` with a file descriptor and activation token, which uses
+/// Denial's app chooser when needed), falling back to `gio open` and finally
+/// `xdg-open`.
+pub fn open_path(path: &Path, activation_token: Option<&str>) -> Result<(), String> {
+    let token = activation_token.filter(|t| !t.is_empty());
+    if open_via_portal(path, token).is_ok() {
         return Ok(());
     }
-    if launch_detached("gio", &["open".as_ref(), path.as_os_str()]).is_ok() {
+    if launch_detached("gio", &["open".as_ref(), path.as_os_str()], token).is_ok() {
         return Ok(());
     }
-    launch_detached("xdg-open", &[path.as_os_str()]).map_err(|error| error.to_string())
+    launch_detached("xdg-open", &[path.as_os_str()], token).map_err(|error| error.to_string())
 }
 
-fn open_via_portal(path: &Path) -> Result<(), String> {
+fn open_via_portal(path: &Path, activation_token: Option<&str>) -> Result<(), String> {
     let file = File::open(path).map_err(|error| error.to_string())?;
     let fd = zbus::zvariant::Fd::from(file.as_fd());
-    let options: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> =
+    let mut options: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> =
         std::collections::HashMap::new();
+    if let Some(token) = activation_token {
+        options.insert("activation_token", zbus::zvariant::Value::from(token));
+    }
     let bus = zbus::blocking::Connection::session().map_err(|error| error.to_string())?;
     bus.call_method(
         Some("org.freedesktop.portal.Desktop"),
@@ -413,12 +455,19 @@ pub fn open_terminal(folder: &Path) -> Result<(), String> {
     Err(tr("No terminal app found").to_owned())
 }
 
-fn launch_detached(program: &str, args: &[&std::ffi::OsStr]) -> io::Result<()> {
+fn launch_detached(
+    program: &str,
+    args: &[&std::ffi::OsStr],
+    activation_token: Option<&str>,
+) -> io::Result<()> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(token) = activation_token {
+        cmd.env("XDG_ACTIVATION_TOKEN", token);
+    }
     // SAFETY: setsid is async-signal-safe and detaches the launched app from our process group.
     unsafe {
         cmd.pre_exec(|| {

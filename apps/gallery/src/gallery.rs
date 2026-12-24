@@ -70,8 +70,8 @@ pub(super) const WIDE_BREAKPOINT: f32 = 800.0;
 pub(super) const SIDEBAR_WIDTH: f32 = 264.0;
 /// Bounded GPU thumbnail cache size.
 const MAX_THUMBNAILS: usize = 220;
-/// Debounce window for filesystem inotify bursts.
-const WATCH_DEBOUNCE: Duration = Duration::from_millis(280);
+/// Short follow-up scan delay after a newly created subfolder gets watched.
+const NEW_DIR_FOLLOWUP: Duration = Duration::from_millis(300);
 /// Notice chip display duration.
 const NOTICE_DURATION: Duration = Duration::from_millis(motion::NOTICE);
 
@@ -256,6 +256,7 @@ pub struct Gallery {
 
     // Library state
     pub(super) scanning: bool,
+    window_hidden: bool,
     pub(super) items: Vec<MediaItem>,
     pub(super) albums: Vec<Album>,
     pub(super) favorites: HashSet<PathBuf>,
@@ -320,6 +321,7 @@ pub struct Gallery {
     _settings: Task<()>,
     _decoded: Task<()>,
     _scan: Task<()>,
+    _follow_up_scan: Task<()>,
     _watch: Task<()>,
     _details: Task<()>,
     _save: Task<()>,
@@ -357,9 +359,18 @@ impl Gallery {
             }));
         }
 
-        subscriptions.push(cx.observe_window_visibility(window, |this, visibility, _, cx| {
-            if visibility == WindowVisibility::Hidden {
-                this.pause_playback(cx);
+        subscriptions.push(cx.observe_window_visibility(window, |this, visibility, window, cx| {
+            match visibility {
+                WindowVisibility::Hidden => {
+                    this.window_hidden = true;
+                    this.pause_playback(cx);
+                }
+                WindowVisibility::Visible => {
+                    if this.window_hidden {
+                        this.window_hidden = false;
+                        this.start_scan(window, cx);
+                    }
+                }
             }
         }));
 
@@ -397,6 +408,7 @@ impl Gallery {
             keyboard: Keyboard::default(),
 
             scanning: true,
+            window_hidden: false,
             items: Vec::new(),
             albums: Vec::new(),
             favorites,
@@ -455,6 +467,7 @@ impl Gallery {
                 Self::follow_decoded(this, decoded_rx, cx).await
             }),
             _scan: Task::ready(()),
+            _follow_up_scan: Task::ready(()),
             _watch: Task::ready(()),
             _details: Task::ready(()),
             _save: Task::ready(()),
@@ -635,12 +648,50 @@ impl Gallery {
     ) {
         self.scanning = false;
         let viewer_path = self.viewer_current_path();
+        let prev_meta: HashMap<PathBuf, (u64, i64, u32, u32)> = self
+            .items
+            .iter()
+            .map(|item| (item.path.clone(), (item.bytes, item.timestamp, item.width, item.height)))
+            .collect();
+        let mut stale_paths: Vec<PathBuf> = Vec::new();
+        let mut next_paths: HashSet<PathBuf> = HashSet::with_capacity(snapshot.items.len());
+        for item in &snapshot.items {
+            next_paths.insert(item.path.clone());
+            let sig = (item.bytes, item.timestamp, item.width, item.height);
+            match prev_meta.get(&item.path) {
+                Some(&old) if old == sig => {}
+                _ => stale_paths.push(item.path.clone()),
+            }
+        }
+        for old_path in prev_meta.keys() {
+            if !next_paths.contains(old_path) {
+                stale_paths.push(old_path.clone());
+            }
+        }
+        for path in stale_paths {
+            self.invalidate_path_cache(&path, window);
+        }
+
         self.items = snapshot.items;
         self.albums = snapshot.albums;
+        let had_watched_dirs = !self.watched_dirs.is_empty();
+        let new_dir_added = had_watched_dirs
+            && snapshot
+                .watched_dirs
+                .iter()
+                .any(|dir| !self.watched_dirs.contains(dir));
         let dirs_changed = self.watched_dirs != snapshot.watched_dirs;
         self.watched_dirs = snapshot.watched_dirs;
         if dirs_changed {
             self.restart_watcher(window, cx);
+        }
+        if new_dir_added {
+            self._follow_up_scan = cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(NEW_DIR_FOLLOWUP).await;
+                let _ = this.update_in(cx, |view, window, cx| {
+                    view.start_scan(window, cx);
+                });
+            });
         }
 
         // If the currently viewed album no longer exists, fall back to Photos.
@@ -686,7 +737,6 @@ impl Gallery {
                 if watch.changed().await.is_err() {
                     return;
                 }
-                cx.background_executor().timer(WATCH_DEBOUNCE).await;
                 let alive = this.update_in(cx, |view, window, cx| {
                     view.start_scan(window, cx);
                 });
@@ -1142,6 +1192,65 @@ impl Gallery {
         .detach();
     }
 
+    pub(super) fn open_external_app(
+        &mut self,
+        app: ExternalApp,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let token_rx = window.request_activation_token();
+        cx.spawn(async move |this, cx| {
+            let token = resolve_activation_token(token_rx, cx).await;
+            let result = cx
+                .background_spawn(async move {
+                    crate::external::launch(&app, &path, token.as_deref())
+                })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |view, cx| {
+                    view.show_notice(
+                        fill(
+                            "Could not open app: {error}",
+                            &[("error", &error.to_string())],
+                        ),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn open_in_system_app(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let token_rx = window.request_activation_token();
+        cx.spawn(async move |this, cx| {
+            let token = resolve_activation_token(token_rx, cx).await;
+            let result = cx
+                .background_spawn(async move {
+                    crate::external::open_system_default(&path, token.as_deref())
+                })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |view, cx| {
+                    view.show_notice(
+                        fill(
+                            "Could not open app: {error}",
+                            &[("error", &error.to_string())],
+                        ),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn delete_path(
         &mut self,
         path: PathBuf,
@@ -1582,4 +1691,21 @@ impl Render for Gallery {
             .children(notice)
             .children(self.sheet.is_visible().then(|| self.render_sheet(now, cx)))
     }
+}
+
+async fn resolve_activation_token<F, E>(rx: Option<F>, cx: &AsyncApp) -> Option<String>
+where
+    F: std::future::Future<Output = Result<String, E>>,
+{
+    let rx = rx?;
+    futures_lite::future::or(
+        async move { rx.await.ok() },
+        async {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            None
+        },
+    )
+    .await
 }

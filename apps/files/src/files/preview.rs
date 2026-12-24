@@ -401,11 +401,11 @@ impl Files {
                     compact,
                     true,
                     cx,
-                    move |this, _, cx| {
+                    move |this, window, cx| {
                         if !this.wide {
                             this.close_inspector(cx);
                         }
-                        this.open_entry(open_entry.clone(), cx);
+                        this.open_entry(open_entry.clone(), window, cx);
                     },
                 ))
                 .child(button(
