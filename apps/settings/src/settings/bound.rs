@@ -11,6 +11,7 @@ use std::time::Duration;
 use gpui::{AppContext, Context, Div, Focusable, SharedString, Window, prelude::*, px};
 use serde_json::{Value, json};
 
+use super::app_slots::Slot;
 use super::{Dialog, Layer, Screen, Settings};
 use crate::catalog::{self, ACCENTS, Item, Kind, LOCK_DELAYS, SliderUnit, Source};
 use crate::country;
@@ -182,7 +183,12 @@ impl Settings {
         }
         if matches!(
             item.key,
-            "display.homeLabels" | "display.hidePills" | "style.homeZoom"
+            "display.homeLabels"
+                | "display.hidePills"
+                | "style.homeZoom"
+                | "security.shortcutLeft"
+                | "security.shortcutRight"
+                | "apps.camera"
         ) && std::env::var("DENIAL_SHELL_PROFILE").as_deref() != Ok("mobile")
         {
             return false;
@@ -293,6 +299,9 @@ impl Settings {
         }
         if let Some(kind) = tones::Kind::of(item.key) {
             return self.tone_shown(kind);
+        }
+        if let Some(slot) = Slot::of(item.key) {
+            return self.slot_shown(slot);
         }
         if matches!(item.key, "display.alwaysOn" | "security.alwaysOn") {
             return self.always_on_shown();
@@ -488,6 +497,9 @@ impl Settings {
     pub(super) fn act(&mut self, item: &'static Item, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(kind) = tones::Kind::of(item.key) {
             return self.open(Screen::Tones(kind), window, cx);
+        }
+        if let Some(slot) = Slot::of(item.key) {
+            return self.open_slot(slot, window, cx);
         }
         match item.kind {
             Kind::Action(_) if item.key == "style.resetGlass" => {

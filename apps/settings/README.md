@@ -379,6 +379,13 @@ where its value lives (`src/settings/bound.rs`):
   other name is left out. A picked app's unit is enabled and started and the
   one before it disabled and stopped, through systemd on the session bus.
   Until something is picked nothing is marked, and a line says what shows.
+- The lock screen's buttons at the bottom left and right, on Lock screen and
+  security, and the camera app, among the defaults on Apps
+  (`src/settings/app_slots.rs`), on a phone: `lockScreen.shortcutLeft`,
+  `shortcutRight` and `cameraApp`. Each opens a virtual list with a search
+  field: for a button Nothing, Flashlight where the device has one, Camera,
+  then the installed apps; for the camera first the apps whose entry has
+  `X-Denial-LockScreen=camera`, which open without the PIN.
 - Not on the phone yet: the keyboard, default apps, touch sounds and the
   privacy switches. They show faint, on
   their values, and cannot be changed. "Recently sent" says it is not

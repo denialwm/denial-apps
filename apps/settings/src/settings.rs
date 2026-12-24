@@ -8,6 +8,7 @@
 mod always_on;
 mod android;
 mod app_info;
+mod app_slots;
 mod bound;
 mod call_volume;
 mod cellular;
@@ -123,6 +124,8 @@ enum Screen {
     AlwaysOn {
         from_lock: bool,
     },
+    /// The apps to pick from for a lock screen button, or as the camera.
+    Slot(app_slots::Slot),
     /// The tones to pick from for calls, messages, notifications or alarms.
     Tones(crate::tones::Kind),
     /// The fingers that unlock the phone.
@@ -177,6 +180,7 @@ impl PartialEq for Screen {
             (Screen::Page(a), Screen::Page(b)) => std::ptr::eq(*a, *b),
             (Screen::PlaceWallpaper { lock: a }, Screen::PlaceWallpaper { lock: b }) => a == b,
             (Screen::Tones(a), Screen::Tones(b)) => a == b,
+            (Screen::Slot(a), Screen::Slot(b)) => a == b,
             (Screen::Network { id: a, .. }, Screen::Network { id: b, .. }) => a == b,
             (Screen::Device { path: a }, Screen::Device { path: b }) => a == b,
             (Screen::AndroidApp { package: a }, Screen::AndroidApp { package: b }) => a == b,
@@ -201,6 +205,7 @@ impl Screen {
             Screen::PlaceWallpaper { lock: true } => "wallpaper-lock",
             Screen::MonitorWallpapers => "monitor-wallpapers",
             Screen::AlwaysOn { .. } => "always-on",
+            Screen::Slot(slot) => slot.key(),
             Screen::Tones(kind) => kind.key(),
             Screen::Fingers => "fingers",
             Screen::Zones => "zones",
@@ -835,6 +840,8 @@ pub struct Settings {
     push_auth_field: Entity<TextInput>,
     /// What to look for among the keyboard layouts.
     layout_field: Entity<TextInput>,
+    /// What to look for among the apps of a picker.
+    app_field: Entity<TextInput>,
     /// The slider under a finger or the mouse.
     /// The key of the slider the finger holds.
     sliding: Option<ElementId>,
@@ -876,6 +883,7 @@ pub struct Settings {
     wallpapers: Wallpapers,
     tones: tones::Tones,
     always_on: always_on::State,
+    slots: app_slots::Slots,
     bluetooth: Bluetooth,
     android: android::Android,
     app_info: app_info::AppInfo,
@@ -961,6 +969,7 @@ impl Settings {
         let country_field = cx.new(|cx| TextInput::new("Search countries", &look, 1, cx));
         let city_field = cx.new(|cx| TextInput::new("City name", &look, 1, cx));
         let push_server_field = cx.new(|cx| TextInput::new("https://ntfy.sh", &look, 1, cx));
+        let app_field = cx.new(|cx| TextInput::new("Search applications", &look, 1, cx));
         let layout_field = cx.new(|cx| TextInput::new("Search layouts", &look, 1, cx));
         let secret = |hint: &str, cx: &mut Context<Self>| {
             cx.new(|cx| {
@@ -1008,6 +1017,7 @@ impl Settings {
             cx.observe(&push_server_field, |_, _, cx| cx.notify()),
             cx.observe(&push_auth_field, |_, _, cx| cx.notify()),
             cx.observe(&layout_field, |_, _, cx| cx.notify()),
+            cx.observe(&app_field, |this, _, cx| this.fill_slot(cx)),
             cx.subscribe_in(
                 &wallhaven_field,
                 window,
@@ -1150,6 +1160,7 @@ impl Settings {
             push_server_field,
             push_auth_field,
             layout_field,
+            app_field,
             sliding: None,
             notice: Notice::default(),
             notice_seq: 0,
@@ -1207,6 +1218,7 @@ impl Settings {
             wallpapers: Wallpapers::default(),
             tones: tones::Tones::default(),
             always_on: always_on::State::default(),
+            slots: app_slots::Slots::default(),
             _display: cx.spawn(async move |this, cx| Self::follow_display(this, cx).await),
             reading_panel: None,
             reading_volume: None,
@@ -1281,6 +1293,7 @@ impl Settings {
             &self.push_server_field,
             &self.push_auth_field,
             &self.layout_field,
+            &self.app_field,
             &self.input.layouts,
             &self.input.options,
         ] {
@@ -1345,6 +1358,7 @@ impl Settings {
                 view.denial.read = true;
                 view.follow_lock_wallpaper(cx);
                 view.follow_tones(cx);
+                view.follow_slots(cx);
                 cx.notify();
             });
             if taken.is_err() {
@@ -1468,6 +1482,7 @@ impl Settings {
         self.follow_shortcuts(cx);
         self.follow_volume(cx);
         self.follow_tones(cx);
+        self.follow_slots(cx);
         self.follow_input(cx);
         self.follow_clock(cx);
         self.follow_push(cx);
@@ -1485,6 +1500,8 @@ impl Settings {
             || self.screen.is_page("location")
             || self.screen.is_page("environment")
             || self.screen.is_page("shortcuts")
+            || self.screen.is_page("security")
+            || matches!(self.screen, Screen::Slot(_))
             || matches!(self.screen, Screen::Charging { .. })
         {
             self.read_apps(cx);
@@ -1648,6 +1665,7 @@ impl Settings {
                 catalog::page(if *from_lock { "security" } else { "display" })
                     .map_or(Screen::Home, Screen::Page)
             }
+            Screen::Slot(slot) => catalog::page(slot.page()).map_or(Screen::Home, Screen::Page),
             Screen::Tones(_) => catalog::page("sound").map_or(Screen::Home, Screen::Page),
             Screen::Fingers => catalog::page("security").map_or(Screen::Home, Screen::Page),
             Screen::Zones | Screen::Countries | Screen::WeatherCountries => {
@@ -1718,6 +1736,7 @@ impl Settings {
     /// How many items `screen` has, for one that is a virtual list.
     fn listed(&self, screen: &Screen) -> Option<usize> {
         match screen {
+            Screen::Slot(_) => Some(self.slots_len()),
             Screen::Tones(_) => Some(self.tones_len()),
             _ if screen.shows_wallpapers() => Some(self.wallpapers_len(screen)),
             _ => None,
@@ -1734,6 +1753,7 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> Item {
         match screen {
+            Screen::Slot(slot) => self.slots_item(*slot, ix, layer.live(), cx),
             Screen::Tones(kind) => self.tones_item(*kind, ix, layer.live(), cx),
             _ if screen.shows_wallpapers() => {
                 self.wallpapers_item(screen, ix, width, layer.live(), cx)
@@ -1967,6 +1987,7 @@ impl Settings {
             Screen::Wallpapers
             | Screen::PlaceWallpaper { .. }
             | Screen::MonitorWallpapers
+            | Screen::Slot(_)
             | Screen::Tones(_) => Vec::new(),
             Screen::AlwaysOn { .. } => self.always_on_screen(layer, cx),
             Screen::Fingers => self.fingers_screen(layer, cx),
@@ -2262,6 +2283,7 @@ impl Settings {
             Screen::PlaceWallpaper { lock: true } => "Lock screen".into(),
             Screen::MonitorWallpapers => "Monitor wallpaper".into(),
             Screen::AlwaysOn { .. } => "Always-on display".into(),
+            Screen::Slot(slot) => slot.title().into(),
             Screen::Tones(kind) => kind.title().into(),
             Screen::Fingers => "Fingerprint".into(),
             Screen::Zones => "Time zone".into(),

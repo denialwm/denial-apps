@@ -1132,7 +1132,7 @@ pub static GROUPS: &[Group] = &[
                 id: "security",
                 title: "Lock screen and security",
                 icon: Icon::Lock,
-                summary: "Screen lock, fingerprint",
+                summary: "Screen lock, fingerprint, always-on display, shortcuts",
                 content: Content::Settings(&[
                     section(
                         "Unlocking",
@@ -1173,6 +1173,10 @@ pub static GROUPS: &[Group] = &[
                         "Lock screen",
                         &[
                             item("security.alwaysOn", "Always-on display", Kind::Opens)
+                                .from(Source::Own),
+                            item("security.shortcutLeft", "Left shortcut", Kind::Opens)
+                                .from(Source::Own),
+                            item("security.shortcutRight", "Right shortcut", Kind::Opens)
                                 .from(Source::Own),
                         ],
                     ),
@@ -1263,6 +1267,9 @@ pub static GROUPS: &[Group] = &[
                         item("apps.phone", "Phone", Kind::Choice(&["Calls"], 0))
                             .icon(Icon::Phone)
                             .fixed(),
+                        item("apps.camera", "Camera app", Kind::Opens)
+                            .icon(Icon::Image)
+                            .from(Source::Own),
                         item("apps.clearDefaults", "Clear default apps", Kind::Action(""))
                             .detail("Ask again which app opens links and files")
                             .from(Source::Own),

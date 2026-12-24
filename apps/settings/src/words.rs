@@ -2005,6 +2005,14 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Could not change the app: {why}", "无法切换应用：{why}"),
     ("Zoom the wallpaper on the home screen", "主屏幕壁纸缩放"),
     ("It moves closer as an app opens and settles back as you go home", "打开应用时壁纸会拉近，返回主屏幕时恢复原位"),
+    ("Left shortcut", "左侧快捷方式"),
+    ("Right shortcut", "右侧快捷方式"),
+    ("Camera app", "相机应用"),
+    ("Nothing", "无"),
+    ("Flashlight", "手电筒"),
+    ("Open over the lock screen", "可在锁屏上打开"),
+    ("Ask for the PIN first", "先输入 PIN 码"),
+    ("Screen lock, fingerprint, always-on display, shortcuts", "屏幕锁定、指纹、熄屏显示、快捷方式"),
 ];
 
 #[cfg(test)]
