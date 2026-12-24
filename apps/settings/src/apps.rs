@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use denial_look::words::{Language, language};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct App {
     /// The desktop entry's id: "dev.denial.Settings.desktop".
     pub id: String,
@@ -23,9 +23,27 @@ pub struct App {
     /// For an Android app Droidloom put in the launcher: its package and
     /// launcher activity.
     pub android: Option<Android>,
+    /// A camera that Denial shows over the lock screen without the PIN.
+    pub over_lock: bool,
 }
 
-#[derive(Clone, Debug)]
+/// An app that can draw the always-on display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlwaysOn {
+    pub app: App,
+    /// The user unit that draws it.
+    pub unit: String,
+}
+
+impl AlwaysOn {
+    /// Its desktop entry's id without `.desktop`, as Denial's settings and
+    /// the app's surface name it.
+    pub fn id(&self) -> &str {
+        self.app.short_id()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Android {
     pub package: String,
     pub component: Option<String>,
@@ -78,12 +96,56 @@ fn data_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+impl App {
+    /// The entry's id without `.desktop`, as Denial's settings name apps.
+    pub fn short_id(&self) -> &str {
+        self.id.strip_suffix(".desktop").unwrap_or(&self.id)
+    }
+}
+
 /// The apps the launcher would show, by name.
 pub fn read() -> Vec<App> {
     let dirs = data_dirs();
+    let mut apps = each(&dirs, |id, path| entry(id, path, &dirs));
+    apps.sort_by_key(|app| app.name.to_lowercase());
+    apps
+}
+
+/// The apps that can draw the always-on display, by name: those whose entry
+/// names a user unit for it, in the launcher or not.
+pub fn always_on() -> Vec<AlwaysOn> {
+    let dirs = data_dirs();
+    let mut apps = each(&dirs, |id, path| {
+        let text = std::fs::read_to_string(path).ok()?;
+        always_on_of(id, path, &fields(&text), &dirs)
+    });
+    apps.sort_by_key(|app| app.app.name.to_lowercase());
+    apps
+}
+
+fn always_on_of(
+    id: &str,
+    path: &Path,
+    fields: &std::collections::HashMap<&str, &str>,
+    dirs: &[PathBuf],
+) -> Option<AlwaysOn> {
+    let unit = *fields.get("X-Denial-AlwaysOn")?;
+    if !denial_wallpaper::units::is_service(unit) {
+        eprintln!("settings: {}: X-Denial-AlwaysOn={unit} is no service", path.display());
+        return None;
+    }
+    Some(AlwaysOn {
+        app: described(id, path, fields, dirs)?,
+        unit: unit.to_owned(),
+    })
+}
+
+/// What `read` makes of the desktop entries, by id and file: of those with
+/// one id, the first folder's.
+fn each<T>(dirs: &[PathBuf], read: impl Fn(&str, &Path) -> Option<T>) -> Vec<T> {
     let mut seen = HashSet::new();
     let mut apps = Vec::new();
-    for dir in &dirs {
+    for dir in dirs {
         let mut entries = Vec::new();
         collect(&dir.join("applications"), "", &mut entries);
         for (id, path) in entries {
@@ -91,12 +153,11 @@ pub fn read() -> Vec<App> {
             if !seen.insert(id.clone()) {
                 continue;
             }
-            if let Some(app) = entry(&id, &path, &dirs) {
+            if let Some(app) = read(&id, &path) {
                 apps.push(app);
             }
         }
     }
-    apps.sort_by_key(|app| app.name.to_lowercase());
     apps
 }
 
@@ -154,6 +215,20 @@ fn app_of(
     fields: &std::collections::HashMap<&str, &str>,
     dirs: &[PathBuf],
 ) -> Option<App> {
+    if fields.get("NoDisplay") == Some(&"true") {
+        return None;
+    }
+    described(id, path, fields, dirs)
+}
+
+/// The app an entry describes, in the launcher or not; none for one that is
+/// not for Denial.
+fn described(
+    id: &str,
+    path: &Path,
+    fields: &std::collections::HashMap<&str, &str>,
+    dirs: &[PathBuf],
+) -> Option<App> {
     let yes = |key| fields.get(key).is_some_and(|value| *value == "true");
     let lists_denial = |key| {
         fields
@@ -161,7 +236,6 @@ fn app_of(
             .map(|list| list.split(';').any(|desktop| desktop == "Denial"))
     };
     if fields.get("Type") != Some(&"Application")
-        || yes("NoDisplay")
         || yes("Hidden")
         || lists_denial("OnlyShowIn") == Some(false)
         || lists_denial("NotShowIn") == Some(true)
@@ -189,6 +263,7 @@ fn app_of(
                     .get("X-Droidloom-Component")
                     .map(|component| (*component).to_owned()),
             }),
+        over_lock: fields.get("X-Denial-LockScreen") == Some(&"camera"),
     })
 }
 
@@ -601,8 +676,24 @@ fn in_theme(theme: &Path, icon: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_path, program_of, shortcuts, shown_text, trash_into};
+    use super::{always_on_of, escape_path, fields, program_of, shortcuts, shown_text, trash_into};
     use std::path::Path;
+
+    #[test]
+    fn an_always_on_app_names_a_plain_service() {
+        let read = |lines: &str| {
+            let text = format!("[Desktop Entry]\nType=Application\nName=Pet\n{lines}");
+            let path = Path::new("/a/org.example.Pet.desktop");
+            always_on_of("org.example.Pet.desktop", path, &fields(&text), &[])
+        };
+        let pet = read("NoDisplay=true\nX-Denial-AlwaysOn=pet.service\n").unwrap();
+        assert_eq!((pet.id(), pet.unit.as_str()), ("org.example.Pet", "pet.service"));
+        for wrong in ["pet", "../pet.service", "--now.service", "a b.service", ""] {
+            assert!(read(&format!("X-Denial-AlwaysOn={wrong}\n")).is_none(), "{wrong}");
+        }
+        assert!(read("").is_none());
+        assert!(read("X-Denial-AlwaysOn=pet.service\nHidden=true\n").is_none());
+    }
 
     #[test]
     fn trash_keeps_where_each_file_was() {

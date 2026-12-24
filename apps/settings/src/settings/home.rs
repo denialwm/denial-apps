@@ -263,6 +263,7 @@ impl Settings {
                                     this.show_videos();
                                     Screen::Wallpapers
                                 }
+                                Some(Sub::AlwaysOn) => Screen::AlwaysOn { from_lock: false },
                                 None => Screen::Page(page),
                             };
                             this.open(screen, window, cx)

@@ -95,6 +95,7 @@ pub struct Section {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sub {
     Wallpapers,
+    AlwaysOn,
 }
 
 pub struct Item {
@@ -1079,6 +1080,9 @@ pub static GROUPS: &[Group] = &[
                             item("style.shade", "Phone shade", Kind::Choice(&["Fade in", "Glass sheet"], 1))
                                 .detail("How notifications and quick settings come down on a phone")
                                 .from(Source::Words("animations.shadeStyle", &["fade", "sheet"])),
+                            item("style.homeZoom", "Zoom the wallpaper on the home screen", Kind::Toggle(true))
+                                .detail("It moves closer as an app opens and settles back as you go home")
+                                .denial("animations.homeWallpaperZoom"),
                             item("style.resetMotion", "Reset animations", Kind::Action("")).from(Source::Own),
                         ],
                     ).under("Motion"),
@@ -1163,6 +1167,13 @@ pub static GROUPS: &[Group] = &[
                                 ),
                             )
                             .from(Source::Own),
+                        ],
+                    ),
+                    section(
+                        "Lock screen",
+                        &[
+                            item("security.alwaysOn", "Always-on display", Kind::Opens)
+                                .from(Source::Own),
                         ],
                     ),
                 ]),
@@ -1633,16 +1644,26 @@ pub static DISPLAY_SETTINGS: &[Section] = &[
     section(
         "Always-on display",
         &[
+            item("display.alwaysOn", "Always-on display", Kind::Opens).from(Source::Own),
+        ],
+    ),
+    section(
+        "Always-on display",
+        &[
             item("display.aod", "Show the clock while locked", Kind::Toggle(true))
-                .detail("The time and date stay on the dark screen. Over a moving wallpaper they stay on black")
+                .detail("The time and date stay on the dark screen")
                 .denial("lockScreen.alwaysOnDisplay"),
+            item("display.alwaysOnContent", "What it shows", Kind::Opens)
+                .from(Source::Own)
+                .only("display.aod", &[1]),
             item("display.fingerprintDark", "Show the fingerprint sensor", Kind::Toggle(true))
                 .icon(Icon::Fingerprint)
                 .detail("Only the sensor's ring stays on the dark screen, so you know where to touch")
                 .denial("lockScreen.fingerprintWhileDark")
                 .only("display.aod", &[0]),
         ],
-    ),
+    )
+    .on(Sub::AlwaysOn),
 ];
 
 pub static INPUT_DECK_CONTROLS: &[Section] = &[lead(&[

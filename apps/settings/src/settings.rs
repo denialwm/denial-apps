@@ -5,6 +5,7 @@
 //! group islands; a page holds its settings in section islands; Wi-Fi has
 //! its own screens, in `networks`.
 
+mod always_on;
 mod android;
 mod app_info;
 mod bound;
@@ -117,6 +118,11 @@ enum Screen {
     },
     /// The wallpapers to pick from for the monitor beside the phone.
     MonitorWallpapers,
+    /// The always-on display, opened from Display or from Lock screen and
+    /// security.
+    AlwaysOn {
+        from_lock: bool,
+    },
     /// The tones to pick from for calls, messages, notifications or alarms.
     Tones(crate::tones::Kind),
     /// The fingers that unlock the phone.
@@ -166,6 +172,7 @@ impl PartialEq for Screen {
             | (Screen::PushApps, Screen::PushApps)
             | (Screen::SuggestionLanguages, Screen::SuggestionLanguages)
             | (Screen::KeyboardLayouts, Screen::KeyboardLayouts)
+            | (Screen::AlwaysOn { .. }, Screen::AlwaysOn { .. })
             | (Screen::Charging { .. }, Screen::Charging { .. }) => true,
             (Screen::Page(a), Screen::Page(b)) => std::ptr::eq(*a, *b),
             (Screen::PlaceWallpaper { lock: a }, Screen::PlaceWallpaper { lock: b }) => a == b,
@@ -193,6 +200,7 @@ impl Screen {
             Screen::PlaceWallpaper { lock: false } => "wallpaper-home",
             Screen::PlaceWallpaper { lock: true } => "wallpaper-lock",
             Screen::MonitorWallpapers => "monitor-wallpapers",
+            Screen::AlwaysOn { .. } => "always-on",
             Screen::Tones(kind) => kind.key(),
             Screen::Fingers => "fingers",
             Screen::Zones => "zones",
@@ -867,6 +875,7 @@ pub struct Settings {
     installed: Installed,
     wallpapers: Wallpapers,
     tones: tones::Tones,
+    always_on: always_on::State,
     bluetooth: Bluetooth,
     android: android::Android,
     app_info: app_info::AppInfo,
@@ -1197,6 +1206,7 @@ impl Settings {
             installed: Installed::default(),
             wallpapers: Wallpapers::default(),
             tones: tones::Tones::default(),
+            always_on: always_on::State::default(),
             _display: cx.spawn(async move |this, cx| Self::follow_display(this, cx).await),
             reading_panel: None,
             reading_volume: None,
@@ -1485,6 +1495,13 @@ impl Settings {
         if self.screen.is_page("security") {
             self.read_lock(cx);
         }
+        if self.screen.is_page("display")
+            || self.screen.is_page("security")
+            || matches!(self.screen, Screen::AlwaysOn { .. })
+        {
+            self.read_current();
+            self.read_always_on(cx);
+        }
         if self.screen.is_page("about") {
             self.read_about(cx);
         }
@@ -1626,6 +1643,10 @@ impl Settings {
             Screen::PlaceWallpaper { .. } => Screen::Wallpapers,
             Screen::MonitorWallpapers => {
                 catalog::page("monitor").map_or(Screen::Home, Screen::Page)
+            }
+            Screen::AlwaysOn { from_lock } => {
+                catalog::page(if *from_lock { "security" } else { "display" })
+                    .map_or(Screen::Home, Screen::Page)
             }
             Screen::Tones(_) => catalog::page("sound").map_or(Screen::Home, Screen::Page),
             Screen::Fingers => catalog::page("security").map_or(Screen::Home, Screen::Page),
@@ -1947,6 +1968,7 @@ impl Settings {
             | Screen::PlaceWallpaper { .. }
             | Screen::MonitorWallpapers
             | Screen::Tones(_) => Vec::new(),
+            Screen::AlwaysOn { .. } => self.always_on_screen(layer, cx),
             Screen::Fingers => self.fingers_screen(layer, cx),
             Screen::Zones => self.zones_screen(layer, cx),
             Screen::Countries => self.countries_screen(false, layer, cx),
@@ -2239,6 +2261,7 @@ impl Settings {
             Screen::PlaceWallpaper { lock: false } => "Home screen".into(),
             Screen::PlaceWallpaper { lock: true } => "Lock screen".into(),
             Screen::MonitorWallpapers => "Monitor wallpaper".into(),
+            Screen::AlwaysOn { .. } => "Always-on display".into(),
             Screen::Tones(kind) => kind.title().into(),
             Screen::Fingers => "Fingerprint".into(),
             Screen::Zones => "Time zone".into(),

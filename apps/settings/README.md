@@ -369,6 +369,16 @@ where its value lives (`src/settings/bound.rs`):
   the message sound, the ring volume and vibrating for calls show with a
   modem. A desktop's notifications are silent until a sound is picked, and
   the default says so.
+- The always-on display (`src/settings/always_on.rs`), opened from Display
+  and from Lock screen and security where the device has one
+  (`/etc/denial/ambient-display.json`): the switch, then what it shows
+  (`lockScreen.alwaysOnContent`): the wallpaper with the clock, the clock
+  alone, or an app (`lockScreen.alwaysOnApp`, its desktop entry's id without
+  `.desktop`). The apps are those whose entry has
+  `X-Denial-AlwaysOn=<user unit>`, a plain name ending in `.service`; any
+  other name is left out. A picked app's unit is enabled and started and the
+  one before it disabled and stopped, through systemd on the session bus.
+  Until something is picked nothing is marked, and a line says what shows.
 - Not on the phone yet: the keyboard, default apps, touch sounds and the
   privacy switches. They show faint, on
   their values, and cannot be changed. "Recently sent" says it is not

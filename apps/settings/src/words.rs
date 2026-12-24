@@ -1724,10 +1724,6 @@ pub static CHINESE: &[(&str, &str)] = &[
     ),
     ("Always-on display", "熄屏显示"),
     ("Show the clock while locked", "锁屏时显示时钟"),
-    (
-        "The time and date stay on the dark screen. Over a moving wallpaper they stay on black",
-        "时间和日期会保留在暗屏上。使用动态壁纸时保持黑底显示",
-    ),
     ("Show the fingerprint sensor", "显示指纹传感器"),
     (
         "Only the sensor's ring stays on the dark screen, so you know where to touch",
@@ -1994,6 +1990,21 @@ pub static CHINESE: &[(&str, &str)] = &[
         "The file is deleted. What used this sound goes back to the default",
         "文件会被删除，使用这个声音的地方会恢复默认",
     ),
+    ("The time and date stay on the dark screen", "时间和日期会保留在暗屏上"),
+    ("What it shows", "显示内容"),
+    ("Clock and wallpaper", "时钟和壁纸"),
+    ("The lock screen's picture, its subject cut out of the dark", "锁屏图片，主体从黑暗中浮现"),
+    ("The time and date on black", "黑底显示时间和日期"),
+    ("Nothing is picked: now {apps} draws it", "尚未选择：现在由 {apps} 绘制"),
+    (
+        "Nothing is picked: now it is the clock on black, because the lock screen has a video",
+        "尚未选择：锁屏使用视频，因此现在是黑底时钟",
+    ),
+    ("Nothing is picked: now it is the wallpaper with the clock", "尚未选择：现在显示壁纸和时钟"),
+    ("The app picked is not installed: the clock shows on black", "所选应用未安装：显示黑底时钟"),
+    ("Could not change the app: {why}", "无法切换应用：{why}"),
+    ("Zoom the wallpaper on the home screen", "主屏幕壁纸缩放"),
+    ("It moves closer as an app opens and settles back as you go home", "打开应用时壁纸会拉近，返回主屏幕时恢复原位"),
 ];
 
 #[cfg(test)]

@@ -514,7 +514,7 @@ impl Settings {
     }
 
     /// Whether a phone's lock screen shows just what home does.
-    fn lock_same_as_home(&self) -> bool {
+    pub(super) fn lock_same_as_home(&self) -> bool {
         let now = &self.wallpapers.now;
         now.lock.is_none() && now.video_on_home() == now.video_on_lock()
     }
@@ -920,6 +920,9 @@ impl Settings {
 
     /// Denial's settings changed: the wallpapers may have.
     pub(super) fn follow_lock_wallpaper(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.screen, Screen::AlwaysOn { .. }) {
+            self.read_current();
+        }
         if self.screen.shows_wallpapers() || self.screen.is_page("style") {
             self.read_current();
             self.read_previews(cx);
@@ -1661,7 +1664,7 @@ impl Settings {
 
     /// Does what is wanted, off the main thread. A picture shows in the
     /// previews at once; a video once its still is made.
-    fn set_wallpaper(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
+    pub(super) fn set_wallpaper(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
         let pick = match &wanted {
             Wanted::LockFollowsHome => Some(Pick::LockFollowsHome),
             Wanted::Show(Want::Picture(resource), places) => {

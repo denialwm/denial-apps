@@ -55,6 +55,19 @@ pub fn disable(unit: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Starts `start` now and with every session, and stops each of `stop` for
+/// good; the first thing that failed, once all of it was tried. Changes are
+/// made one after another, and the program ends only when
+/// [`working`](crate::working) says no.
+pub fn change(start: Option<&str>, stop: &[String]) -> Result<(), String> {
+    let _turn = crate::apply::turn();
+    let mut outcome = start.map_or(Ok(()), enable);
+    for unit in stop {
+        outcome = outcome.and(disable(unit));
+    }
+    outcome
+}
+
 /// Whether `unit` runs, or is starting.
 pub fn running(unit: &str) -> bool {
     bus().is_ok_and(|bus| running_on(&bus, unit))

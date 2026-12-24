@@ -165,7 +165,11 @@ impl Settings {
         }
         // The always-on display needs a panel that keeps a picture while
         // off; the sensor's ring, an under-display sensor too.
-        if item.key == "display.aod" && !crate::lock::always_on_display() {
+        if matches!(
+            item.key,
+            "display.alwaysOn" | "display.aod" | "display.alwaysOnContent" | "security.alwaysOn"
+        ) && !crate::lock::always_on_display()
+        {
             return false;
         }
         if item.key == "display.fingerprintDark"
@@ -176,8 +180,10 @@ impl Settings {
         if item.key == "display.autoBrightness" && !crate::light_sensor::present() {
             return false;
         }
-        if matches!(item.key, "display.homeLabels" | "display.hidePills")
-            && std::env::var("DENIAL_SHELL_PROFILE").as_deref() != Ok("mobile")
+        if matches!(
+            item.key,
+            "display.homeLabels" | "display.hidePills" | "style.homeZoom"
+        ) && std::env::var("DENIAL_SHELL_PROFILE").as_deref() != Ok("mobile")
         {
             return false;
         }
@@ -287,6 +293,9 @@ impl Settings {
         }
         if let Some(kind) = tones::Kind::of(item.key) {
             return self.tone_shown(kind);
+        }
+        if matches!(item.key, "display.alwaysOn" | "security.alwaysOn") {
+            return self.always_on_shown();
         }
         if let Some(shown) = self.own_shown(item) {
             return shown;
@@ -510,6 +519,7 @@ impl Settings {
                     denial::put(document, "animations.animateLockScreen", json!(true));
                     denial::put(document, "animations.shadeStyle", json!("sheet"));
                     denial::put(document, "appearance.liquidAnimations", json!(true));
+                    denial::put(document, "animations.homeWallpaperZoom", json!(true));
                 }, cx);
             }
             Kind::Action(_) if item.key == "power.reset" => {
@@ -523,7 +533,8 @@ impl Settings {
             }, cx),
             Kind::Action(_) if item.key == "style.reapplyTheme" => self.change(item.title, |_| {}, cx),
             Kind::Action(_) if item.key == "style.resetAppearance" => self.change(item.title, |document| {
-                denial::put(document, "appearance", json!({
+                // Where a video shows is the wallpaper screens' to change.
+                reset(document, "appearance", &["liveWallpaperOn"], json!({
                     "colorSchemePreference": "preferDark",
                     "accentSource": "custom", "customAccentColor": 0xFF6B3F73_u32,
                     "fontFamily": "",
@@ -537,16 +548,24 @@ impl Settings {
                     "cursorThemeId": crate::cursor_theme::DEFAULT, "allowClientCursorSurfaces": true,
                 }));
             }, cx),
-            Kind::Action(_) if item.key == "style.resetLock" => self.change(item.title, |document| {
-                denial::put(document, "lockScreen", json!({
-                    "useSystemWallpaper": true, "wallpaper": "", "dimAmount": 0.24,
-                    "blurRadius": 8, "clockStyle": "classic", "clockScale": 1,
-                    "showSystemStatus": true,
-                    "fingerprintUnlock": true, "callsApp": "org.denialwm.Calls",
-                    "tabletPadSide": "right", "tabletClockX": 0.5,
-                    "tabletClockY": 0.27, "tabletClockScale": 1.25
-                }));
-            }, cx),
+            Kind::Action(_) if item.key == "style.resetLock" => {
+                if !self.lock_same_as_home() {
+                    self.set_wallpaper(denial_wallpaper::Wanted::LockFollowsHome, cx);
+                }
+                self.change(item.title, |document| {
+                    // The wallpaper goes back with its video; what the dark
+                    // screen shows goes with the app that runs for it.
+                    let kept = ["wallpaper", "wallpaperPlacement", "alwaysOnContent", "alwaysOnApp"];
+                    reset(document, "lockScreen", &kept, json!({
+                        "useSystemWallpaper": true, "dimAmount": 0.24,
+                        "blurRadius": 8, "clockStyle": "classic", "clockScale": 1,
+                        "showSystemStatus": true,
+                        "fingerprintUnlock": true, "callsApp": "org.denialwm.Calls",
+                        "tabletPadSide": "right", "tabletClockX": 0.5,
+                        "tabletClockY": 0.27, "tabletClockScale": 1.25
+                    }));
+                }, cx);
+            }
             Kind::Opens if item.key == "style.customAccent" => {
                 let initial = self.shown(item).to_string();
                 self.output_field.update(cx, |field, cx| field.set_text(initial, cx));
@@ -574,6 +593,10 @@ impl Settings {
             }
             Kind::Opens if item.key == "monitor.wallpaper" => {
                 self.open(Screen::MonitorWallpapers, window, cx)
+            }
+            Kind::Opens if matches!(item.key, "display.alwaysOn" | "security.alwaysOn") => {
+                let from_lock = item.key == "security.alwaysOn";
+                self.open(Screen::AlwaysOn { from_lock }, window, cx)
             }
             Kind::Opens if item.key == "security.fingerprint" => self.open_fingers(window, cx),
             Kind::Opens if item.key == "security.pin" => self.ask_change_pin(None, window, cx),
@@ -1172,6 +1195,18 @@ impl PinRequest {
     }
 }
 
+/// Puts `values` at `path` in the place of what is there, but for the keys
+/// `kept`.
+fn reset(document: &mut Value, path: &str, kept: &[&str], mut values: Value) {
+    let old = denial::at(document, path);
+    for key in kept {
+        if let Some(value) = old.get(key) {
+            values[*key] = value.clone();
+        }
+    }
+    denial::put(document, path, values);
+}
+
 fn parse_rgb(text: &str) -> Option<u32> {
     let text = text.trim().trim_start_matches('#');
     (text.len() == 6 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -1193,8 +1228,23 @@ fn speed_scale(level: f32, fastest: f32, slowest: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod speed_tests {
-    use super::{speed_level, speed_scale};
+mod tests {
+    use super::{json, reset, speed_level, speed_scale};
+
+    #[test]
+    fn a_reset_keeps_what_is_not_its_own() {
+        let mut document = json!({"lockScreen": {"wallpaper": "file:/a", "blurRadius": 3}});
+        reset(
+            &mut document,
+            "lockScreen",
+            &["wallpaper", "alwaysOnApp"],
+            json!({"blurRadius": 8}),
+        );
+        assert_eq!(
+            document,
+            json!({"lockScreen": {"wallpaper": "file:/a", "blurRadius": 8}})
+        );
+    }
 
     #[test]
     fn the_tuned_speed_is_in_the_middle_and_the_ends_are_the_bounds() {
