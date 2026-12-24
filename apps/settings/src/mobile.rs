@@ -91,6 +91,8 @@ pub struct State {
     pub last_reject: (String, i64),
     /// VoLTE: off, registering or registered; empty from a dmail without it.
     pub ims: String,
+    /// Preferred network mode: "5g", "4g", or "4g-only"; empty when unsupported.
+    pub preferred_mode: String,
     /// Whether mobile data is on, and where its session is.
     pub data_enabled: bool,
     pub data: Data,
@@ -171,6 +173,11 @@ impl Link {
         self.call(MODEM, "SetSimSlot", &(slot,)).await
     }
 
+    /// Sets the preferred cellular mode: `"5g"`, `"4g"`, or `"4g-only"`.
+    pub async fn set_preferred_mode(&self, mode: &str) -> Result<(), Refusal> {
+        self.call(MODEM, "SetPreferredMode", &(mode,)).await
+    }
+
     /// A new data session at once, also after the network refused one.
     pub async fn reconnect(&self) -> Result<(), Refusal> {
         self.call(DATA, "Reconnect", &()).await
@@ -224,6 +231,7 @@ impl Link {
             attached: get(&modem, "Attached").unwrap_or(false),
             last_reject: get(&modem, "LastReject").unwrap_or_default(),
             ims: get(&modem, "Ims").unwrap_or_default(),
+            preferred_mode: get(&modem, "PreferredMode").unwrap_or_default(),
             data_enabled: get(&data, "Enabled").unwrap_or(false),
             data: Data::parse(&get::<String>(&data, "State").unwrap_or_default()),
             interface: get(&data, "Interface").unwrap_or_default(),
