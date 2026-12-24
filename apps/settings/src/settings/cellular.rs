@@ -65,6 +65,13 @@ const SEPARATOR: f32 = ROW_PAD + TILE + ROW_GAP;
 /// What dmail's SIM slots are called.
 const SLOTS: [&str; 2] = ["SIM 1", "SIM 2"];
 
+/// Preferred cellular network modes supported by dmail's `SetPreferredMode`.
+const NETWORK_MODES: [(&str, &str); 3] = [
+    ("5g", "5G (Auto)"),
+    ("4g", "4G"),
+    ("4g-only", "4G only"),
+];
+
 impl Settings {
     /// The Mobile network page's islands, top to bottom: the network and
     /// the data switch, the SIM, and the network's details.
@@ -173,31 +180,62 @@ impl Settings {
 
         parts.push(self.chip_row("SIM"));
         let slot = state.sim_slot;
-        let row = self
+        let has_mode = !state.preferred_mode.is_empty();
+        let sim_row = self
             .row(
                 "sim-slot",
                 Some(Icon::Sim),
                 "SIM used",
                 Some("For messages, calls and data".into()),
-                (true, true),
+                (true, !has_mode),
             )
             .child(self.value(slot_name(slot)))
             .child(self.chevron());
-        parts.push(
-            island(&self.look).child(self.live(row, live, cx, move |this, _, cx| {
-                this.show(
-                    Dialog::Pick {
-                        title: "SIM used".into(),
-                        options: SLOTS.iter().map(|&slot| slot.into()).collect(),
-                        picked: usize::from(slot.clamp(1, 2) - 1),
-                        pick: Rc::new(|this, option, _, cx| {
-                            this.set_sim_slot(option as u8 + 1, cx)
-                        }),
-                    },
-                    cx,
+        let sim_row = self.live(sim_row, live, cx, move |this, _, cx| {
+            this.show(
+                Dialog::Pick {
+                    title: "SIM used".into(),
+                    options: SLOTS.iter().map(|&slot| slot.into()).collect(),
+                    picked: usize::from(slot.clamp(1, 2) - 1),
+                    pick: Rc::new(|this, option, _, cx| {
+                        this.set_sim_slot(option as u8 + 1, cx)
+                    }),
+                },
+                cx,
+            )
+        });
+        let mut sim_island = island(&self.look).child(sim_row);
+        if has_mode {
+            let mode_index = preferred_mode_index(&state.preferred_mode);
+            let mode_row = self
+                .row(
+                    "preferred-network",
+                    Some(Icon::Network),
+                    "Preferred network",
+                    Some("Switch between 5G and 4G".into()),
+                    (false, true),
                 )
-            })),
-        );
+                .child(self.value(say(NETWORK_MODES[mode_index].1).to_string()))
+                .child(self.chevron());
+            sim_island = sim_island
+                .child(self.separator(SEPARATOR))
+                .child(self.live(mode_row, live, cx, move |this, _, cx| {
+                    this.show(
+                        Dialog::Pick {
+                            title: "Preferred network".into(),
+                            options: NETWORK_MODES.iter().map(|&(_, label)| label.into()).collect(),
+                            picked: mode_index,
+                            pick: Rc::new(|this, option, _, cx| {
+                                if let Some(&(value, _)) = NETWORK_MODES.get(option) {
+                                    this.set_preferred_mode(value, cx);
+                                }
+                            }),
+                        },
+                        cx,
+                    )
+                }));
+        }
+        parts.push(sim_island);
 
         let mut network: Vec<Info> = Vec::new();
         if state.modem == Modem::Registered {
@@ -463,6 +501,33 @@ impl Settings {
         .detach();
     }
 
+    fn set_preferred_mode(&mut self, mode: &'static str, cx: &mut Context<Self>) {
+        let Some(link) = self.mobile.link.clone() else {
+            return;
+        };
+        if self.mobile.state.preferred_mode == mode {
+            return;
+        }
+        let before = self.mobile.state.preferred_mode.clone();
+        self.mobile.state.preferred_mode = mode.into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            if let Err(refusal) = link.set_preferred_mode(mode).await {
+                let _ = this.update(cx, |view, cx| {
+                    view.mobile.state.preferred_mode = before;
+                    view.note(
+                        fill(
+                            "Could not change the network mode: {why}",
+                            &[("why", &say(said(&refusal)))],
+                        ),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Unlocks the SIM with `pin`. A wrong PIN asks again, with the tries
     /// left.
     pub(super) fn unlock(&mut self, pin: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -500,6 +565,26 @@ fn said(refusal: &Refusal) -> &str {
 
 fn slot_name(slot: u8) -> &'static str {
     SLOTS[usize::from(slot.clamp(1, 2) - 1)]
+}
+
+fn preferred_mode_index(mode: &str) -> usize {
+    NETWORK_MODES
+        .iter()
+        .position(|&(value, _)| value == mode)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferred_mode_maps_dmail_values() {
+        assert_eq!(preferred_mode_index("5g"), 0);
+        assert_eq!(preferred_mode_index("4g"), 1);
+        assert_eq!(preferred_mode_index("4g-only"), 2);
+        assert_eq!(preferred_mode_index("unknown"), 0);
+    }
 }
 
 /// PIN tries left, as said under the lock.
