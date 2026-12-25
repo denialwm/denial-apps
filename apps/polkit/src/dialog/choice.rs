@@ -61,18 +61,21 @@ impl Frame {
         choose: fn(&mut V, usize, String, &mut Context<V>),
     ) -> Div {
         let look = &self.look;
+        let phone = self.phone;
         let label = div()
             .flex_1()
             .min_w_0()
-            .text_size(px(14.))
+            .text_size(px(if phone { 15. } else { 14. }))
+            .line_height(gpui::relative(1.3))
+            .whitespace_normal()
             .child(choice.label.clone());
         if choice.boolean() {
             let on = choice.value == "true";
             let track = div()
                 .id(("switch", index))
                 .flex_none()
-                .w(px(46.))
-                .h(px(28.))
+                .w(px(if phone { 52. } else { 46. }))
+                .h(px(if phone { 32. } else { 28. }))
                 .p(px(3.))
                 .rounded_full()
                 .cursor_pointer()
@@ -85,7 +88,7 @@ impl Frame {
                 })
                 .border(px(floating::EDGE_WIDTH))
                 .border_color(color(look.palette.foreground, look.palette.edge_alpha))
-                .child(div().size(px(22.)).rounded_full().bg(solid(if on {
+                .child(div().size(px(if phone { 26. } else { 22. })).rounded_full().bg(solid(if on {
                     look.on_accent
                 } else {
                     look.palette.foreground
