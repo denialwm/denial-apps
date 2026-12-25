@@ -414,6 +414,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Interface roundness", "界面圆角"),
     ("Clock size", "时钟大小"),
     ("Show system status", "显示系统状态"),
+    ("Show the battery under the clock", "在时钟下方显示电量"),
     ("Animate lock screen", "启用锁屏动画"),
     ("Customize tablet lock screen", "自定义平板锁屏"),
     (
@@ -870,6 +871,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Until", "结束"),
     ("Home screen", "主屏幕"),
     ("App name size", "应用名称大小"),
+    ("App icon size", "应用图标大小"),
     ("Gestures", "手势"),
     ("Hide gesture pills", "隐藏手势条"),
     ("The swipes still work where the pills were", "原来手势条所在的位置仍可滑动"),

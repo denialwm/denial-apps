@@ -571,7 +571,7 @@ impl Settings {
                     reset(document, "lockScreen", &kept, json!({
                         "useSystemWallpaper": true, "dimAmount": 0.24,
                         "blurRadius": 8, "clockStyle": "classic", "clockScale": 1,
-                        "showSystemStatus": true,
+                        "showSystemStatus": true, "showClockBattery": true,
                         "fingerprintUnlock": true, "callsApp": "org.denialwm.Calls",
                         "tabletPadSide": "right", "tabletClockX": 0.5,
                         "tabletClockY": 0.27, "tabletClockScale": 1.25

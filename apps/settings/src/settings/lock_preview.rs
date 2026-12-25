@@ -36,10 +36,13 @@ impl Settings {
         let scale = self
             .lock_number("lockScreen.clockScale", 1.0)
             .clamp(0.65, 1.4);
-        let status = self
-            .kept("lockScreen.showSystemStatus")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true);
+        let status = ["lockScreen.showSystemStatus", "lockScreen.showClockBattery"]
+            .into_iter()
+            .all(|key| {
+                self.kept(key)
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true)
+            });
         let military = self
             .kept("localization.twentyFourHourClock")
             .and_then(serde_json::Value::as_bool)

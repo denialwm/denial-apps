@@ -1121,6 +1121,12 @@ pub static GROUPS: &[Group] = &[
                             )
                             .denial("lockScreen.showSystemStatus"),
                             item(
+                                "style.clockBattery",
+                                "Show the battery under the clock",
+                                Kind::Toggle(true),
+                            )
+                            .denial("lockScreen.showClockBattery"),
+                            item(
                                 "style.lockAnimation",
                                 "Animate lock screen",
                                 Kind::Toggle(true),
@@ -1648,6 +1654,7 @@ pub static DISPLAY_SETTINGS: &[Section] = &[
         "Home screen",
         &[
             measured("display.homeLabels", "App name size", "appearance.homeLabelSize", 13.0, 11.0, 18.0, SliderUnit::Count),
+            measured("display.homeIcons", "App icon size", "appearance.homeIconScale", 1.0, 0.7, 1.0, SliderUnit::Percent),
         ],
     ),
     section(
