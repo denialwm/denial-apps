@@ -1556,6 +1556,14 @@ pub fn set_lights(present: bool) {
     LIGHTS.store(present, Ordering::Relaxed);
 }
 
+static PLUGIN_PAGES: AtomicBool = AtomicBool::new(false);
+
+/// Whether a plugin the shell runs has options. Denial's own plugins have
+/// them without the plugin manager too.
+pub fn set_plugin_pages(present: bool) {
+    PLUGIN_PAGES.store(present, Ordering::Relaxed);
+}
+
 pub fn set_mobile(present: bool) {
     MOBILE.store(present, Ordering::Relaxed);
 }
@@ -1582,7 +1590,7 @@ pub fn shown(page: &Page) -> bool {
         // A hotspot shares over Wi-Fi.
         Content::Unavailable if page.id == "hotspot" => WIFI.load(Ordering::Relaxed),
         Content::Monitor(_) => MONITOR.load(Ordering::Relaxed),
-        Content::Plugins => crate::plugins::available(),
+        Content::Plugins => crate::plugins::available() || PLUGIN_PAGES.load(Ordering::Relaxed),
         Content::Lights => LIGHTS.load(Ordering::Relaxed),
         Content::Developer => DEVELOPER.load(Ordering::Relaxed),
         _ => true,

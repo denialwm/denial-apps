@@ -7,11 +7,14 @@ use std::time::Duration;
 
 use denial_look::words::tr;
 use denial_look_gpui::{Icon, island};
-use gpui::{Context, Div, Focusable, SharedString, Stateful, Task, Window, prelude::*};
+use gpui::{
+    AsyncApp, Context, Div, Focusable, SharedString, Stateful, Task, WeakEntity, Window, prelude::*,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Dialog, Layer, Screen, Settings};
+use crate::catalog;
 
 /// How often the pages are read while they show: a rebuild of the desktop
 /// changes them.
@@ -20,6 +23,8 @@ const READ: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(super) struct PluginOptions {
     pages: Vec<Page>,
+    /// Their titles, for the home screen.
+    titles: SharedString,
     following: Option<Task<()>>,
 }
 
@@ -94,6 +99,27 @@ fn slid(level: f64, min: f64, max: f64, step: Option<f64>) -> f64 {
 }
 
 impl Settings {
+    /// Reads the pages once as Settings starts, for the home screen to know
+    /// whether there are any.
+    pub(super) async fn find_plugin_pages(this: WeakEntity<Self>, cx: &mut AsyncApp) {
+        let Ok(link) = this.read_with(cx, |view, _| view.denial.link.clone()) else {
+            return;
+        };
+        let answer = link.plugin_pages().await.unwrap_or_default();
+        let _ = this.update(cx, |view, cx| view.take_plugin_pages(&answer, cx));
+    }
+
+    fn take_plugin_pages(&mut self, answer: &Value, cx: &mut Context<Self>) {
+        let pages = pages(answer);
+        catalog::set_plugin_pages(!pages.is_empty());
+        if self.plugin_options.pages != pages {
+            let titles: Vec<&str> = pages.iter().map(|page| page.title.as_str()).collect();
+            self.plugin_options.titles = titles.join(", ").into();
+            self.plugin_options.pages = pages;
+            cx.notify();
+        }
+    }
+
     /// Reads the running plugins' pages while they, or the list of them,
     /// show.
     pub(super) fn follow_plugin_options(&mut self, cx: &mut Context<Self>) {
@@ -109,13 +135,7 @@ impl Settings {
             loop {
                 // An older Denial does not know the question.
                 let answer = link.plugin_pages().await.unwrap_or_default();
-                let pages = pages(&answer);
-                let taken = this.update(cx, |view, cx| {
-                    if view.plugin_options.pages != pages {
-                        view.plugin_options.pages = pages;
-                        cx.notify();
-                    }
-                });
+                let taken = this.update(cx, |view, cx| view.take_plugin_pages(&answer, cx));
                 if taken.is_err() {
                     return;
                 }
@@ -144,6 +164,11 @@ impl Settings {
                 })
             })
         })
+    }
+
+    /// The names of the plugins with options.
+    pub(super) fn plugin_page_titles(&self) -> SharedString {
+        self.plugin_options.titles.clone()
     }
 
     pub(super) fn plugin_page_title(&self, id: &str) -> SharedString {

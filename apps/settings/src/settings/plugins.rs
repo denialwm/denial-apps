@@ -243,7 +243,7 @@ impl Settings {
     /// Reads the manager while the Plugins page shows: often while it
     /// works, every few seconds otherwise.
     pub(super) fn follow_plugins(&mut self, cx: &mut Context<Self>) {
-        if !self.screen.is_page("plugins") {
+        if !self.screen.is_page("plugins") || !plugins::available() {
             self.plugins.following = None;
             return;
         }
@@ -351,6 +351,10 @@ impl Settings {
     }
 
     pub(super) fn plugins_page(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
+        // Without the plugin manager there are only the options of what runs.
+        if !plugins::available() {
+            return self.plugin_pages(layer.live(), cx).into_iter().collect();
+        }
         let state = &self.plugins;
         let Some(summary) = &state.summary else {
             let (glyph, said): (Icon, SharedString) = match &state.problem {
@@ -1006,6 +1010,9 @@ impl Settings {
 
     /// Plugins' line on the home screen: what runs.
     pub(super) fn plugins_summary(&self) -> Option<SharedString> {
+        if !plugins::available() {
+            return Some(self.plugin_page_titles());
+        }
         let summary = self.plugins.summary.as_ref()?;
         Some(desktop(&summary.desktop).0)
     }
