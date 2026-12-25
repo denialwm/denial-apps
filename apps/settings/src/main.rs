@@ -14,6 +14,7 @@ mod diagnostics;
 mod droidloom;
 mod fingerprint;
 mod glibc;
+mod hotspot;
 mod instance;
 mod language;
 mod light_sensor;

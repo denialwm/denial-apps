@@ -126,10 +126,19 @@ impl Nm {
                 saved.extend(saved_network(path, &settings));
             }
         }
-        // The first Wi-Fi interface; a phone has one.
-        let device = objects
-            .iter()
-            .find(|(_, interfaces)| interfaces.contains_key(WIRELESS));
+        // Prefer the primary station Wi-Fi interface over a dedicated virtual
+        // AP interface (e.g. `ap0` / `uap0`) when STA+AP concurrency is used.
+        let wireless_devices = || {
+            objects
+                .iter()
+                .filter(|(_, interfaces)| interfaces.contains_key(WIRELESS))
+        };
+        let device = wireless_devices()
+            .find(|(_, interfaces)| {
+                let ifname: String = get(interfaces.get(DEVICE), "Interface").unwrap_or_default();
+                !ifname.starts_with("ap") && !ifname.starts_with("uap")
+            })
+            .or_else(|| wireless_devices().next());
         let mut state = State {
             enabled: get(manager, "WirelessEnabled").unwrap_or(false),
             blocked: !get(manager, "WirelessHardwareEnabled").unwrap_or(true),

@@ -92,6 +92,16 @@ joined: by itself or not, metered, and the hardware address
 NetworkManager gives the user's seat session: Settings started from Denial
 has it, one started over SSH does not.
 
+Hotspot is real (`src/hotspot.rs`, `src/settings/hotspot.rs`). It manages a
+NetworkManager Wi-Fi access point (`nmcli dev wifi hotspot` / `nmcli
+connection down`) and keeps its network name (`Denial Hotspot` by default),
+WPA2 passphrase, share source (`Mobile data` or `Wi-Fi`) and AP band
+(`Automatic`, `2.4 GHz`, `5 GHz`) in
+`$XDG_STATE_HOME/denial-settings/hotspot.json`. Sharing mobile data uses
+the primary Wi-Fi interface; sharing Wi-Fi uses a dedicated virtual AP
+interface (`ap0` / `uap0`) when present so the primary station interface
+stays connected to Wi-Fi.
+
 Mobile network is real too (`src/mobile.rs`, `src/settings/cellular.rs`):
 it reads dmail, Phonewave's modem service (`org.dmail` on the system bus),
 and follows its property changes. The page shows the network the phone is

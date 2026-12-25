@@ -20,6 +20,7 @@ mod display_controls;
 mod environment;
 mod fingers;
 mod home;
+mod hotspot;
 mod idle_power;
 mod input;
 mod lights;
@@ -805,6 +806,7 @@ pub struct Settings {
     /// The on-screen keyboard, while a field has it.
     keyboard: Keyboard,
     wifi: Wifi,
+    hotspot: hotspot::Hotspot,
     mobile: Mobile,
     location: Location,
     power: Power,
@@ -1107,6 +1109,7 @@ impl Settings {
             arrival,
             keyboard,
             wifi: Wifi::default(),
+            hotspot: hotspot::Hotspot::default(),
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
             _wifi: cx.spawn(async move |this, cx| Self::follow_wifi(this, cx).await),
             _joining: Task::ready(()),
@@ -1187,6 +1190,9 @@ impl Settings {
         };
         if !welcome && !settings.screen.is_page("sound") {
             settings.read_call_volume(cx);
+        }
+        if !welcome {
+            settings.read_hotspot(cx);
         }
         settings.follow_screen(cx);
         settings
@@ -1425,6 +1431,9 @@ impl Settings {
         self.follow_app_info(cx);
         if self.screen.is_page("storage") {
             self.read_storage(cx);
+        }
+        if self.screen.is_page("hotspot") {
+            self.read_hotspot(cx);
         }
         if self.screen.is_page("apps")
             || self.screen.is_page("battery")
@@ -1818,6 +1827,7 @@ impl Settings {
                 }
                 Content::Settings(sections) => self.page(sections, layer, cx),
                 Content::Wifi => self.wifi_page(layer, cx),
+                Content::Hotspot => self.hotspot_page(layer, cx),
                 Content::Mobile => self.mobile_page(layer, cx),
                 Content::Location => self.location_page(layer, cx),
                 Content::Bluetooth => self.bluetooth_page(layer, cx),

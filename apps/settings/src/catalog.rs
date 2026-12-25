@@ -30,6 +30,8 @@ pub enum Content {
     Settings(&'static [Section]),
     /// The phone's Wi-Fi, through its manager: screens of their own.
     Wifi,
+    /// Wi-Fi hotspot, through NetworkManager.
+    Hotspot,
     /// The modem, through dmail.
     Mobile,
     /// The GPS through dmail, and the apps' answers to Denial's location
@@ -342,7 +344,7 @@ pub static GROUPS: &[Group] = &[
                 title: "Hotspot",
                 icon: Icon::Hotspot,
                 summary: "Share this phone's connection",
-                content: Content::Unavailable,
+                content: Content::Hotspot,
             },
         ],
     },
@@ -1494,7 +1496,7 @@ pub fn shown(page: &Page) -> bool {
         Content::Mobile => MOBILE.load(Ordering::Relaxed),
         Content::Bluetooth => BLUETOOTH.load(Ordering::Relaxed),
         // A hotspot shares over Wi-Fi.
-        Content::Unavailable if page.id == "hotspot" => WIFI.load(Ordering::Relaxed),
+        Content::Hotspot => WIFI.load(Ordering::Relaxed),
         Content::Monitor(_) => MONITOR.load(Ordering::Relaxed),
         Content::Plugins => crate::plugins::available(),
         Content::Lights => LIGHTS.load(Ordering::Relaxed),
@@ -1651,6 +1653,7 @@ pub fn items() -> impl Iterator<Item = (&'static Page, &'static Section, &'stati
             Content::OutputConfiguration => INPUT_DECK_CONTROLS,
             Content::Display => DISPLAY_SETTINGS,
             Content::Wifi
+            | Content::Hotspot
             | Content::Mobile
             | Content::Location
             | Content::Bluetooth
