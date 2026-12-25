@@ -41,6 +41,8 @@ struct Row {
     label: String,
     #[serde(default)]
     description: String,
+    /// Null for a row that opens a page.
+    #[serde(default)]
     initial: Value,
     #[serde(flatten)]
     kind: Kind,
@@ -61,12 +63,40 @@ enum Kind {
         choices: Vec<Choice>,
     },
     Text,
+    /// Opens a page of its own.
+    Page {
+        on: Option<On>,
+        rows: Vec<Row>,
+    },
+}
+
+/// The switch that turns what a page is about on and off. The page's rows
+/// show while it is on.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct On {
+    id: String,
+    initial: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct Choice {
     value: String,
     label: String,
+}
+
+impl Page {
+    /// The row `id`, which opens a page.
+    fn part(&self, id: &str) -> Option<&Row> {
+        self.rows
+            .iter()
+            .find(|row| row.id == id && matches!(row.kind, Kind::Page { .. }))
+    }
+}
+
+impl Row {
+    fn detail(&self) -> Option<SharedString> {
+        (!self.description.is_empty()).then(|| self.description.clone().into())
+    }
 }
 
 /// The pages this Settings understands: one from a newer Denial with
@@ -160,7 +190,8 @@ impl Settings {
                     )
                     .child(self.chevron());
                 self.live(row, live, cx, move |this, window, cx| {
-                    this.open(Screen::PluginOptions { page: id.clone() }, window, cx)
+                    let (page, part) = (id.clone(), None);
+                    this.open(Screen::PluginOptions { page, part }, window, cx)
                 })
             })
         })
@@ -171,9 +202,13 @@ impl Settings {
         self.plugin_options.titles.clone()
     }
 
-    pub(super) fn plugin_page_title(&self, id: &str) -> SharedString {
+    pub(super) fn plugin_page_title(&self, id: &str, part: Option<&str>) -> SharedString {
         self.plugin_page(id)
-            .map(|page| page.title.clone().into())
+            .and_then(|page| match part {
+                Some(part) => page.part(part).map(|row| &row.label),
+                None => Some(&page.title),
+            })
+            .map(|title| title.clone().into())
             .unwrap_or_default()
     }
 
@@ -184,10 +219,16 @@ impl Settings {
     pub(super) fn plugin_options_screen(
         &self,
         id: &str,
+        part: Option<&str>,
         layer: Layer,
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
-        let Some(page) = self.plugin_page(id) else {
+        let live = layer.live();
+        let shown = self.plugin_page(id).and_then(|page| match part {
+            Some(part) => Some((page, Some(page.part(part)?))),
+            None => Some((page, None)),
+        });
+        let Some((page, part)) = shown else {
             return vec![island(&self.look).child(self.row(
                 "plugin-page-gone",
                 Some(Icon::Alert),
@@ -196,25 +237,74 @@ impl Settings {
                 (true, true),
             ))];
         };
-        vec![self.rows_island(page.rows.iter(), 0., |row, ends| {
-            self.plugin_option(row, ends, layer.live(), cx)
-        })]
+        let mut islands = Vec::new();
+        let rows = match part {
+            Some(part) => {
+                let Kind::Page { on, rows } = &part.kind else {
+                    return islands;
+                };
+                if let Some(on) = on {
+                    islands.push(island(&self.look).child(self.plugin_switch(part, on, live, cx)));
+                    if !self.plugin_switch_on(on) {
+                        return islands;
+                    }
+                }
+                rows
+            }
+            None => &page.rows,
+        };
+        if !rows.is_empty() {
+            islands.push(self.rows_island(rows.iter(), 0., |row, ends| {
+                self.plugin_option(&page.id, row, ends, live, cx)
+            }));
+        }
+        islands
+    }
+
+    /// What the user kept for the option `id`.
+    fn plugin_value(&self, id: &str) -> &Value {
+        self.denial
+            .document
+            .as_ref()
+            .map_or(&Value::Null, |document| &document["plugins"][id])
+    }
+
+    fn plugin_switch_on(&self, on: &On) -> bool {
+        self.plugin_value(&on.id).as_bool().unwrap_or(on.initial)
+    }
+
+    /// The switch at the top of the page `part` opens.
+    fn plugin_switch(
+        &self,
+        part: &Row,
+        on: &On,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (id, now) = (on.id.clone(), self.plugin_switch_on(on));
+        let row = self.row(
+            SharedString::from(format!("plugin-option:{id}")),
+            None,
+            part.label.clone(),
+            part.detail(),
+            (true, true),
+        );
+        self.live(row.child(self.toggle(now)), live, cx, move |this, _, cx| {
+            this.keep_plugin_option(id.clone(), json!(!now), cx)
+        })
     }
 
     fn plugin_option(
         &self,
+        page: &str,
         row: &Row,
         ends: (bool, bool),
         live: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let key = SharedString::from(format!("plugin-option:{}", row.id));
-        let detail = (!row.description.is_empty()).then(|| row.description.clone().into());
-        let kept = self
-            .denial
-            .document
-            .as_ref()
-            .map_or(&Value::Null, |document| &document["plugins"][&row.id]);
+        let detail = row.detail();
+        let kept = self.plugin_value(&row.id);
         let id = row.id.clone();
         let line = |detail| self.row(key.clone(), None, row.label.clone(), detail, ends);
         match &row.kind {
@@ -293,6 +383,22 @@ impl Settings {
                     },
                 )
             }
+            Kind::Page { on, .. } => {
+                let shown = on.as_ref().map(|on| {
+                    let on = self.plugin_switch_on(on);
+                    self.value(if on { "On" } else { "Off" })
+                });
+                let (page, part) = (SharedString::from(page.to_owned()), SharedString::from(id));
+                self.live(
+                    line(detail).children(shown).child(self.chevron()),
+                    live,
+                    cx,
+                    move |this, window, cx| {
+                        let (page, part) = (page.clone(), Some(part.clone()));
+                        this.open(Screen::PluginOptions { page, part }, window, cx)
+                    },
+                )
+            }
             Kind::Text => {
                 let text = kept.as_str().or(row.initial.as_str()).unwrap_or_default();
                 let (title, text) = (row.label.clone(), text.to_owned());
@@ -366,6 +472,28 @@ mod tests {
         let pages = pages(&answer);
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].rows.len(), 4);
+    }
+
+    #[test]
+    fn a_row_can_open_a_page_with_a_switch() {
+        let answer = json!({"pages": [{"id": "a.page", "title": "A", "rows": [
+            {"id": "a.b", "label": "B", "initial": true, "kind": "switch"},
+            {"id": "a.part", "label": "Part", "description": "", "kind": "page",
+             "on": {"id": "a.part.on", "initial": true},
+             "rows": [{"id": "a.part.c", "label": "C", "initial": 1.0,
+                       "kind": "slider", "min": 0.0, "max": 2.0}]},
+            {"id": "a.plain", "label": "Plain", "kind": "page", "rows": []},
+        ]}]});
+        let pages = pages(&answer);
+        assert!(pages[0].part("a.b").is_none());
+        let Kind::Page { on, rows } = &pages[0].part("a.part").unwrap().kind else {
+            unreachable!()
+        };
+        let on = on.as_ref().unwrap();
+        assert_eq!((on.id.as_str(), on.initial), ("a.part.on", true));
+        assert_eq!(rows[0].id, "a.part.c");
+        let plain = &pages[0].part("a.plain").unwrap().kind;
+        assert!(matches!(plain, Kind::Page { on: None, .. }));
     }
 
     #[test]

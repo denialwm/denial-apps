@@ -150,9 +150,11 @@ enum Screen {
     App {
         id: SharedString,
     },
-    /// The options of one plugin, by its page's id.
+    /// The options of one plugin, by its page's id; with `part`, the page a
+    /// row on that one opens, by the row's id.
     PluginOptions {
         page: SharedString,
+        part: Option<SharedString>,
     },
     /// Battery and charging: the level, the charge limit and bypass
     /// charging, opened from Power or from Battery.
@@ -185,7 +187,10 @@ impl PartialEq for Screen {
             (Screen::Device { path: a }, Screen::Device { path: b }) => a == b,
             (Screen::AndroidApp { package: a }, Screen::AndroidApp { package: b }) => a == b,
             (Screen::App { id: a }, Screen::App { id: b }) => a == b,
-            (Screen::PluginOptions { page: a }, Screen::PluginOptions { page: b }) => a == b,
+            (
+                Screen::PluginOptions { page: a, part: c },
+                Screen::PluginOptions { page: b, part: d },
+            ) => a == b && c == d,
             _ => false,
         }
     }
@@ -216,7 +221,8 @@ impl Screen {
             Screen::KeyboardLayouts => "keyboard-layouts",
             Screen::AndroidApp { .. } => "android-app",
             Screen::App { .. } => "app",
-            Screen::PluginOptions { .. } => "plugin-options",
+            Screen::PluginOptions { part: None, .. } => "plugin-options",
+            Screen::PluginOptions { .. } => "plugin-options-part",
             Screen::Charging { .. } => "charging",
         }
     }
@@ -1683,6 +1689,13 @@ impl Settings {
                 catalog::page("android").map_or(Screen::Home, Screen::Page)
             }
             Screen::App { .. } => catalog::page("apps").map_or(Screen::Home, Screen::Page),
+            Screen::PluginOptions {
+                page,
+                part: Some(_),
+            } => Screen::PluginOptions {
+                page: page.clone(),
+                part: None,
+            },
             Screen::PluginOptions { .. } => {
                 catalog::page("plugins").map_or(Screen::Home, Screen::Page)
             }
@@ -2001,7 +2014,9 @@ impl Settings {
             Screen::KeyboardLayouts => self.keyboard_layouts_screen(layer, cx),
             Screen::AndroidApp { package } => self.android_app_screen(package, layer, cx),
             Screen::App { id } => self.app_screen(id, layer, cx),
-            Screen::PluginOptions { page } => self.plugin_options_screen(page, layer, cx),
+            Screen::PluginOptions { page, part } => {
+                self.plugin_options_screen(page, part.as_deref(), layer, cx)
+            }
             Screen::Charging { from_battery } => self.charging_screen(*from_battery, layer, cx),
         }
     }
@@ -2295,7 +2310,7 @@ impl Settings {
             Screen::SuggestionLanguages => "Suggestion languages".into(),
             Screen::KeyboardLayouts => "Keyboard layouts".into(),
             Screen::Charging { .. } => "Battery and charging".into(),
-            Screen::PluginOptions { page } => self.plugin_page_title(page),
+            Screen::PluginOptions { page, part } => self.plugin_page_title(page, part.as_deref()),
             Screen::AndroidApp { package } => self
                 .android_app(package)
                 .map(|app| app.name.clone().into())
