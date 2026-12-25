@@ -107,6 +107,7 @@ enum Held {
 #[derive(Clone, PartialEq)]
 enum Confirm {
     DeleteCall(u64),
+    Ussd { code: String, reply: String },
 }
 
 /// What sits over the screen and dims the rest of it.
@@ -820,11 +821,49 @@ impl Calls {
         self.next_id
     }
 
-    /// Places a call to `number`. One call at a time: while one runs, its
-    /// screen shows instead.
+    /// Places a call to `number`, or runs a USSD code when `number` is
+    /// formatted as `*...#` or `#...#`. One call at a time: while one runs,
+    /// its screen shows instead.
     fn dial(&mut self, number: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.live.as_ref().is_some_and(|live| !live.ended()) {
             return self.open(Screen::Call, window, cx);
+        }
+        let trimmed = number.trim();
+        let is_ussd = (trimmed.starts_with('*') || trimmed.starts_with('#'))
+            && trimmed.ends_with('#')
+            && trimmed.len() >= 2
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b"*#".contains(&b));
+        if is_ussd {
+            let Some(voice) = self.voice.clone() else {
+                return self.note(tr("The modem service is not running"), cx);
+            };
+            let code = trimmed.to_owned();
+            self.last_dialled = Some(number);
+            self.show(
+                Overlay::Confirm(Confirm::Ussd {
+                    code: code.clone(),
+                    reply: tr("Running USSD code...").to_string(),
+                }),
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                let res = voice.ussd(&code).await;
+                this.update_in(cx, |view, _, cx| {
+                    let reply = match res {
+                        Ok(text) if !text.trim().is_empty() => text,
+                        Ok(_) => tr("Done").to_string(),
+                        Err(error) => {
+                            eprintln!("calls: ussd {code}: {error}");
+                            format!("USSD failed: {error}")
+                        }
+                    };
+                    view.show(Overlay::Confirm(Confirm::Ussd { code, reply }), cx);
+                })
+            })
+            .detach();
+            return;
         }
         let Some(digits) = dialable(&number) else {
             return self.note(tr("Not a phone number"), cx);
@@ -1305,6 +1344,7 @@ impl Calls {
         self.overlay = None;
         match confirm {
             Confirm::DeleteCall(id) => self.delete_call(id, cx),
+            Confirm::Ussd { .. } => self.dismiss(cx),
         }
         cx.notify();
     }

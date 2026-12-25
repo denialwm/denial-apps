@@ -27,6 +27,9 @@ pub trait Voice1 {
     /// Returns the new call's id. A number is digits, +, * and #.
     fn dial(&self, number: &str) -> zbus::Result<u8>;
 
+    /// Sends a USSD code (e.g. `*222#`) and returns the carrier's text reply.
+    fn ussd(&self, code: &str) -> zbus::Result<String>;
+
     fn answer(&self, id: u8) -> zbus::Result<()>;
 
     /// Ends a call, or turns down an incoming one.

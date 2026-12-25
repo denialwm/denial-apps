@@ -443,6 +443,40 @@ impl Calls {
     /// The dialog that asks before something that cannot be undone, in the
     /// bottom zone.
     pub(super) fn dialog(&self, confirm: &Confirm, cx: &mut Context<Self>) -> Div {
+        if let Confirm::Ussd { code, reply } = confirm {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(7.))
+                .px(px(20.))
+                .pt(px(21.))
+                .pb(px(16.))
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(code.clone()),
+                )
+                .child(
+                    div()
+                        .text_color(solid(self.look.palette.secondary))
+                        .child(reply.clone()),
+                )
+                .child(
+                    div()
+                        .pt(px(9.))
+                        .flex()
+                        .justify_end()
+                        .child(self.button(
+                            "ussd-ok",
+                            Face::Label(tr("OK")),
+                            Fill::Accent,
+                            true,
+                            cx,
+                            |this, _, cx| this.dismiss(cx),
+                        )),
+                );
+        }
         let (title, consequence, action, glyph) = match confirm {
             Confirm::DeleteCall(_) => (
                 tr("Delete this call?"),
@@ -450,6 +484,7 @@ impl Calls {
                 tr("Delete"),
                 Icon::Delete,
             ),
+            Confirm::Ussd { .. } => unreachable!(),
         };
         let shown = confirm.clone();
         // Where it was on its own island, a gutter in from the sheet's sides.

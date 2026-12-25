@@ -3,7 +3,9 @@
 Phone and contacts app for Denial phones, written with GPUI. Calls go
 through Phonewave's dmail, `org.dmail.Voice1` on the system bus: Call dials,
 Answer, Decline and End act on the modem's call, and the in-call keypad
-sends its digits as DTMF tones. The call on screen follows dmail's `Calls`:
+sends its digits as DTMF tones. USSD codes (`*...#` and `#...#`) entered on
+the keypad are sent through `org.dmail.Voice1.Ussd` and show the carrier's
+reply in a dialog. The call on screen follows dmail's `Calls`:
 it connects when the other side answers, and ends when they hang up. A call
 coming in while Calls runs comes on screen and raises its window, as does a
 call going on when Calls starts. A caller who withheld their number shows as
