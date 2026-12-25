@@ -498,6 +498,17 @@ impl Frame {
             .child(tint)
     }
 
+    /// A secondary button; on a phone it stays the control fill so the
+    /// accent is reserved for the answer that goes ahead.
+    fn reject_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        live: bool,
+    ) -> Stateful<Div> {
+        self.button(id, label, false, live)
+    }
+
     /// A row of buttons at the end; on a phone they share its width.
     fn buttons(&self, buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
         div().flex().gap(px(10.)).pt(px(8.)).justify_end().children(
