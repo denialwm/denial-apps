@@ -89,6 +89,14 @@ function edits(name) {
     document.commandDispatcher.getControllerForCommand(name)?.doCommand(name);
 }
 
+/** Copies the picture the menu is for, which Firefox keeps in mind itself. */
+function copyImage(page) {
+  // Straight to the page: a finger held on a picture does not focus it, and
+  // `edits` goes where the keyboard is.
+  page.getActor("Controllers").doCommand("cmd_copyImage");
+  notice("Copied");
+}
+
 /** What a right click offers where there is no link and no picture. */
 function plainChoices(browser, { onTextInput, onEditable }, said) {
   const choices = [];
@@ -169,17 +177,21 @@ async function held(browser, page, { context, ...data }) {
       () => togglePipForVideo(page, context.targetIdentifier),
     ]);
   }
-  // Pictures and films a script put together are the page's alone.
+  // Pictures and films a script put together are the page's alone, and have no
+  // address for others. A copy of the picture itself needs none.
   const hasMediaUrl = (onImage || video) && /^(https?|data):/.test(mediaURL);
+  const what = onImage ? "image" : "media";
   if (hasMediaUrl) {
-    const what = onImage ? "image" : "media";
     choices.push(
       [`Open ${what} in new tab`, "image", () => openPage(mediaURL, "new")],
       [`Save ${what}`, "save", save(mediaURL, data.referrerInfo)]
     );
-    if (!mediaURL.startsWith("data:")) {
-      choices.push([`Copy ${what} link`, "copy", () => copy(mediaURL)]);
-    }
+  }
+  if (context.onLoadedImage) {
+    choices.push(["Copy image", "copy", () => copyImage(page)]);
+  }
+  if (hasMediaUrl && !mediaURL.startsWith("data:")) {
+    choices.push([`Copy ${what} link`, "copy", () => copy(mediaURL)]);
   }
   const { MOZ_SOURCE_MOUSE } = MouseEvent;
   if (!choices.length && context.inputSource == MOZ_SOURCE_MOUSE) {

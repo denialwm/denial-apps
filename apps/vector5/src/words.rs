@@ -134,6 +134,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Download link", "下载链接"),
     ("Save image", "保存图片"),
     ("Open image in new tab", "在新标签页中打开图片"),
+    ("Copy image", "复制图片"),
     ("Copy image link", "复制图片链接"),
     ("Save media", "保存媒体"),
     ("Open media in new tab", "在新标签页中打开媒体"),
