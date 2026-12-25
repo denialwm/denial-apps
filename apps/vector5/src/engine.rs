@@ -1,20 +1,24 @@
-//! The Firefox that draws the pages: started with the browser, told what to
-//! open over a Unix socket, one JSON object per line each way. The other end
-//! is browser/denial/content/window.js in our Firefox.
+//! The Firefox that draws the pages: started with the first window, told what
+//! to open over a Unix socket for each, one JSON object per line each way. The
+//! other end is firefox/content/window.js.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use denial_look::Look;
 use denial_look_gpui::Icon;
-use gpui::SharedString;
+use gpui::{Image, SharedString};
 use serde_json::{Value, json};
 
+use crate::carried;
 use crate::picker::{Pick, parse_day};
 use crate::tabs::{Face, Tab, data_directory, site_icon};
 
@@ -25,6 +29,8 @@ pub enum Event {
         url: String,
         /// The extension whose page it is.
         site: Option<String>,
+        /// It is a web app's window, and this is not its website.
+        outside: bool,
         back: bool,
         forward: bool,
     },
@@ -75,8 +81,21 @@ pub enum Event {
         png: Vec<u8>,
         inset: bool,
     },
+    /// A website is to be an app: its name, where it starts and its icon.
+    WebApp {
+        name: String,
+        url: String,
+        png: Vec<u8>,
+    },
     /// The visited websites that go with this text.
     Suggested(String, Vec<Visited>),
+    /// A tab as a pointer carries it, drawn into a file.
+    Carried {
+        tab: i64,
+        path: PathBuf,
+        width: u32,
+        height: u32,
+    },
     /// The browsing data is deleted.
     Cleared,
     /// A page or Firefox asks something, or asks it otherwise.
@@ -87,6 +106,8 @@ pub enum Event {
     Fullscreen(bool),
     /// What a list has in it now.
     List(List, Vec<Entry>),
+    /// The first rows of the list under its button, as they are now.
+    Brief(List, Vec<Entry>),
     /// A list is to be looked at.
     ShowList(List),
     Open {
@@ -108,11 +129,20 @@ pub enum Event {
         available: bool,
         active: bool,
     },
+    /// An extension's popup opened over the page, or closed.
+    Popup(bool),
     /// How large a tab's page is, and whether that was asked for just now.
     Zoomed {
         tab: i64,
         percent: u16,
+        /// Most websites have that size.
+        usual: bool,
         asked: bool,
+    },
+    /// What a tab's page gets of the screen, the camera or the microphone now.
+    Sharing {
+        tab: i64,
+        what: Option<Sharing>,
     },
     /// What is looked for in a tab's page is there `of` times, and the one
     /// shown is the `at`th.
@@ -155,6 +185,8 @@ pub struct Settings {
     /// Strict tracking protection.
     pub strict: bool,
     pub https_only: bool,
+    /// How large websites are that were given no other size, in percent.
+    pub zoom: u64,
     pub version: SharedString,
 }
 
@@ -199,6 +231,8 @@ pub struct Entry {
     pub title: SharedString,
     pub detail: SharedString,
     pub icon: Option<Icon>,
+    /// Its own, in place of that.
+    pub picture: Option<Arc<Image>>,
     /// What stands at its end.
     pub end: Option<Icon>,
     /// How far it is, 0 to 1.
@@ -219,14 +253,34 @@ pub struct Pane {
     pub shown: f32,
 }
 
-/// A website of the history. See content/suggest.js.
+/// A website of the history, or a bookmark. See content/suggest.js.
 #[derive(Clone)]
 pub struct Visited {
     pub url: SharedString,
-    /// Its first page's title, if that is known.
+    pub bookmark: bool,
+    /// The bookmark's title, or that of the website's first page, if it is
+    /// known.
     pub title: SharedString,
     /// Its name and its icon.
     pub face: Face,
+}
+
+/// What a page gets of the device: the most there is to see or hear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sharing {
+    Screen,
+    Camera,
+    Microphone,
+}
+
+impl Sharing {
+    pub fn face(self) -> (&'static str, Icon) {
+        match self {
+            Self::Screen => ("Sharing the screen", Icon::Computer),
+            Self::Camera => ("Using the camera", Icon::Video),
+            Self::Microphone => ("Using the microphone", Icon::Microphone),
+        }
+    }
 }
 
 /// Where an address opens.
@@ -269,6 +323,8 @@ impl Ask {
 #[derive(Clone, Default)]
 pub struct Choice {
     pub label: SharedString,
+    /// What it is now, at its end.
+    pub detail: SharedString,
     pub value: i64,
     pub icon: Option<Icon>,
     /// Over the ones after it, and no choice itself.
@@ -291,14 +347,29 @@ pub struct Answer {
     pub check: bool,
 }
 
-/// Closing it closes Firefox: it leaves when its socket does.
-pub struct Engine {
-    requests: Sender<Value>,
-    directory: PathBuf,
-    /// How many previews were asked for: each has a file of its own.
-    previews: Cell<u64>,
+/// The one Firefox of all our windows. Its last window closes it.
+pub struct Firefox {
+    sockets: Sockets,
+    phone: bool,
+    /// How many windows there were, which numbers them.
+    windows: Cell<u64>,
     /// Closed once Firefox is gone.
     running: async_channel::Receiver<()>,
+    /// The way to each window that is open.
+    engines: RefCell<Vec<Weak<Sender<Value>>>>,
+    /// Kept until it is started.
+    gone: Cell<Option<async_channel::Sender<()>>>,
+}
+
+/// Firefox's window for one of ours. It closes when its socket does.
+pub struct Engine {
+    requests: Rc<Sender<Value>>,
+    /// The name of its window.
+    name: String,
+    /// Where its previews go.
+    previews: PathBuf,
+    /// How many were asked for: each has a file of its own.
+    preview: Cell<u64>,
 }
 
 /// The sockets of this browser, in the session's runtime directory, which is
@@ -326,50 +397,99 @@ impl Sockets {
         self.directory.join("wayland")
     }
 
-    fn control(&self) -> PathBuf {
-        self.directory.join("control")
+    fn control(&self, name: &str) -> PathBuf {
+        self.directory.join(name)
+    }
+}
+
+impl Firefox {
+    /// One whose pages are a `phone`'s or a computer's, on the display at
+    /// `sockets`.
+    pub fn new(sockets: Sockets, phone: bool) -> Self {
+        let (gone, running) = async_channel::bounded(1);
+        Self {
+            sockets,
+            phone,
+            windows: Cell::new(0),
+            running,
+            engines: RefCell::default(),
+            gone: Cell::new(Some(gone)),
+        }
+    }
+
+    /// The name of the next window, for its page and its engine.
+    pub fn name(&self) -> String {
+        let number = self.windows.get() + 1;
+        self.windows.set(number);
+        format!("{}{number}", crate::page::NAME)
+    }
+
+    /// Opens a window of Firefox's, for the web app that starts at `app` if
+    /// that is one. The first starts Firefox, and one that is open has it
+    /// open the next.
+    pub fn open(
+        &self,
+        name: &str,
+        app: Option<&str>,
+        events: async_channel::Sender<Event>,
+    ) -> io::Result<Engine> {
+        let control = self.sockets.control(name);
+        let listener = UnixListener::bind(&control)?;
+        let window = window(&control, self.phone, app);
+        let mut engines = self.engines.borrow_mut();
+        engines.retain(|engine| engine.strong_count() > 0);
+        match (self.gone.take(), engines.iter().find_map(Weak::upgrade)) {
+            (Some(gone), _) => {
+                let mut firefox = launch(&self.sockets, &window)?;
+                std::thread::Builder::new()
+                    .name("firefox".into())
+                    .spawn(move || {
+                        match firefox.wait() {
+                            Ok(status) if status.success() => {}
+                            Ok(status) => eprintln!("vector5: Firefox: {status}"),
+                            Err(error) => eprintln!("vector5: Firefox: {error}"),
+                        }
+                        drop(gone);
+                    })?;
+            }
+            (None, Some(other)) => {
+                let _ = other.send(json!({ "cmd": "window", "text": window }));
+            }
+            (None, None) => return Err(io::Error::other("Firefox has stopped")),
+        }
+        let (requests, wanted) = channel();
+        let running = self.running.clone();
+        std::thread::Builder::new()
+            .name("engine".into())
+            .spawn(move || {
+                if let Err(error) = talk(listener, wanted, &events, &running) {
+                    eprintln!("vector5: Firefox: {error}");
+                }
+                let _ = events.send_blocking(Event::Stopped);
+            })?;
+        let requests = Rc::new(requests);
+        engines.push(Rc::downgrade(&requests));
+        Ok(Engine {
+            requests,
+            name: name.to_owned(),
+            previews: self.sockets.directory.join(format!("{name}-preview")),
+            preview: Cell::new(0),
+        })
+    }
+
+    /// Whether it ran and is gone.
+    pub fn stopped(&self) -> bool {
+        self.running.is_closed()
+    }
+
+    /// Waits until Firefox is gone, which its last window has it go: it writes
+    /// its profile down.
+    pub async fn gone(&self) {
+        let _ = self.running.recv().await;
     }
 }
 
 impl Engine {
-    /// Starts Firefox on the display at `sockets`, its pages a `phone`'s or a
-    /// computer's.
-    pub fn start(
-        sockets: &Sockets,
-        phone: bool,
-        events: async_channel::Sender<Event>,
-    ) -> io::Result<Self> {
-        let listener = UnixListener::bind(sockets.control())?;
-        let firefox = launch(sockets, phone)?;
-        let (requests, wanted) = channel();
-        let (gone, running) = async_channel::bounded(1);
-        std::thread::Builder::new()
-            .name("engine".into())
-            .spawn(move || {
-                if let Err(error) = talk(listener, wanted, &events, firefox) {
-                    eprintln!("vector5: Firefox: {error}");
-                }
-                let _ = events.send_blocking(Event::Stopped);
-                drop(gone);
-            })?;
-        Ok(Self {
-            requests,
-            directory: sockets.directory.clone(),
-            previews: Cell::new(0),
-            running,
-        })
-    }
-
-    /// Has Firefox leave, and waits until it has: it writes its profile down.
-    pub async fn leave(self) {
-        let Self {
-            requests, running, ..
-        } = self;
-        // It leaves as the socket closes, which this does.
-        drop(requests);
-        let _ = running.recv().await;
-    }
-
     /// Opens an address in a tab, or looks the words up. Makes the tab if it
     /// is new.
     pub fn load(&self, tab: &Tab, text: &str) {
@@ -380,6 +500,66 @@ impl Engine {
             "private": tab.private,
             "desktop": tab.desktop,
         }));
+    }
+
+    /// Its window's name, by which others adopt its tabs.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Makes `tab` of the tab `old` of the window named `from`, which loses
+    /// it: its page goes on here as it is.
+    pub fn adopt(&self, tab: &Tab, from: &str, old: i64) {
+        self.send(json!({
+            "cmd": "adopt",
+            "tab": tab.id,
+            "from": from,
+            "old": old,
+            "text": tab.url,
+            "private": tab.private,
+            "desktop": tab.desktop,
+        }));
+    }
+
+    /// Makes `tab`, which is as the tab `old` is and was.
+    pub fn duplicate(&self, tab: &Tab, old: i64) {
+        self.send(json!({
+            "cmd": "duplicate",
+            "tab": tab.id,
+            "old": old,
+            "text": tab.url,
+            "private": tab.private,
+            "desktop": tab.desktop,
+        }));
+    }
+
+    /// Has a tab drawn as a pointer carries it: `Event::Carried`.
+    pub fn draw_carried(&self, tab: &Tab, look: &Look, font: &str, scale: f32) {
+        let hex = |color: u32| format!("#{color:06x}");
+        let icon = tab.icon.as_ref().map(|icon| STANDARD.encode(icon.bytes()));
+        self.send(json!({
+            "cmd": "dragPicture",
+            "tab": tab.id,
+            "path": self.picture_path(),
+            "scale": scale,
+            "across": carried::ACROSS,
+            "head": carried::HEAD,
+            "high": carried::HIGH,
+            "radius": carried::RADIUS,
+            "name": tab.name().as_ref(),
+            "icon": icon,
+            "font": font,
+            "back": hex(look.palette.raised),
+            "fore": hex(look.palette.foreground),
+            "line": hex(look.palette.separator),
+        }));
+    }
+
+    /// A file of its own for one more picture.
+    fn picture_path(&self) -> PathBuf {
+        let number = self.preview.get();
+        self.preview.set(number + 1);
+        self.previews.with_added_extension(number.to_string())
     }
 
     /// Has a tab ask for the pages of a computer, or of a phone.
@@ -417,9 +597,7 @@ impl Engine {
 
     /// Asks for `Event::Preview`, at `scale` of the screen's resolution.
     pub fn preview(&self, tab: i64, scale: f32) {
-        let number = self.previews.get();
-        self.previews.set(number + 1);
-        let path = self.directory.join(format!("preview-{number}"));
+        let path = self.picture_path();
         self.send(json!({ "cmd": "preview", "tab": tab, "path": path, "scale": scale }));
     }
 
@@ -485,13 +663,25 @@ impl Engine {
         self.send(json!({ "cmd": "removeEngine", "name": name }));
     }
 
+    /// Follows the first rows of a list, so many of them: `Event::Brief`. None is
+    /// followed after 0.
+    pub fn brief(&self, list: Option<List>, most: usize) {
+        self.send(json!({ "cmd": "brief", "list": list.map(List::name), "most": most }));
+    }
+
+    /// A tap on one of those, as `row`.
+    pub fn brief_row(&self, id: i64, end: bool) {
+        let action = if end { "end" } else { "open" };
+        self.send(json!({ "cmd": "row", "id": id, "action": action, "brief": true }));
+    }
+
     /// Shows a list with `text` in its rows, and follows it: `Event::List`.
     /// None is followed after `None`.
     pub fn list(&self, list: Option<List>, text: &str) {
         self.send(json!({ "cmd": "list", "list": list.map(List::name), "text": text }));
     }
 
-    /// Asks for the visited websites that go with `text`:
+    /// Asks for the visited websites and the bookmarks that go with `text`:
     /// `Event::Suggested`.
     pub fn suggest(&self, text: &str) {
         self.send(json!({ "cmd": "suggest", "text": text }));
@@ -507,10 +697,21 @@ impl Engine {
         self.send(json!({ "cmd": "siteIcon", "text": url }));
     }
 
+    /// Asks what a tab's page is called as a web app, under `title`:
+    /// `Event::WebApp`.
+    pub fn web_app(&self, tab: i64, title: &str) {
+        self.send(json!({ "cmd": "webApp", "tab": tab, "text": title }));
+    }
+
     /// A tap on a row of the list, or on what is at its end.
     pub fn row(&self, id: i64, end: bool) {
         let action = if end { "end" } else { "open" };
         self.send(json!({ "cmd": "row", "id": id, "action": action }));
+    }
+
+    /// Shows what there is to know and to decide about a tab's website.
+    pub fn site(&self, tab: i64) {
+        self.send(json!({ "cmd": "site", "tab": tab }));
     }
 
     /// Makes a tab's page a bookmark, or none any more.
@@ -541,6 +742,11 @@ impl Engine {
     /// Toggles Picture-in-Picture for a tab's video.
     pub fn pip(&self, tab: i64) {
         self.send(json!({ "cmd": "pip", "tab": tab }));
+    }
+
+    /// Closes the open extension popup, if any.
+    pub fn close_popup(&self) {
+        self.send(json!({ "cmd": "closePopup" }));
     }
 
     pub fn answer(&self, id: i64, answer: Answer) {
@@ -575,24 +781,29 @@ fn program() -> io::Result<PathBuf> {
         .join("firefox/firefox"))
 }
 
-/// The window of ours that Firefox opens. See content/window.js.
-fn window(control: &Path, phone: bool) -> String {
-    let control: String = control
-        .as_os_str()
-        .as_encoded_bytes()
-        .iter()
+/// `text` as a part of an address.
+fn encoded(text: &[u8]) -> String {
+    text.iter()
         .map(|byte| match byte {
             b'/' | b'-' | b'.' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => {
                 char::from(*byte).into()
             }
             _ => format!("%{byte:02X}"),
         })
-        .collect();
-    let phone = if phone { "&phone" } else { "" };
-    format!("chrome://denial/content/window.xhtml?control={control}{phone}")
+        .collect()
 }
 
-fn launch(sockets: &Sockets, phone: bool) -> io::Result<Child> {
+/// The window of ours that Firefox opens. See content/window.js.
+fn window(control: &Path, phone: bool, app: Option<&str>) -> String {
+    let control = encoded(control.as_os_str().as_encoded_bytes());
+    let phone = if phone { "&phone" } else { "" };
+    let app = app.map_or(String::new(), |url| {
+        format!("&app={}", encoded(url.as_bytes()))
+    });
+    format!("chrome://denial/content/window.xhtml?control={control}{phone}{app}")
+}
+
+fn launch(sockets: &Sockets, window: &str) -> io::Result<Child> {
     let profile = data_directory()?.join("profile");
     std::fs::create_dir_all(&profile)?;
     let program = program()?;
@@ -615,7 +826,7 @@ fn launch(sockets: &Sockets, phone: bool) -> io::Result<Child> {
         .arg("--profile")
         .arg(profile)
         .arg("--chrome")
-        .arg(window(&sockets.control(), phone));
+        .arg(window);
     command
         .env("WAYLAND_DISPLAY", sockets.display())
         .env("GDK_BACKEND", "wayland")
@@ -637,7 +848,7 @@ fn talk(
     listener: UnixListener,
     wanted: Receiver<Value>,
     events: &async_channel::Sender<Event>,
-    mut firefox: Child,
+    running: &async_channel::Receiver<()>,
 ) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let stream = loop {
@@ -646,10 +857,8 @@ fn talk(
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(error),
         }
-        if let Some(status) = firefox.try_wait()? {
-            return Err(io::Error::other(format!(
-                "left before it was ready: {status}"
-            )));
+        if running.is_closed() {
+            return Err(io::Error::other("left before it was ready"));
         }
         let wait = rustix::event::Timespec {
             tv_sec: 0,
@@ -671,7 +880,7 @@ fn talk(
                     return;
                 }
             }
-            // The browser is closing.
+            // Our window is closing.
             let _ = output.shutdown(std::net::Shutdown::Both);
         })?;
     for line in BufReader::new(stream).lines() {
@@ -682,7 +891,6 @@ fn talk(
             break;
         }
     }
-    let _ = firefox.wait();
     Ok(())
 }
 
@@ -696,10 +904,17 @@ fn parse(line: &str) -> Option<Event> {
             tab: tab()?,
             url: text("url")?,
             site: text("site"),
+            outside: value["outside"] == true,
             back: on("back")?,
             forward: on("forward")?,
         },
         "preview" => Event::Preview {
+            tab: tab()?,
+            path: text("path")?.into(),
+            width: value["width"].as_u64()?.try_into().ok()?,
+            height: value["height"].as_u64()?.try_into().ok()?,
+        },
+        "dragPicture" => Event::Carried {
             tab: tab()?,
             path: text("path")?.into(),
             width: value["width"].as_u64()?.try_into().ok()?,
@@ -753,6 +968,7 @@ fn parse(line: &str) -> Option<Event> {
             engine: text("engine")?.into(),
             strict: on("strict")?,
             https_only: on("httpsOnly")?,
+            zoom: value["zoom"].as_u64()?,
             version: text("version")?.into(),
         }),
         "searched" => Event::Searched(text("text")?),
@@ -769,11 +985,20 @@ fn parse(line: &str) -> Option<Event> {
             png: STANDARD.decode(value["png"].as_str()?).ok()?,
             inset: on("inset")?,
         },
+        "webApp" => Event::WebApp {
+            name: text("name")?,
+            url: text("url")?,
+            png: STANDARD.decode(value["png"].as_str()?).ok()?,
+        },
         "cleared" => Event::Cleared,
         "ask" => Event::Ask(Box::new(parse_ask(&value)?)),
         "fullscreen" => Event::Fullscreen(on("on")?),
         "unask" => Event::Unask(value["id"].as_i64()?),
         "list" => Event::List(
+            List::from(&value["list"])?,
+            value["rows"].as_array()?.iter().map(parse_entry).collect(),
+        ),
+        "brief" => Event::Brief(
             List::from(&value["list"])?,
             value["rows"].as_array()?.iter().map(parse_entry).collect(),
         ),
@@ -797,10 +1022,21 @@ fn parse(line: &str) -> Option<Event> {
             available: on("available")?,
             active: on("active")?,
         },
+        "popup" => Event::Popup(on("open")?),
         "zoom" => Event::Zoomed {
             tab: tab()?,
             percent: value["percent"].as_u64()?.try_into().ok()?,
+            usual: on("usual")?,
             asked: on("asked")?,
+        },
+        "sharing" => Event::Sharing {
+            tab: tab()?,
+            what: match value["what"].as_str() {
+                Some("screen") => Some(Sharing::Screen),
+                Some("camera") => Some(Sharing::Camera),
+                Some(_) => Some(Sharing::Microphone),
+                None => None,
+            },
         },
         "found" => Event::Found {
             tab: tab()?,
@@ -820,12 +1056,15 @@ fn shared(value: &Value) -> SharedString {
     value.as_str().unwrap_or_default().to_owned().into()
 }
 
+fn parse_png(png: &Value) -> Option<Vec<u8>> {
+    STANDARD.decode(png.as_str()?).ok()
+}
+
 fn parse_visited(site: &Value) -> Visited {
-    let png = site["png"]
-        .as_str()
-        .and_then(|png| STANDARD.decode(png).ok());
+    let png = parse_png(&site["png"]);
     Visited {
         url: shared(&site["url"]),
+        bookmark: site["bookmark"] == true,
         title: shared(&site["title"]),
         face: Face {
             host: shared(&site["host"]),
@@ -839,7 +1078,9 @@ fn parse_visited(site: &Value) -> Visited {
 fn parse_icon(name: &Value) -> Option<Icon> {
     Some(match name.as_str()? {
         "back" => Icon::Back,
+        "bell" => Icon::Bell,
         "block" => Icon::Block,
+        "camera" => Icon::Video,
         "close" => Icon::Close,
         "copy" => Icon::Copy,
         "cut" => Icon::Cut,
@@ -847,6 +1088,8 @@ fn parse_icon(name: &Value) -> Option<Icon> {
         "extension" => Icon::Extension,
         "file" => Icon::File,
         "list" => Icon::List,
+        "location" => Icon::Location,
+        "microphone" => Icon::Microphone,
         "paste" => Icon::Paste,
         "forward" => Icon::Chevron,
         "image" => Icon::Photos,
@@ -864,10 +1107,14 @@ fn parse_icon(name: &Value) -> Option<Icon> {
         "search" => Icon::Search,
         "retry" => Icon::Retry,
         "save" => Icon::Update,
+        "screen" => Icon::Computer,
         "send" => Icon::Send,
         "settings" => Icon::Settings,
         "share" => Icon::Share,
+        "shield" => Icon::Shield,
+        "speaker" => Icon::Speaker,
         "star" => Icon::Star,
+        "window" => Icon::ExternalLink,
         _ => return None,
     })
 }
@@ -878,6 +1125,7 @@ fn parse_entry(row: &Value) -> Entry {
         title: shared(&row["title"]),
         detail: shared(&row["detail"]),
         icon: parse_icon(&row["icon"]),
+        picture: parse_png(&row["png"]).map(site_icon),
         end: parse_icon(&row["end"]),
         progress: row["progress"].as_f64().map(|at| at as f32),
         heading: row["heading"] == true,
@@ -895,6 +1143,7 @@ fn parse_ask(value: &Value) -> Option<Ask> {
         options: list("options")
             .map(|option| Choice {
                 label: text(&option["label"]),
+                detail: text(&option["detail"]),
                 value: option["value"].as_i64().unwrap_or(-1),
                 icon: parse_icon(&option["icon"]),
                 heading: option["heading"] == true,
@@ -939,17 +1188,21 @@ mod tests {
 
     #[test]
     fn firefox_opens_our_window() {
-        let window = |path: &str, phone| window(Path::new(path), phone);
+        let window = |path: &str, phone| window(Path::new(path), phone, None);
         let ours = "chrome://denial/content/window.xhtml?control=";
         assert_eq!(window("/run/a-b/c", false), format!("{ours}/run/a-b/c"));
         assert_eq!(window("/a b&", true), format!("{ours}/a%20b%26&phone"));
+        assert_eq!(
+            super::window(Path::new("/c"), true, Some("https://a.b/?c=d&e")),
+            format!("{ours}/c&phone&app=https%3A//a.b/%3Fc%3Dd%26e")
+        );
     }
 
     #[test]
     fn reads_what_firefox_says() {
         assert!(matches!(
             parse(r#"{"event":"location","tab":1,"url":"https://a.b/","back":true,"forward":false}"#),
-            Some(Event::Location { tab: 1, url, back: true, forward: false, site: None }) if url == "https://a.b/"
+            Some(Event::Location { tab: 1, url, back: true, forward: false, site: None, outside: false }) if url == "https://a.b/"
         ));
         assert!(matches!(
             parse(r#"{"event":"opened","tab":-1,"from":null}"#),
@@ -963,9 +1216,9 @@ mod tests {
         assert!(matches!(
             parse(
                 r#"{"event":"settings","engines":["A",{"name":"B","url":"https://b.c/?q=%s"}],
-                "engine":"B","strict":false,"httpsOnly":true,"version":"1.0"}"#
+                "engine":"B","strict":false,"httpsOnly":true,"zoom":110,"version":"1.0"}"#
             ),
-            Some(Event::Settings(Settings { engines, engine, https_only: true, .. }))
+            Some(Event::Settings(Settings { engines, engine, https_only: true, zoom: 110, .. }))
                 if engines.len() == 2
                     && engines[0].name == "A"
                     && engines[0].url.is_none()
@@ -1005,6 +1258,10 @@ mod tests {
                 available: true,
                 active: false
             })
+        ));
+        assert!(matches!(
+            parse(r#"{"event":"popup","open":true}"#),
+            Some(Event::Popup(true))
         ));
         assert!(parse(r#"{"event":"loading","on":false}"#).is_none());
         assert!(parse("nonsense").is_none());

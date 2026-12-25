@@ -31,26 +31,28 @@ use denial_look_gpui::{
     say, solid,
 };
 use denial_look_gpui::{grid_rows, list_state, motion};
-use futures_lite::future;
 use gpui::{
-    AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent, Entity,
-    FocusHandle, Focusable, Font, FontWeight, HitboxBehavior, ListState, LongPressEvent,
-    MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, RenderImage, ScrollHandle,
-    SharedString, Stateful, StyleRefinement, Subscription, Task, TouchDragEvent, TouchPhase,
-    WeakEntity, Window, WindowBackgroundAppearance, WindowHandle, actions, canvas, div, prelude::*,
-    px,
+    AnyElement, AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Div,
+    DragMoveEvent, Entity, FocusHandle, Focusable, Font, FontWeight, HitboxBehavior, ListState,
+    LongPressEvent, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, RenderImage,
+    ScrollHandle, SharedString, Stateful, StyleRefinement, Subscription, Task, TouchDragEvent,
+    TouchPhase, WeakEntity, Window, WindowBackgroundAppearance, WindowHandle, actions, canvas, div,
+    prelude::*, px,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
+use crate::alive::{self, Count, Swap};
+use crate::carried::Carried;
+use crate::closed::{self, Closed};
 use crate::default;
-use crate::engine::{Ask, Engine, Event, How, List, Pane, Settings, Sockets, Visited};
+use crate::engine::{Ask, Engine, Entry, Event, How, List, Pane, Settings, Visited};
 use crate::find::Find;
 use crate::hero::{self, CardPlace, Hero};
 use crate::home::{self, COLUMN, DeskTile, Dragged, Grid};
 use crate::hover;
 use crate::lists::Listed;
 use crate::menu::{self, Choice, Menu};
-use crate::notice::{self, Act, Notice};
+use crate::notice::{self, Act, Notice, NoticeState};
 use crate::page::{Page, Rect};
 use crate::preview;
 use crate::searches::{self, Searches};
@@ -60,9 +62,11 @@ use crate::shuffle::{self, Shuffle, Slot};
 use crate::sites::{self, Site, SiteIcon};
 use crate::slide::Slide;
 use crate::strip::Strip;
-use crate::tabs::{self, Tab};
+use crate::tabs::{self, Screen, Tab};
 use crate::tray::{Offer, Tray};
-use crate::wide::Load;
+use crate::web_app::WebApp;
+use crate::wide::{self, Load};
+use crate::windows::{Shared, Windows};
 
 actions!(browser, [Back, Escape]);
 
@@ -95,12 +99,9 @@ pub(crate) const UNFROSTED: f32 = 0.97;
 const SMOKE: f32 = 0.5;
 const FROST: u64 = 140;
 
-/// How long Firefox may take to leave.
-const LEAVE_WITHIN: Duration = Duration::from_secs(5);
-/// How many closed tabs can be brought back.
-const CLOSED: usize = 20;
-/// How long the tabs may change before they are written down.
-const SAVE_AFTER: Duration = Duration::from_millis(500);
+/// How many rows of a list its button shows.
+const DOWNLOADS: usize = 6;
+const EXTENSIONS: usize = 12;
 /// Wait briefly at launch before decoding saved tab previews in the background
 /// so startup and first page paint stay uncontested.
 const PREVIEW_START_DELAY: Duration = Duration::from_millis(400);
@@ -132,8 +133,12 @@ struct Frost {
 }
 
 pub struct Browser {
+    /// The web app whose window this is; none in the browser's own.
+    pub(crate) app: Option<Rc<WebApp>>,
+    /// The one that was added last.
+    pub(crate) added: Option<String>,
     pub(crate) look: Rc<Look>,
-    font: Font,
+    pub(crate) font: Font,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) search: gpui::Entity<TextInput>,
     /// The search has the keyboard, or had it as the home was left.
@@ -210,6 +215,14 @@ pub struct Browser {
     drop_slide: bool,
     /// The home came to the screen.
     arrived: Tween,
+    /// It makes room for a page, on a phone.
+    leaves: Option<Tween>,
+    /// What stands for a page that is not there yet comes.
+    pub(crate) waits: Option<Tween>,
+    /// What goes with what is typed was there, in place of the shortcuts.
+    suggested: bool,
+    /// The bar's row came, from the right (1) or the left (-1).
+    turned: (Tween, f32),
     /// The cards make room, or take it.
     pub(crate) shuffle: Option<Shuffle>,
     /// How far the bar went for the page: 0 it is there, 1 it is gone.
@@ -220,9 +233,12 @@ pub struct Browser {
     /// What is said at the bottom, and what takes it away.
     notice: Option<OpenNotice>,
     notice_goes: Task<()>,
-    /// The tabs that were closed, with their place, the last one last.
-    closed: Vec<(usize, Tab)>,
+    pub(crate) closed: Closed,
     pub(crate) listed: Option<Listed>,
+    /// The lists of the other tabs.
+    pub(crate) lists: Vec<Listed>,
+    /// The list whose first rows show in the menu, or are about to.
+    brief: Option<List>,
     pub(crate) find: Option<Find>,
     next_tab: i64,
     pub(crate) tab_list: ListState,
@@ -241,36 +257,43 @@ pub struct Browser {
     pub(crate) asks: Vec<Ask>,
     pub(crate) sheet: Option<Sheet>,
     /// Why there are no pages, once there are none.
-    failure: Option<SharedString>,
+    pub(crate) failure: Option<SharedString>,
     page: Option<Page>,
     pub(crate) engine: Option<Engine>,
+    /// What the page and the engine are of.
+    shared: Option<Shared>,
     pub(crate) status_top: f32,
     keyboard: Keyboard,
     /// The page has the whole screen, without the bar.
     fullscreen: bool,
+    /// An extension's popup is floating over the page or home.
+    extension_popup: bool,
+    /// Where the page currently sits in logical pixels while shown (whether
+    /// over or under GPUI), for positioning Firefox blur panes under popups.
+    page_place: Option<Bounds<gpui::Pixels>>,
     /// The window has room for what `wide` puts in it.
     pub(crate) wide: bool,
     /// Its pages are a phone's.
     pub(crate) phone: bool,
     /// The tabs of a wide window's bar.
     pub(crate) strip: Strip,
+    /// The one of them that is dragged out of the window.
+    pub(crate) carried: Option<Carried>,
     /// Its line while a page loads.
     pub(crate) load: Option<Load>,
     /// How much its address is typed in: 0 not, 1 it is.
     pub(crate) typed: Spring,
-    saving: Task<()>,
     _settings: Task<()>,
     _events: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
-/// A notice popup that is currently open or animating out.
+/// An active notice, drawn inline over GPUI screens or in a popup over Firefox.
 struct OpenNotice {
-    window: WindowHandle<Notice>,
-    act: Act,
-    leaving: bool,
+    state: Entity<NoticeState>,
+    popup: Option<WindowHandle<Notice>>,
     layout: notice::Layout,
-    desk: bool,
+    opening: bool,
 }
 
 /// The on-screen keyboard, which Denial tells the height of: what is at the
@@ -344,8 +367,26 @@ pub(crate) fn load_look() -> Look {
     look
 }
 
+/// What a new window opens with.
+#[derive(Default)]
+pub struct Content {
+    /// Those of the last time.
+    pub tabs: Vec<Tab>,
+    /// A tab of the window Firefox knows by this name.
+    pub moved: Option<(Tab, String)>,
+    /// Opened in an empty tab, if there is one.
+    pub address: String,
+    pub private: bool,
+}
+
 impl Browser {
-    pub fn new(address: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The window of `app`, or one of the browser's, with `content` in it.
+    pub fn new(
+        app: Option<Rc<WebApp>>,
+        content: Content,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let look = Rc::new(load_look());
         let font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
         let search = cx.new(|cx| TextInput::new(say("Search or enter address"), &look, 1, cx));
@@ -378,6 +419,11 @@ impl Browser {
                 }
             }),
             cx.observe_window_bounds(window, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    Windows::used(cx.entity_id(), cx);
+                }
+            }),
         ];
         if window.handle_keyboard_inset() {
             subscriptions.push(cx.observe_keyboard_inset(window, |this, window, cx| {
@@ -394,10 +440,23 @@ impl Browser {
             denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
         subscriptions.extend(insets);
         let (events, received) = async_channel::unbounded();
-        // An empty tab to start in, after those of the last time.
-        let mut tabs = tabs::load();
+        let Content {
+            mut tabs,
+            moved,
+            address,
+            private,
+        } = content;
         let current = tabs.len() as i64 + 1;
-        tabs.push(Tab::new(current, ""));
+        // Without another window's tab, an empty one to start in.
+        let from = moved.map(|(mut tab, from)| {
+            let old = std::mem::replace(&mut tab.id, current);
+            tab.opener = None;
+            tabs.push(tab);
+            (from, old)
+        });
+        if from.is_none() {
+            tabs.push(Tab::new(current, ""));
+        }
         let keys: Vec<_> = tabs.iter().map(|tab| (tab.id, tab.key)).collect();
         let columns = Self::columns(window);
         let keyboard = Keyboard {
@@ -419,21 +478,30 @@ impl Browser {
             }
         });
         let mut browser = Self {
+            app,
+            added: None,
             tray: None,
             frost: None,
             slide: None,
             drop_slide: false,
             arrived: look.tween(home::ARRIVES),
+            leaves: None,
+            waits: None,
+            suggested: false,
+            turned: (look.tween(0), 1.0),
             shuffle: None,
             away: look.spring(springs::SETTLE, 0.0),
             dialog: look.spring(springs::SETTLE, 0.0),
             grown: false,
             strip: Strip::new(&look),
+            carried: None,
             load: None,
             typed: look.spring(springs::SNAPPY, 0.0),
             look,
             keyboard,
             fullscreen: false,
+            extension_popup: false,
+            page_place: None,
             wide: Self::is_wide(window),
             phone: is_phone(),
             font,
@@ -477,8 +545,10 @@ impl Browser {
             under: None,
             notice: None,
             notice_goes: Task::ready(()),
-            closed: Vec::new(),
+            closed: Closed::load(),
             listed: None,
+            lists: Vec::new(),
+            brief: None,
             find: None,
             next_tab: current + 1,
             tab_list: list_state(grid_rows(tabs.len(), columns)),
@@ -496,8 +566,8 @@ impl Browser {
             failure: None,
             page: None,
             engine: None,
+            shared: None,
             status_top,
-            saving: Task::ready(()),
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
             _events: cx.spawn_in(window, async move |this, cx| {
                 while let Ok(event) = received.recv().await {
@@ -509,12 +579,28 @@ impl Browser {
             }),
             _subscriptions: subscriptions,
         };
-        browser.schedule_previews(cx);
-        if let Err(error) = browser.start(events, window) {
+        let first = match &browser.app {
+            Some(app) => app.url.clone(),
+            None => {
+                browser.schedule_previews(cx);
+                address
+            }
+        };
+        if let Err(error) = browser.start(events, window, cx) {
             eprintln!("vector5: {error}");
             browser.failure = Some(error.to_string().into());
-        } else if !address.is_empty() {
-            browser.open(address, window, cx);
+        } else if let Some((from, old)) = from {
+            if let (Some(engine), Some(tab)) = (&browser.engine, browser.tabs.last())
+                && tab.live
+            {
+                engine.adopt(tab, &from, old);
+            }
+            browser.select(current, window, cx);
+        } else if !first.is_empty() {
+            if let Some(tab) = browser.tabs.last_mut() {
+                tab.private = private;
+            }
+            browser.open(&first, window, cx);
         }
         browser
     }
@@ -523,6 +609,7 @@ impl Browser {
     pub fn open_from_outside(
         &mut self,
         address: &str,
+        private: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -530,9 +617,12 @@ impl Browser {
         self.close_menu(cx);
         let empty = self
             .current_tab()
-            .is_some_and(|tab| tab.url.is_empty() && !tab.private);
+            .is_some_and(|tab| tab.is_empty() && !tab.private && !private);
         if !empty {
             self.add_tab();
+            if let Some(tab) = self.tabs.last_mut() {
+                tab.private = private;
+            }
             self.tabs_changed(cx);
         }
         self.open(address, window, cx);
@@ -541,9 +631,7 @@ impl Browser {
     /// Prunes stale preview files immediately and decodes saved tab previews
     /// after a short startup grace period (or immediately when Tabs opens).
     fn schedule_previews(&mut self, cx: &mut Context<Self>) {
-        let keys: Vec<_> = self.pending_previews.iter().map(|(_, key)| *key).collect();
-        cx.background_spawn(async move { preview::keep_only(&keys) })
-            .detach();
+        Windows::prune_previews(cx);
         if self.pending_previews.is_empty() {
             return;
         }
@@ -624,6 +712,11 @@ impl Browser {
 
     /// Writes the current search history snapshot on a background thread.
     pub(crate) fn save_searches(&self, cx: &mut Context<Self>) {
+        let searches = self.searches.clone();
+        Windows::share(cx, move |other, cx| {
+            other.searches = searches.clone();
+            cx.notify();
+        });
         let saved = self.searches.snapshot();
         cx.background_spawn(async move { searches::write_snapshot(saved) })
             .detach();
@@ -634,6 +727,7 @@ impl Browser {
         &mut self,
         events: async_channel::Sender<Event>,
         window: &mut Window,
+        cx: &mut App,
     ) -> std::io::Result<()> {
         let other = || std::io::Error::other("the browser needs Wayland");
         let display = match HasDisplayHandle::display_handle(window)
@@ -650,41 +744,49 @@ impl Browser {
             RawWindowHandle::Wayland(handle) => handle.surface.as_ptr(),
             _ => return Err(other()),
         };
-        let sockets = Sockets::new()?;
+        let shared = unsafe { Windows::shared(display, self.phone, cx) }?;
+        let name = shared.firefox.name();
         // The page leaves the window before the window closes: see `close`.
-        self.page = Some(unsafe {
-            Page::new(
-                display,
-                surface,
-                &sockets.display(),
-                self.page_rect(window),
-                !self.phone,
-            )
-        }?);
-        self.engine = Some(Engine::start(&sockets, self.phone, events)?);
+        let page = unsafe { shared.screen.page(surface, &name, self.page_rect(window)) }?;
+        self.page = Some(page);
+        let app = self.app.as_ref().map(|app| app.url.as_str());
+        self.engine = Some(shared.firefox.open(&name, app, events)?);
+        self.shared = Some(shared);
         Ok(())
     }
 
-    /// Takes the page out of the window, which closes, and quits once Firefox
-    /// has left: without the page's display it would crash.
+    pub fn id(&self) -> gpui::EntityId {
+        self.me.entity_id()
+    }
+
+    /// Whether Firefox is gone, and no page of this window comes back.
+    pub fn stopped(&self) -> bool {
+        self.engine.is_none()
+    }
+
+    /// Takes the page out of the window, which closes.
     pub fn close(&mut self, cx: &mut App) {
-        self.saving = Task::ready(());
-        tabs::save(&tabs::saved(&self.tabs));
-        self.save_shortcuts_now();
-        let engine = self.engine.take();
+        Windows::drop_carry(self.id(), cx);
+        if self.app.is_none() {
+            // One without a Firefox has another in its place already.
+            if !self.stopped() {
+                self.pass_closed(cx);
+            }
+            Windows::save_closing(self, cx);
+            self.save_shortcuts_now();
+        }
+        if let Some(open) = self.notice.take()
+            && let Some(popup) = open.popup
+        {
+            let _ = popup.update(cx, |_, window, _| window.remove_window());
+        }
+        self.engine = None;
         let mut page = self.page.take();
         if let Some(page) = &mut page {
             page.show(false);
         }
-        cx.spawn(async move |cx| {
-            if let Some(engine) = engine {
-                let late = cx.background_executor().timer(LEAVE_WITHIN);
-                future::or(engine.leave(), late).await;
-            }
-            drop(page);
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
+        self.shared = None;
+        Windows::closed(self.id(), page, cx);
     }
 
     /// Takes Denial's look afresh whenever its settings change.
@@ -702,6 +804,15 @@ impl Browser {
                 view.font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
                 view.search.update(cx, |input, cx| input.restyle(&look, cx));
                 view.look = Rc::new(look);
+                if let Some(open) = &view.notice {
+                    let look = view.look.clone();
+                    let font = view.font.clone();
+                    open.state
+                        .update(cx, |state, cx| state.restyle(look, font, cx));
+                    if let Some(popup) = open.popup {
+                        let _ = popup.update(cx, |_, _, cx| cx.notify());
+                    }
+                }
                 view.reset_bar();
                 cx.notify();
             });
@@ -717,11 +828,12 @@ impl Browser {
                 tab,
                 url,
                 site,
+                outside,
                 back,
                 forward,
             } => {
                 let was_wait = self.wait;
-                let Some(at) = self.tab_mut(tab) else {
+                let Some(at) = self.told_of(tab) else {
                     return;
                 };
                 let was_host = at.host.clone();
@@ -731,19 +843,21 @@ impl Browser {
                     at.host = site.into();
                     at.secure = true;
                 }
+                let same_side = at.outside == outside;
+                at.outside = outside;
                 at.can_go_back = back;
                 at.can_go_forward = forward;
-                let bar_same = at.host == was_host && at.secure == was_secure;
+                let bar_same = at.host == was_host && at.secure == was_secure && same_side;
                 self.save_soon(cx);
                 // There is something of it to show.
                 self.seen(tab);
-                if !self.wide && matches!(self.view, View::Page | View::Home) && self.hero.is_none()
+                if !self.wide
+                    && matches!(self.view, View::Page | View::Home)
+                    && self.hero.is_none()
+                    && (tab != self.current
+                        || (self.view == View::Page && was_wait == self.wait && bar_same))
                 {
-                    if tab != self.current
-                        || (self.view == View::Page && was_wait == self.wait && bar_same)
-                    {
-                        return;
-                    }
+                    return;
                 }
             }
             Event::Preview {
@@ -752,8 +866,14 @@ impl Browser {
                 width,
                 height,
             } => return self.take_preview(tab, path, width, height, cx),
+            Event::Carried {
+                tab,
+                path,
+                width,
+                height,
+            } => return self.take_carried(tab, path, (width, height), window, cx),
             Event::Title { tab, title } => {
-                let Some(at) = self.tab_mut(tab) else {
+                let Some(at) = self.told_of(tab) else {
                     return;
                 };
                 if title.is_empty() || at.title == title {
@@ -768,7 +888,7 @@ impl Browser {
                 }
             }
             Event::Loading { tab, on } => {
-                let Some(at) = self.tab_mut(tab) else {
+                let Some(at) = self.told_of(tab) else {
                     return;
                 };
                 if at.loading == on {
@@ -800,11 +920,14 @@ impl Browser {
                 return;
             }
             Event::Icon { tab, png } => {
-                let Some(at) = self.tab_mut(tab) else {
+                let Some(at) = self.told_of(tab) else {
                     return;
                 };
-                let host = at.host.clone();
                 at.icon = Some(tabs::site_icon(png.clone()));
+                let host = at.host.clone();
+                if self.app.is_some() {
+                    return;
+                }
                 let icon = SiteIcon::new(png, true);
                 self.take_site_icon(|site| site.is_at(&host), icon, cx);
                 self.save_soon(cx);
@@ -823,7 +946,7 @@ impl Browser {
                 let mut opened = Tab::new(tab, "");
                 opened.popup = popup;
                 opened.private = from
-                    .and_then(|from| self.tab(from))
+                    .and_then(|from| self.told_of(from))
                     .is_some_and(|tab| tab.private);
                 opened.live = true;
                 opened.at_home = false;
@@ -833,7 +956,10 @@ impl Browser {
                     .map_or(self.tabs.len(), |at| at + 1);
                 self.tabs.insert(after, opened);
                 self.tabs_changed(cx);
-                if !behind && self.view == View::Page && Some(self.current) == from {
+                // An app has no other way to a tab.
+                let shows = self.app.is_some()
+                    || (!behind && self.view == View::Page && Some(self.current) == from);
+                if shows {
                     self.ask_picture();
                     self.select(tab, window, cx);
                 }
@@ -847,10 +973,15 @@ impl Browser {
                 window.activate_window();
             }
             Event::Closed(tab) => {
+                self.lose_carried(tab, window);
+                if let Some(at) = self.told_of(tab) {
+                    // Should it come back, its page loads again.
+                    at.live = false;
+                }
                 self.drop_tab(tab, window, cx);
             }
             Event::Gone(tab) => {
-                let Some(at) = self.tab_mut(tab) else {
+                let Some(at) = self.told_of(tab) else {
                     return;
                 };
                 at.live = false;
@@ -858,7 +989,8 @@ impl Browser {
                 at.pip = false;
                 at.pip_available = false;
                 if self.current == tab && self.view == View::Page {
-                    self.go(View::Tabs, cx);
+                    let app = self.app.is_some();
+                    self.go(if app { View::Home } else { View::Tabs }, cx);
                 }
             }
             Event::Settings(settings) => {
@@ -912,7 +1044,14 @@ impl Browser {
             }
             Event::Unask(id) => self.asks.retain(|ask| ask.id != id),
             Event::List(list, rows) => self.take_list(list, rows),
-            Event::ShowList(list) => self.open_list(list, window, cx),
+            Event::Brief(list, rows) => return self.take_brief(list, rows, cx),
+            Event::ShowList(list) => self.open_screen(Screen::List(list), window, cx),
+            Event::Open { url, how } if self.app.is_some() => {
+                self.open_in_browser(url, how == How::Private, cx);
+            }
+            Event::WebApp { name, url, png } => {
+                return self.take_web_app(name, url, png, window, cx);
+            }
             Event::Open { url, how } => match how {
                 How::Here => {
                     let tab = self.current_tab();
@@ -935,7 +1074,7 @@ impl Browser {
                 }
             }
             Event::Starred { tab, on } => {
-                if let Some(tab) = self.tab_mut(tab) {
+                if let Some(tab) = self.told_of(tab) {
                     tab.starred = on;
                 }
                 return;
@@ -957,19 +1096,54 @@ impl Browser {
                     return;
                 }
             }
+            Event::Popup(open) => {
+                self.extension_popup = open;
+                if open {
+                    self.leave_brief();
+                    self.menu = None;
+                    self.close_tray(cx);
+                    if let Some(find) = self.find.take()
+                        && let Some(engine) = &self.engine
+                    {
+                        engine.find(find.tab, "", false);
+                    }
+                    self.editing = false;
+                    let leave_view = match self.view {
+                        View::Tabs => true,
+                        View::List | View::Settings => !self.has_screen_tabs(),
+                        View::Home | View::Page => false,
+                    };
+                    if leave_view {
+                        let old = self.hero.take().and_then(|hero| hero.picture);
+                        self.release_image(old, Some(window), cx);
+                        if self.current_tab().is_some_and(|tab| tab.at_home) {
+                            self.go(View::Home, cx);
+                        } else {
+                            self.select(self.current, window, cx);
+                        }
+                    } else {
+                        self.show_page();
+                    }
+                    window.focus(&self.focus_handle, cx);
+                } else {
+                    self.show_page();
+                }
+            }
             Event::Zoomed {
                 tab,
                 percent,
+                usual,
                 asked,
             } => {
                 let current = tab == self.current;
-                let Some(tab) = self.tab_mut(tab) else {
+                let Some(tab) = self.told_of(tab) else {
                     return;
                 };
-                if tab.zoom == percent && !asked {
+                if tab.zoom == percent && tab.zoomed != usual && !asked {
                     return;
                 }
                 tab.zoom = percent;
+                tab.zoomed = !usual;
                 if asked && current {
                     self.zoom_said = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(ZOOM_SAID).await;
@@ -978,6 +1152,11 @@ impl Browser {
                             cx.notify();
                         });
                     }));
+                }
+            }
+            Event::Sharing { tab, what } => {
+                if let Some(tab) = self.told_of(tab) {
+                    tab.sharing = what;
                 }
             }
             Event::Found { tab, at, of } => self.found(tab, at, of),
@@ -991,9 +1170,20 @@ impl Browser {
                 self.say_notice(text, button, window, cx);
             }
             Event::Stopped => {
+                if let Some(open) = self.notice.take()
+                    && let Some(popup) = open.popup
+                {
+                    cx.defer(move |cx| {
+                        let _ = popup.update(cx, |_, window, _| window.remove_window());
+                    });
+                }
                 self.engine = None;
+                self.extension_popup = false;
                 self.asks.clear();
-                self.failure = Some(say("Firefox has stopped. Open the browser again."));
+                self.failure = Some(say(match self.app {
+                    Some(_) => "Firefox has stopped. Open the app again.",
+                    None => "Firefox has stopped. Open the browser again.",
+                }));
                 self.go(View::Home, cx);
             }
         }
@@ -1008,12 +1198,23 @@ impl Browser {
         self.tabs.iter_mut().find(|tab| tab.id == id)
     }
 
+    /// The tab Firefox says something of. Also one that may come back: out of
+    /// the row with the pointer, or closed. Its page goes on meanwhile.
+    fn told_of(&mut self, id: i64) -> Option<&mut Tab> {
+        let out = self.carried.as_mut().and_then(Carried::tab_out);
+        let closed = self.closed.iter_mut();
+        let mut all = self.tabs.iter_mut().chain(out).chain(closed);
+        all.find(|tab| tab.id == id)
+    }
+
     pub(crate) fn current_tab(&self) -> Option<&Tab> {
         self.tab(self.current)
     }
 
     /// Tabs came or went.
     fn tabs_changed(&mut self, cx: &mut Context<Self>) {
+        let tabs = &self.tabs;
+        self.lists.retain(|listed| listed.is_of(tabs));
         self.fit_tab_list();
         self.save_soon(cx);
     }
@@ -1074,13 +1275,9 @@ impl Browser {
     }
 
     pub(crate) fn save_soon(&mut self, cx: &mut Context<Self>) {
-        self.saving = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SAVE_AFTER).await;
-            let Ok(text) = this.update(cx, |view, _| tabs::saved(&view.tabs)) else {
-                return;
-            };
-            cx.background_spawn(async move { tabs::save(&text) }).await;
-        });
+        if self.app.is_none() {
+            Windows::save_soon(cx);
+        }
     }
 
     /// `tab` can be seen now.
@@ -1093,6 +1290,7 @@ impl Browser {
 
     /// Opens an address or looks words up, in the tab whose home it is.
     pub(crate) fn open(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_extension_popup();
         let Some(engine) = &self.engine else {
             return;
         };
@@ -1138,7 +1336,7 @@ impl Browser {
     /// An empty tab in a wide window waits for an address. On a phone that
     /// would bring the keyboard up over the sites.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let empty = self.current_tab().is_some_and(|tab| tab.at_home);
+        let empty = self.current_tab().is_some_and(Tab::shows_home);
         let focus = if self.wide && empty {
             self.search.focus_handle(cx)
         } else {
@@ -1149,15 +1347,24 @@ impl Browser {
 
     /// Shows a tab: its page, or its home.
     pub(crate) fn select(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(home) = self.tab(id).map(|tab| tab.at_home) else {
+        let of = |tab: &Tab| (tab.at_home, tab.shown_screen());
+        let Some((home, screen)) = self.tab(id).map(of) else {
             return;
         };
         let comes = self.current != id || self.view != View::Home;
+        // Or an empty tab's home would pass for an address over the old page.
+        self.editing = false;
         if self.current != id {
+            self.close_extension_popup();
             self.reset_bar();
         }
         self.current = id;
         self.focus(window, cx);
+        if let Some(screen) = screen
+            && self.engine.is_some()
+        {
+            return self.show_screen(screen, window, cx);
+        }
         if home {
             if self.desk() && comes {
                 self.arrived = self.look.tween(home::ARRIVES);
@@ -1189,7 +1396,7 @@ impl Browser {
         let Some(tab) = self.tab(id) else {
             return;
         };
-        let (picture, home) = (self.picture(tab), tab.at_home);
+        let (picture, home) = (self.picture(tab), tab.shows_home());
         let (mut hero, replaced) = match self.hero.take() {
             // Back to the page it is still leaving.
             Some(hero) if hero.tab == id => (hero, None),
@@ -1240,7 +1447,7 @@ impl Browser {
         let from_page = over_page || self.view == View::Page;
         let tab = self.current_tab();
         let picture = tab.and_then(|tab| self.picture(tab));
-        let home = tab.is_some_and(|tab| tab.at_home);
+        let home = tab.is_some_and(Tab::shows_home);
         let (mut hero, replaced) = match self.hero.take() {
             Some(hero) if hero.tab == self.current => (hero, None),
             other => (
@@ -1287,7 +1494,11 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         self.asked = None;
-        let Some(key) = self.tab(id).map(|tab| (!tab.private).then_some(tab.key)) else {
+        let app = self.app.is_some();
+        let Some(key) = self
+            .tab(id)
+            .map(|tab| (!tab.private && !app).then_some(tab.key))
+        else {
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -1347,10 +1558,20 @@ impl Browser {
     /// Closes a tab, which may come back: Firefox keeps it for as long as the
     /// notice that offers that is up.
     pub(crate) fn close_tab(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if id == self.current {
+            self.close_extension_popup();
+        }
         let Some(at) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
         self.let_go();
+        if self.tabs.len() == 1 && self.closes_empty(cx) {
+            // Another window can bring it back.
+            let tab = &self.tabs[at];
+            if self.comes_back(tab) {
+                self.closed.push(at, tab.clone());
+            }
+        }
         let places = self.places();
         let card = self.tabs[at].clone();
         let rows = self.tab_list.item_count();
@@ -1361,13 +1582,17 @@ impl Browser {
         let Some(mut tab) = self.drop_tab(id, window, cx) else {
             return;
         };
+        if self.tabs.is_empty() {
+            // The window went with it.
+            return;
+        }
         if let Some(places) = places {
             self.shuffle(&places, rows, Some((at, card)), cx);
         }
         if tab.url.is_empty() {
             return;
         }
-        if tab.private || tab.popup {
+        if !self.comes_back(&tab) {
             // Nothing of it stays, and it does not come back.
             if let Some(engine) = &self.engine {
                 engine.close(id);
@@ -1379,23 +1604,66 @@ impl Browser {
         {
             engine.hold(id, true);
         }
-        if let Some(open) = &mut self.notice
-            && open.act == Act::Undo
+        if let Some(open) = &self.notice
+            && open.state.read(cx).act() == Act::Undo
         {
-            open.act = Act::Nothing;
+            open.state.update(cx, |state, _| {
+                state.take_act();
+            });
         }
         tab.preview = None;
-        self.closed.push((at, tab));
-        if self.closed.len() > CLOSED {
-            self.closed.remove(0);
-        }
+        self.closed.push(at, tab);
         let undo = (SharedString::from("Undo"), Act::Undo);
         self.say_notice(say("Tab closed"), Some(undo), window, cx);
     }
 
+    /// Whether a tab is kept once it is closed.
+    fn comes_back(&self, tab: &Tab) -> bool {
+        self.closed.on() && !tab.url.is_empty() && !tab.private && !tab.popup && self.app.is_none()
+    }
+
+    /// Keeps the tabs that are closed from here on, or forgets them all, in
+    /// every window.
+    pub(crate) fn keep_closed(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.turn_closed(on, cx);
+        Windows::share(cx, move |other, cx| other.turn_closed(on, cx));
+        cx.background_spawn(async move { closed::write_choice(on) })
+            .detach();
+    }
+
+    fn turn_closed(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.let_go();
+        self.closed.turn(on);
+        cx.notify();
+    }
+
+    /// The window closes: another can bring its tabs back.
+    fn pass_closed(&mut self, cx: &mut App) {
+        let mut tabs = self.closed.take();
+        let open = self.tabs.iter().filter(|tab| self.comes_back(tab));
+        tabs.extend(open.map(|tab| (usize::MAX, tab.clone())));
+        if !tabs.is_empty() {
+            Windows::pass_closed(self.id(), tabs, cx);
+        }
+    }
+
+    /// Takes the closed tabs of a window that is gone.
+    pub(crate) fn inherit_closed(&mut self, tabs: Vec<(usize, Tab)>, cx: &mut Context<Self>) {
+        self.let_go();
+        for (_, mut tab) in tabs {
+            tab.id = self.next_id();
+            tab.live = false;
+            tab.loading = false;
+            tab.opener = None;
+            tab.preview = None;
+            self.closed.push(usize::MAX, tab);
+        }
+        cx.notify();
+    }
+
     /// Has Firefox close the tab it still holds.
     fn let_go(&mut self) {
-        if let Some((_, tab)) = self.closed.last_mut()
+        if let Some(tab) = self.closed.last_mut()
             && std::mem::take(&mut tab.live)
             && let Some(engine) = &self.engine
         {
@@ -1414,17 +1682,19 @@ impl Browser {
             engine.hold(tab.id, false);
         }
         // The offer to do this.
-        if let Some(open) = &mut self.notice
-            && open.act == Act::Undo
+        if let Some(open) = &self.notice
+            && open.state.read(cx).act() == Act::Undo
         {
-            open.act = Act::Nothing;
+            open.state.update(cx, |state, _| {
+                state.take_act();
+            });
             self.close_notice(cx);
         }
         let id = tab.id;
         let places = self.places();
         // The empty one that took its place.
         self.tabs
-            .retain(|tab| !tab.url.is_empty() || tab.private || tab.id != self.current);
+            .retain(|tab| !tab.is_empty() || tab.private || tab.id != self.current);
         self.tabs.insert(at.min(self.tabs.len()), tab);
         self.tabs_changed(cx);
         if self.tab(self.current).is_none() {
@@ -1445,8 +1715,7 @@ impl Browser {
             .iter()
             .position(|tab| tab.id == self.current)
             .map_or(self.tabs.len(), |at| at + 1);
-        let mut tab = Tab::new(self.next_tab, url);
-        self.next_tab += 1;
+        let mut tab = Tab::new(self.next_id(), url);
         tab.private = private;
         tab.live = true;
         tab.loading = true;
@@ -1459,6 +1728,30 @@ impl Browser {
         cx.notify();
     }
 
+    /// Opens a tab like one beside it, with the pages to go back to.
+    fn duplicate(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let like = &self.tabs[at];
+        let mut tab = Tab::new(0, &like.url);
+        tab.title = like.title.clone();
+        tab.icon = like.icon.clone();
+        tab.private = like.private;
+        tab.desktop = like.desktop;
+        tab.starred = like.starred;
+        tab.live = true;
+        tab.loading = true;
+        tab.id = self.next_id();
+        if let Some(engine) = &self.engine {
+            engine.duplicate(&tab, id);
+        }
+        let new = tab.id;
+        self.tabs.insert(at + 1, tab);
+        self.tabs_changed(cx);
+        self.switch(new, window, cx);
+    }
+
     /// Says something at the bottom for a few seconds.
     pub(crate) fn say_notice(
         &mut self,
@@ -1467,71 +1760,46 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let act = button.as_ref().map_or(Act::Nothing, |(_, act)| *act);
         let desk = self.desk();
         let layout = notice::Layout::for_viewport(window.viewport_size(), self.keyboard.to, desk);
-        if let Some(open) = self.notice.take() {
-            if open.act == Act::Undo {
+        if let Some((state, popup)) = self
+            .notice
+            .as_ref()
+            .map(|open| (open.state.clone(), open.popup))
+        {
+            if state.read(cx).act() == Act::Undo {
                 self.let_go();
             }
-            if open.layout == layout && open.desk == desk {
-                let look = self.look.clone();
-                let updated = open
-                    .window
-                    .update(cx, |notice, _, cx| {
-                        notice.replace(look, text.clone(), button.clone(), cx)
-                    })
-                    .unwrap_or(false);
-                if updated {
-                    self.notice = Some(OpenNotice {
-                        window: open.window,
-                        act,
-                        leaving: false,
-                        layout,
-                        desk,
-                    });
-                    self.notice_goes = Self::notice_timer(cx);
-                    return;
-                }
-            } else {
-                let old = open.window;
-                cx.defer(move |cx| {
-                    let _ = old.update(cx, |_, window, _| window.remove_window());
-                });
-            }
-        }
-        let notice = Notice::new(
-            self.look.clone(),
-            self.font.clone(),
-            cx.entity().downgrade(),
-            Window::window_handle(window),
-            text,
-            button,
-            desk,
-            layout,
-        );
-        let options = notice::window_options(window, layout);
-        let opened = cx.open_window(options, move |_, cx| cx.new(|_| notice));
-        self.notice_goes = cx.spawn(async move |this, cx| {
-            let opened = match opened.await {
-                Ok(opened) => opened,
-                Err(error) => return eprintln!("vector5: a notice: {error}"),
-            };
-            let kept = this.update(cx, |view, _| {
-                view.notice = Some(OpenNotice {
-                    window: opened,
-                    act,
-                    leaving: false,
-                    layout,
-                    desk,
-                });
+            let look = self.look.clone();
+            let font = self.font.clone();
+            let replaced = state.update(cx, |state, cx| {
+                state.replace(look, font, text.clone(), button.clone(), desk, cx)
             });
-            if kept.is_err() {
+            if replaced {
+                if let Some(popup) = popup {
+                    let _ = popup.update(cx, |_, _, cx| cx.notify());
+                }
+                self.notice_goes = Self::notice_timer(cx);
+                cx.notify();
                 return;
             }
-            cx.background_executor().timer(notice::STAYS).await;
-            let _ = this.update(cx, |view, cx| view.close_notice(cx));
+            if let Some(popup) = popup {
+                cx.defer(move |cx| {
+                    let _ = popup.update(cx, |_, window, _| window.remove_window());
+                });
+            }
+            self.notice = None;
+        }
+        let state =
+            cx.new(|_| NoticeState::new(self.look.clone(), self.font.clone(), text, button, desk));
+        self.notice = Some(OpenNotice {
+            state,
+            popup: None,
+            layout,
+            opening: false,
         });
+        self.notice_goes = Self::notice_timer(cx);
+        cx.notify();
     }
 
     fn notice_timer(cx: &mut Context<Self>) -> Task<()> {
@@ -1543,24 +1811,156 @@ impl Browser {
 
     fn close_notice(&mut self, cx: &mut Context<Self>) {
         self.notice_goes = Task::ready(());
-        let Some(open) = &mut self.notice else {
+        let Some((state, popup)) = self
+            .notice
+            .as_ref()
+            .map(|open| (open.state.clone(), open.popup))
+        else {
             return;
         };
-        let undo = std::mem::replace(&mut open.act, Act::Nothing) == Act::Undo;
-        let leave = if open.leaving {
-            None
-        } else {
-            open.leaving = true;
-            Some(open.window)
-        };
+        let undo = state.update(cx, |state, _| state.take_act()) == Act::Undo;
         if undo {
             self.let_go();
         }
-        if let Some(window) = leave {
+        let gone = state.update(cx, |state, cx| {
+            state.leave(cx);
+            state.gone()
+        });
+        if gone {
+            self.notice = None;
+            self.set_pane("notice", None);
+            if let Some(popup) = popup {
+                cx.defer(move |cx| {
+                    let _ = popup.update(cx, |_, window, _| window.remove_window());
+                });
+            }
+        } else if let Some(popup) = popup {
             cx.defer(move |cx| {
-                let _ = window.update(cx, |notice, window, cx| notice.leave(window, cx));
+                let _ = popup.update(cx, |_, _, cx| cx.notify());
             });
         }
+        cx.notify();
+    }
+
+    /// Drops the active notice once its popup window finishes leaving.
+    pub(crate) fn finish_notice(&mut self, id: gpui::EntityId, cx: &mut Context<Self>) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|open| open.state.entity_id() == id)
+        {
+            self.notice = None;
+            self.notice_goes = Task::ready(());
+            self.set_pane("notice", None);
+            cx.notify();
+        }
+    }
+
+    fn page_over_gpui(&self) -> bool {
+        self.page.as_ref().is_some_and(Page::shown) && !self.over_the_page()
+    }
+
+    /// Keeps the active notice inline over GPUI screens (with GPUI backdrop
+    /// blur) or in an anchored popup over Firefox's subsurface (with `glass.js`
+    /// blurring the page beneath it).
+    fn sync_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let gone = self
+            .notice
+            .as_ref()
+            .is_some_and(|open| open.state.read(cx).gone());
+        if gone {
+            if let Some(open) = self.notice.take()
+                && let Some(popup) = open.popup
+            {
+                cx.defer(move |cx| {
+                    let _ = popup.update(cx, |_, window, _| window.remove_window());
+                });
+            }
+            self.notice_goes = Task::ready(());
+            self.set_pane("notice", None);
+            return None;
+        }
+        let layout =
+            notice::Layout::for_viewport(window.viewport_size(), self.keyboard.to, self.desk());
+        let page_over_gpui = self.page_over_gpui();
+        let open = self.notice.as_mut()?;
+        if !page_over_gpui {
+            if let Some(popup) = open.popup.take() {
+                cx.defer(move |cx| {
+                    let _ = popup.update(cx, |_, window, _| window.remove_window());
+                });
+            }
+            open.opening = false;
+            open.layout = layout;
+            let state = open.state.clone();
+            let inline = notice::inline(&state, self, layout, self.across, window, cx);
+            if inline.is_none() {
+                self.notice = None;
+                self.notice_goes = Task::ready(());
+                self.set_pane("notice", None);
+            }
+            return inline;
+        }
+        if open.layout != layout {
+            if let Some(popup) = open.popup.take() {
+                cx.defer(move |cx| {
+                    let _ = popup.update(cx, |_, window, _| window.remove_window());
+                });
+            }
+            open.opening = false;
+            open.layout = layout;
+        }
+        if open.popup.is_none() && !open.opening {
+            open.opening = true;
+            let state = open.state.clone();
+            let state_id = state.entity_id();
+            let browser = cx.entity().downgrade();
+            let parent = Window::window_handle(window);
+            let options = notice::window_options(window, layout);
+            let opened = cx.open_window(options, move |_, cx| {
+                cx.new(|cx| Notice::new(state, browser, parent, layout, cx))
+            });
+            cx.spawn(async move |this, cx| {
+                let opened = match opened.await {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        eprintln!("vector5: a notice: {error}");
+                        let _ = this.update(cx, |view, _| {
+                            if let Some(open) = &mut view.notice
+                                && open.state.entity_id() == state_id
+                            {
+                                open.opening = false;
+                            }
+                        });
+                        return;
+                    }
+                };
+                let keep = this
+                    .update(cx, |view, cx| {
+                        let needed = view.page_over_gpui();
+                        let Some(open) = &mut view.notice else {
+                            return false;
+                        };
+                        if open.state.entity_id() != state_id
+                            || open.layout != layout
+                            || open.state.read(cx).gone()
+                            || !needed
+                        {
+                            open.opening = false;
+                            return false;
+                        }
+                        open.popup = Some(opened);
+                        open.opening = false;
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    let _ = opened.update(cx, |_, window, _| window.remove_window());
+                }
+            })
+            .detach();
+        }
+        None
     }
 
     /// The button of a notice, which goes.
@@ -1573,6 +1973,7 @@ impl Browser {
             }
             Act::Undo => self.reopen(window, cx),
             Act::Shortcut => self.restore_shortcut(cx),
+            Act::WebApp => self.open_added(cx),
             Act::Nothing => {}
         }
         self.close_notice(cx);
@@ -1583,6 +1984,28 @@ impl Browser {
         self.keyboard.over_page()
     }
 
+    /// Takes out a tab that goes to another window. Another shows in its
+    /// place, as in `drop_tab`.
+    pub(crate) fn lift_tab(
+        &mut self,
+        id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Tab> {
+        let at = self.tabs.iter().position(|tab| tab.id == id)?;
+        let tab = self.tabs.remove(at);
+        // This window has it no longer.
+        self.release_image(tab.preview.clone(), Some(window), cx);
+        self.show_beside(at, &tab, window, cx);
+        Some(tab)
+    }
+
+    pub(crate) fn insert_tab(&mut self, at: usize, tab: Tab, cx: &mut Context<Self>) {
+        self.tabs.insert(at.min(self.tabs.len()), tab);
+        self.tabs_changed(cx);
+        cx.notify();
+    }
+
     /// Takes out a tab Firefox no longer has. Its opener shows in its place,
     /// or the tab beside it.
     fn drop_tab(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) -> Option<Tab> {
@@ -1590,9 +2013,9 @@ impl Browser {
         let mut tab = self.tabs.remove(at);
         let dropped_preview = tab.preview.take();
         self.asks.retain(|ask| ask.tab != Some(id));
-        let keys: Vec<_> = self.tabs.iter().map(|tab| tab.key).collect();
-        cx.background_spawn(async move { preview::keep_only(&keys) })
-            .detach();
+        if self.app.is_none() {
+            Windows::prune_previews(cx);
+        }
         let dropped_hero = if self.hero.as_ref().is_some_and(|hero| hero.tab == id) {
             self.hero.take().and_then(|hero| hero.picture)
         } else {
@@ -1600,33 +2023,65 @@ impl Browser {
         };
         self.release_image(dropped_preview, Some(window), cx);
         self.release_image(dropped_hero, Some(window), cx);
+        if self.tabs.is_empty() && self.closes_empty(cx) {
+            // An app goes with its last page, and a computer's window with its
+            // last tab.
+            if let Some(engine) = &self.engine {
+                engine.close(id);
+            }
+            self.close(cx);
+            window.remove_window();
+            return Some(tab);
+        }
         if self.tabs.is_empty() {
             self.add_tab();
             self.go(View::Home, cx);
         }
+        self.show_beside(at, &tab, window, cx);
+        Some(tab)
+    }
+
+    /// Whether the window goes with its last tab.
+    fn closes_empty(&self, cx: &App) -> bool {
+        self.app.is_some() || (!self.phone && !Windows::carrying(cx))
+    }
+
+    /// `tab` left its place `at`: its opener shows in its place, or the tab
+    /// beside it.
+    fn show_beside(&mut self, at: usize, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs_changed(cx);
-        if self.current == id {
+        if self.current == tab.id {
             let beside = at.min(self.tabs.len() - 1);
             self.current = tab
                 .opener
                 .filter(|opener| self.tab(*opener).is_some())
                 .unwrap_or(self.tabs[beside].id);
-            if matches!(self.view, View::Page | View::Home) {
+            let shows_tab = match self.view {
+                View::Page | View::Home => true,
+                View::Settings | View::List => self.has_screen_tabs(),
+                View::Tabs => false,
+            };
+            if shows_tab {
                 self.select(self.current, window, cx);
             }
         }
         cx.notify();
-        Some(tab)
+    }
+
+    /// The number of one more tab.
+    pub(crate) fn next_id(&mut self) -> i64 {
+        self.next_tab += 1;
+        self.next_tab - 1
     }
 
     /// An empty tab, which is the current one then.
-    fn add_tab(&mut self) {
-        self.current = self.next_tab;
-        self.next_tab += 1;
+    pub(crate) fn add_tab(&mut self) {
+        self.current = self.next_id();
         self.tabs.push(Tab::new(self.current, ""));
     }
 
     pub(crate) fn new_tab(&mut self, private: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_extension_popup();
         self.ask_picture();
         let from_tabs = self.view == View::Tabs;
         self.add_tab();
@@ -1647,22 +2102,40 @@ impl Browser {
         let Some(engine) = &self.engine else {
             return;
         };
-        let mut dropped = Vec::new();
-        for mut tab in self.tabs.drain(..) {
-            engine.close(tab.id);
-            if let Some(preview) = tab.preview.take() {
-                dropped.push(preview);
-            }
-        }
         engine.clear();
-        self.closed.clear();
         if self.searches.clear() {
             self.save_searches(cx);
         }
+        self.forget_tabs(cx);
+        Windows::share(cx, |other, cx| {
+            other.forget_tabs(cx);
+            let screen = other.current_tab().and_then(Tab::shown_screen);
+            if other.view != View::Settings && screen.is_none() {
+                other.go(View::Home, cx);
+            }
+        });
+        self.clearing = Clearing::Running;
+    }
+
+    /// Closes the tabs for good, but for those with a screen of ours.
+    fn forget_tabs(&mut self, cx: &mut Context<Self>) {
+        let mut dropped = Vec::new();
+        let mut stay = Vec::new();
+        for mut tab in self.tabs.drain(..) {
+            if let Some(engine) = &self.engine {
+                engine.close(tab.id);
+            }
+            if let Some(preview) = tab.preview.take() {
+                dropped.push(preview);
+            }
+            let screen = tab.shown_screen();
+            stay.extend(screen.map(|screen| Tab::of_screen(tab.id, screen)));
+        }
+        self.tabs = stay;
+        self.closed.take();
         self.recent.clear();
         self.visited.clear();
-        cx.background_spawn(async { preview::keep_only(&[]) })
-            .detach();
+        Windows::prune_previews(cx);
         if let Some((_, whole)) = self.whole.take() {
             dropped.push(whole);
         }
@@ -1672,10 +2145,22 @@ impl Browser {
         for image in dropped {
             self.release_image(Some(image), None, cx);
         }
-        self.add_tab();
-        self.clearing = Clearing::Running;
+        if self.current_tab().is_none() {
+            self.add_tab();
+        }
         self.tabs_changed(cx);
         cx.notify();
+    }
+
+    /// Closes the open extension popup, if any.
+    pub(crate) fn close_extension_popup(&mut self) {
+        if !std::mem::take(&mut self.extension_popup) {
+            return;
+        }
+        if let Some(engine) = &self.engine {
+            engine.close_popup();
+        }
+        self.show_page();
     }
 
     /// Firefox's page is over the window: it is the screen, it can be seen,
@@ -1685,8 +2170,12 @@ impl Browser {
             && self.slide.as_ref().is_none_or(Slide::at_base);
         let leaving = self.hero.as_ref().is_some_and(|hero| hero.starting)
             || self.slide.as_ref().is_some_and(|slide| slide.starting);
-        let there = self.view == View::Page || self.over_page();
-        let shown = leaving || (there && self.wait == Wait::Nothing && zoomed);
+        let popup_over_gpui = self.extension_popup
+            && (self.view == View::Home
+                || (self.has_screen_tabs() && matches!(self.view, View::Settings | View::List)));
+        let there = self.view == View::Page || self.over_page() || popup_over_gpui;
+        let ready = self.wait == Wait::Nothing || popup_over_gpui;
+        let shown = leaving || (there && ready && zoomed);
         if let Some(page) = &mut self.page {
             page.show(shown);
         }
@@ -1697,7 +2186,7 @@ impl Browser {
     }
 
     /// Has the settings or a list come in from the side, or go out, as the
-    /// view goes from `was` to what it is.
+    /// view goes from `was` to what it is. Those of a tab are just there.
     fn turn(&mut self, was: View, cx: &mut Context<Self>) {
         let aside = |view| matches!(view, View::Settings | View::List);
         let view = self.view;
@@ -1710,7 +2199,7 @@ impl Browser {
         };
         let zooms = self.hero.is_some() || was == View::Tabs || view == View::Tabs;
         self.slide = match (aside(was), aside(view)) {
-            _ if zooms => None,
+            _ if zooms || self.has_screen_tabs() => None,
             (false, true) => {
                 let on_its_way = before.filter(|slide| slide.screen == view);
                 let page = self.page.as_ref().is_some_and(Page::shown);
@@ -1743,7 +2232,70 @@ impl Browser {
         if was == View::Page && view == View::Home && !zooms && !self.desk() {
             self.arrived = self.look.tween(look_motion::IN);
         }
+        let opens = was == View::Home && view == View::Page && !zooms;
+        self.leaves = (opens && self.moves_home() && !self.suggesting())
+            .then(|| self.look.tween(look_motion::OUT));
         cx.notify();
+    }
+
+    /// Whether the home is a phone's, which moves as a whole.
+    fn moves_home(&self) -> bool {
+        self.app.is_none() && !self.desk()
+    }
+
+    /// Another row comes into the bar.
+    pub(crate) fn bar_turns(&mut self, from: f32) {
+        if !self.desk() {
+            self.turned = (self.look.tween(look_motion::IN), from);
+        }
+    }
+
+    /// Whether there is nothing yet where the page will be.
+    fn waiting(&self) -> bool {
+        self.view == View::Page
+            && self.slide.is_none()
+            && self.failure.is_none()
+            && self.hero.as_ref().is_none_or(Hero::is_bare)
+            && self.page.as_ref().is_some_and(|page| !page.shown())
+    }
+
+    /// Moves on what stands for a page, and what is on the home.
+    fn advance_home(&mut self, window: &mut Window) {
+        let now = Instant::now();
+        if !self.desk() && self.waiting() {
+            self.waits.get_or_insert_with(|| alive::waits(&self.look));
+        } else {
+            self.waits = None;
+        }
+        self.leaves = self.leaves.filter(|leaves| leaves.running(now));
+        let runs = [self.waits, self.leaves, Some(self.turned.0)];
+        motion::drive(window, runs.iter().flatten().any(|one| one.running(now)));
+        let suggested = self.view == View::Home && self.suggesting();
+        if suggested != self.suggested {
+            self.suggested = suggested;
+            if self.view == View::Home && self.moves_home() && !self.over_page() {
+                self.arrived = self.look.tween(look_motion::IN);
+            }
+        }
+    }
+
+    /// What says whether the page loads, or whose it is.
+    pub(crate) fn page_icon(&self, tab: &Tab) -> Swap {
+        let secondary = solid(self.look.palette.secondary);
+        let (kind, glyph) = if tab.loading {
+            let turns = hover::spinner(px(18.), solid(self.look.accent_text));
+            return Swap::new(self.look.clone(), 0, turns);
+        } else if let Some(sharing) = tab.sharing {
+            let glyph = icon(sharing.face().1, px(18.), solid(self.look.accent_text));
+            return Swap::new(self.look.clone(), 4 + sharing as usize, glyph);
+        } else if tab.private {
+            (1, Icon::Private)
+        } else if tab.secure {
+            (2, Icon::Lock)
+        } else {
+            (3, Icon::Language)
+        };
+        Swap::new(self.look.clone(), kind, icon(glyph, px(18.), secondary))
     }
 
     /// Moves the slide on, and lets the page and its picture change places at
@@ -1773,7 +2325,8 @@ impl Browser {
         if slide.base != View::Page {
             let old = self.slide.take().and_then(|slide| slide.picture);
             self.release_image(old, Some(window), cx);
-            self.listed = None;
+            self.put_list_by();
+            self.show_page();
             return;
         }
         self.show_page();
@@ -1784,7 +2337,7 @@ impl Browser {
                     if view.view == View::Page && view.slide.as_ref().is_some_and(Slide::at_base) {
                         let old = view.slide.take().and_then(|slide| slide.picture);
                         let whole = view.whole.take().map(|(_, whole)| whole);
-                        view.listed = None;
+                        view.put_list_by();
                         view.release_image(old, None, cx);
                         view.release_image(whole, None, cx);
                         cx.notify();
@@ -1807,9 +2360,12 @@ impl Browser {
             return cx.notify();
         }
         let still = self.hero.is_none() && self.slide.is_none();
-        let free = self.find.is_none() && self.sheet.is_none() && self.tray.is_none();
+        let free = self.find.is_none()
+            && self.sheet.is_none()
+            && self.tray.is_none()
+            && !self.extension_popup;
         let page = self.view == View::Page && self.wait == Wait::Nothing;
-        let whole = self.wide || self.fullscreen || self.keyboard.to > 0.0;
+        let whole = self.wide || self.fullscreen || self.app.is_some() || self.keyboard.to > 0.0;
         if !(still && free && page) || whole || self.away.target() == 1.0 {
             return;
         }
@@ -1872,6 +2428,11 @@ impl Browser {
     fn bar_shift(&self) -> i32 {
         let away = self.away.value().clamp(0.0, 1.0);
         -((BAR * away * gpui::app_zoom()).round() as i32)
+    }
+
+    /// Whether the settings or a list are on their way.
+    pub(crate) fn sliding(&self) -> bool {
+        self.slide.is_some()
     }
 
     /// Whether something of ours is over the page, or may be.
@@ -2008,7 +2569,11 @@ impl Browser {
         }
     }
 
-    fn set_pane(&mut self, name: &'static str, pane: Option<Pane>) {
+    pub(crate) fn page_place(&self) -> Option<Bounds<gpui::Pixels>> {
+        self.page_place
+    }
+
+    pub(crate) fn set_pane(&mut self, name: &'static str, pane: Option<Pane>) {
         let old = match pane {
             Some(pane) => self.panes.insert(name, pane),
             None => self.panes.remove(name),
@@ -2032,6 +2597,11 @@ impl Browser {
                 self.set_pane(name, None);
             }
         }
+        let notice_over_page =
+            self.page_place.is_some() && self.look.window_alpha < 1.0 && self.notice.is_some();
+        if !notice_over_page {
+            self.set_pane("notice", None);
+        }
     }
 
     /// A right click beside a menu: that goes at once, and what is there gets
@@ -2042,6 +2612,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_brief();
         self.menu = None;
         self.answer(None, None, window, cx);
         self.sheet = None;
@@ -2080,6 +2651,9 @@ impl Browser {
 
     /// Goes to a screen. The page rests under the home and the settings.
     pub(crate) fn go(&mut self, view: View, cx: &mut Context<Self>) {
+        if matches!(view, View::Tabs | View::Settings | View::List) {
+            self.close_extension_popup();
+        }
         let was = std::mem::replace(&mut self.view, view);
         if was != view {
             self.turn(was, cx);
@@ -2108,7 +2682,7 @@ impl Browser {
         }
         // It shows until it is out of sight.
         if view != View::List && self.slide.is_none() {
-            self.listed = None;
+            self.put_list_by();
         }
         if view == View::Home {
             self.search.update(cx, |search, cx| search.clear(cx));
@@ -2116,8 +2690,46 @@ impl Browser {
         cx.notify();
     }
 
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_picture();
+    /// Whether the settings and the lists are tabs, as on a computer. On a
+    /// phone and in a web app they come over what is there, with a way back.
+    pub(crate) fn has_screen_tabs(&self) -> bool {
+        !self.phone && self.app.is_none()
+    }
+
+    /// Goes to the settings or a list. The tab that has it comes up, or an
+    /// empty one gets it, or a new one.
+    fn open_screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_screen_tabs() {
+            self.ask_picture();
+            return self.show_screen(screen, window, cx);
+        }
+        let mut tabs = self.tabs.iter();
+        if let Some(tab) = tabs.find(|tab| tab.shown_screen() == Some(screen)) {
+            return self.switch(tab.id, window, cx);
+        }
+        let mut tab = Tab::of_screen(self.current, screen);
+        let current = self.tabs.iter().position(|tab| tab.id == self.current);
+        if let Some(at) = current.filter(|at| self.tabs[*at].is_empty()) {
+            self.tabs[at] = tab;
+            self.tabs_changed(cx);
+            return self.switch(self.current, window, cx);
+        }
+        tab.opener = Some(self.current);
+        let id = self.next_id();
+        tab.id = id;
+        self.tabs.push(tab);
+        self.tabs_changed(cx);
+        self.switch(id, window, cx);
+    }
+
+    fn show_screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        match screen {
+            Screen::Settings => self.show_settings(window, cx),
+            Screen::List(list) => self.show_list(list, window, cx),
+        }
+    }
+
+    fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clearing = Clearing::No;
         window.focus(&self.focus_handle, cx);
         self.go(View::Settings, cx);
@@ -2151,6 +2763,11 @@ impl Browser {
 
     /// The page's address, to change it.
     pub(crate) fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_extension_popup();
+        let screen = self.current_tab().and_then(Tab::shown_screen);
+        if screen.is_some() && !self.phone {
+            return self.new_tab(false, window, cx);
+        }
         if self.current_tab().is_none_or(|tab| tab.at_home) {
             self.select(self.current, window, cx);
             return window.focus(&self.search.focus_handle(cx), cx);
@@ -2245,6 +2862,11 @@ impl Browser {
         if self.find.is_some() {
             return self.close_find(window, cx);
         }
+        if self.extension_popup {
+            self.close_extension_popup();
+            cx.notify();
+            return;
+        }
         match self.view {
             View::Page if self.fullscreen => {
                 if let Some(engine) = &self.engine {
@@ -2256,7 +2878,12 @@ impl Browser {
                 self.clearing = Clearing::No;
                 cx.notify();
             }
-            View::Settings | View::List => self.select(self.current, window, cx),
+            View::Settings | View::List => {
+                if self.has_screen_tabs() {
+                    return self.close_tab(self.current, window, cx);
+                }
+                self.select(self.current, window, cx)
+            }
             View::Tabs => self.zoom_in(self.current, window, cx),
             View::Home if self.editing => self.stop_editing(window, cx),
             View::Home => {
@@ -2269,12 +2896,17 @@ impl Browser {
     /// Escape: out of whatever is up, but it is no way back: a page has uses
     /// of its own for it.
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        let up =
-            self.menu_up(cx) || self.tray.is_some() || self.sheet.is_some() || self.find.is_some();
+        let up = self.menu_up(cx)
+            || self.tray.is_some()
+            || self.sheet.is_some()
+            || self.find.is_some()
+            || self.extension_popup;
         let stays = match self.view {
             View::Page => true,
             View::Home => !self.editing,
-            View::Tabs | View::Settings | View::List => false,
+            View::Settings if self.clearing == Clearing::Asked => false,
+            View::Settings | View::List => self.has_screen_tabs(),
+            View::Tabs => false,
         };
         if up || !stays {
             self.back(&Back, window, cx);
@@ -2286,18 +2918,26 @@ impl Browser {
             return;
         };
         let (id, opener) = (tab.id, tab.opener);
+        // It goes back to the list its page is from.
+        let of_screen = tab.screen.is_some();
         if tab.can_go_back {
             if let Some(engine) = &self.engine {
                 engine.back(id);
             }
-        } else if opener.is_some_and(|opener| self.tab(opener).is_some()) {
+        } else if !of_screen && opener.is_some_and(|opener| self.tab(opener).is_some()) {
             self.close_tab(id, window, cx);
+        } else if self.app.is_some() {
+            self.close(cx);
+            window.remove_window();
         } else {
             // Forward brings its page back.
             if let Some(tab) = self.tab_mut(id) {
                 tab.at_home = true;
             }
-            self.go(View::Home, cx);
+            match self.current_tab().and_then(Tab::shown_screen) {
+                Some(screen) => self.show_screen(screen, window, cx),
+                None => self.go(View::Home, cx),
+            }
         }
     }
 
@@ -2315,6 +2955,7 @@ impl Browser {
     }
 
     fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_extension_popup();
         if !self.wide {
             return self.open_tray(window, cx);
         }
@@ -2350,7 +2991,7 @@ impl Browser {
             ]
         };
         let mut tabs = vec![Choice::NewTab, Choice::PrivateTab];
-        if !self.closed.is_empty() {
+        if self.closed.last().is_some() {
             tabs.push(Choice::Reopen);
         }
         let lists = [
@@ -2373,6 +3014,13 @@ impl Browser {
                     Choice::DesktopSite
                 });
             }
+            if self.can_be_app() {
+                on_page.push(if self.phone {
+                    Choice::AddToHome
+                } else {
+                    Choice::AddToApps
+                });
+            }
             choices.push(on_page);
         }
         choices.push(vec![Choice::Settings]);
@@ -2382,7 +3030,10 @@ impl Browser {
             browser: cx.entity().downgrade(),
             buttons,
             choices,
+            brief: None,
             top: self.page_top() + 2.0,
+            left: None,
+            right: INSET,
             desk: self.desk(),
             goes: None,
             appeared: self.look.tween(menu::APPEAR),
@@ -2392,7 +3043,98 @@ impl Browser {
         cx.notify();
     }
 
+    /// What can be done with a tab of the row, at the pointer.
+    pub(crate) fn open_tab_menu(&mut self, id: i64, x: f32, cx: &mut Context<Self>) {
+        self.close_extension_popup();
+        let mut more = Vec::new();
+        if self
+            .tab(id)
+            .is_some_and(|tab| !tab.url.is_empty() && !tab.popup)
+        {
+            more.push(Choice::DuplicateTab(id));
+        }
+        // The only one has a window of its own.
+        if self.tabs.len() > 1 {
+            more.push(Choice::TabToWindow(id));
+        }
+        let choices = [more, vec![Choice::CloseTab(id)]];
+        let menu = Menu {
+            look: self.look.clone(),
+            font: self.font.clone(),
+            browser: cx.entity().downgrade(),
+            buttons: Vec::new(),
+            choices: choices
+                .into_iter()
+                .filter(|group| !group.is_empty())
+                .collect(),
+            brief: None,
+            top: self.status_top + wide::STRIP,
+            left: Some(x.min(self.across - 240.0)),
+            right: 0.0,
+            desk: self.desk(),
+            goes: None,
+            appeared: self.look.tween(menu::APPEAR),
+        };
+        self.menu = Some(cx.new(|_| menu));
+        self.close_notice(cx);
+        cx.notify();
+    }
+
+    /// Shows the newest downloads or the extensions under their button, once
+    /// Firefox has said which those are.
+    pub(crate) fn open_brief(&mut self, list: List) {
+        self.close_extension_popup();
+        if let Some(engine) = &self.engine {
+            let most = match list {
+                List::Extensions => EXTENSIONS,
+                _ => DOWNLOADS,
+            };
+            engine.brief(Some(list), most);
+            self.brief = Some(list);
+        }
+    }
+
+    fn take_brief(&mut self, list: List, rows: Vec<Entry>, cx: &mut Context<Self>) {
+        if self.brief != Some(list) {
+            return;
+        }
+        if let Some(menu) = self.menu.as_ref().filter(|_| self.menu_up(cx)) {
+            return menu.update(cx, |menu, cx| {
+                if menu.brief.as_ref().is_some_and(|(shown, _)| *shown == list) {
+                    menu.brief = Some((list, rows));
+                    cx.notify();
+                }
+            });
+        }
+        let menu = Menu {
+            look: self.look.clone(),
+            font: self.font.clone(),
+            browser: cx.entity().downgrade(),
+            buttons: Vec::new(),
+            choices: vec![vec![Choice::All(list)]],
+            brief: Some((list, rows)),
+            top: self.page_top() + 2.0,
+            left: None,
+            right: self.beside_menu(list),
+            desk: self.desk(),
+            goes: None,
+            appeared: self.look.tween(menu::APPEAR),
+        };
+        self.menu = Some(cx.new(|_| menu));
+        self.close_notice(cx);
+        cx.notify();
+    }
+
+    fn leave_brief(&mut self) {
+        if self.brief.take().is_some()
+            && let Some(engine) = &self.engine
+        {
+            engine.brief(None, 0);
+        }
+    }
+
     fn open_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_extension_popup();
         let Some(tab) = self.current_tab() else {
             return;
         };
@@ -2432,7 +3174,9 @@ impl Browser {
                 Choice::Settings,
             ],
             desktop: (page && self.phone).then_some(tab.desktop),
-            closed: self.closed.last().map(|(_, tab)| tab.name()),
+            site: page,
+            add: self.can_be_app(),
+            closed: self.closed.last().map(Tab::name),
         };
         self.tray = Some(Tray::new(offer, &self.look));
         self.close_notice(cx);
@@ -2455,6 +3199,7 @@ impl Browser {
     }
 
     pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.leave_brief();
         self.close_tray(cx);
         if let Some(menu) = &self.menu {
             menu.update(cx, |menu, _| menu.leave());
@@ -2483,6 +3228,9 @@ impl Browser {
                     }
                 }
             }
+            Choice::TabToWindow(id) => self.tab_to_window(id, window, cx),
+            Choice::DuplicateTab(id) => self.duplicate(id, window, cx),
+            Choice::CloseTab(id) => self.close_tab(id, window, cx),
             Choice::Star | Choice::Unstar => {
                 if let Some(engine) = &self.engine {
                     engine.star(id);
@@ -2493,10 +3241,17 @@ impl Browser {
                     engine.share(id);
                 }
             }
+            Choice::Site => {
+                if let Some(engine) = &self.engine {
+                    engine.site(id);
+                }
+            }
             Choice::NewTab => self.new_tab(false, window, cx),
             Choice::PrivateTab => self.new_tab(true, window, cx),
             Choice::Reopen => self.reopen(window, cx),
-            Choice::List(list) => self.open_list(list, window, cx),
+            Choice::List(list) | Choice::All(list) => {
+                self.open_screen(Screen::List(list), window, cx)
+            }
             Choice::Find => self.open_find(window, cx),
             Choice::DesktopSite | Choice::PhoneSite => {
                 let desktop = choice == Choice::DesktopSite;
@@ -2507,12 +3262,16 @@ impl Browser {
                     engine.desktop(id, desktop);
                 }
             }
-            Choice::Settings => self.open_settings(window, cx),
+            Choice::AddToHome | Choice::AddToApps => self.add_to_home(),
+            Choice::Settings => self.open_screen(Screen::Settings, window, cx),
         }
     }
 
     /// How far down a page starts under the address.
     pub(crate) fn page_top(&self) -> f32 {
+        if self.bare() {
+            return self.status_top;
+        }
         let gap = if self.wide { 0.0 } else { INSET };
         self.status_top + self.bar_height() + gap
     }
@@ -2594,25 +3353,8 @@ impl Browser {
 
     /// The button to the tabs, with how many there are.
     pub(crate) fn tabs_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let foreground = solid(self.look.palette.foreground);
-        let count: SharedString = match self.tabs.len() {
-            count @ 0..100 => count.to_string().into(),
-            _ => "99".into(),
-        };
         self.press("tabs", cx, |this, window, cx| this.open_tabs(window, cx))
-            .child(
-                div()
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .border(px(1.8))
-                    .border_color(foreground)
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::BOLD)
-                    .child(count),
-            )
+            .child(Count::new(self.look.clone(), self.tabs.len()))
             .child(self.pictures(cx))
     }
 
@@ -2679,6 +3421,7 @@ impl Browser {
                     if view.hero.as_ref().is_some_and(|hero| hero.finishing) {
                         let old = view.hero.take().and_then(|hero| hero.picture);
                         view.release_image(old, Some(window), cx);
+                        view.show_page();
                         cx.notify();
                     }
                 });
@@ -2825,6 +3568,9 @@ impl Browser {
                 Some(find) => self.find_bar(find, row, cx),
                 None => row,
             },
+            (View::Home | View::Page, Some(tab)) if self.app.is_some() => {
+                self.app_bar(tab, row, cx)
+            }
             (View::Home | View::Page, Some(tab)) if self.wide => self.address_row(view, tab, cx),
             (View::Page, Some(tab)) => row
                 .child(
@@ -2832,19 +3578,9 @@ impl Browser {
                         .id("address")
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)))
-                        .child(icon(
-                            if tab.loading {
-                                Icon::Progress
-                            } else if tab.private {
-                                Icon::Private
-                            } else if tab.secure {
-                                Icon::Lock
-                            } else {
-                                Icon::Language
-                            },
-                            px(18.),
-                            secondary,
-                        ))
+                        .relative()
+                        .children(self.load_fill())
+                        .child(self.page_icon(tab))
                         .child(div().flex_1().min_w_0().truncate().child(tab.host.clone())),
                 )
                 .child(self.tabs_button(cx))
@@ -2855,6 +3591,9 @@ impl Browser {
                     .child(self.button("new-tab", Icon::Plus, cx, |this, window, cx| {
                         this.new_tab(false, window, cx)
                     }))
+            }
+            (View::Settings | View::List, _) if self.has_screen_tabs() => {
+                self.screen_row(view, row, field, cx)
             }
             (View::Settings, _) => row.child(self.back_button(cx)).child(title("Settings")),
             (View::List, _) => {
@@ -2886,11 +3625,16 @@ impl Browser {
                 .child(self.tabs_button(cx))
                 .child(self.menu_button(cx)),
         };
-        let row = row.opacity(faded.clamp(0.0, 1.0));
+        let (turned, from) = self.turned;
+        let left = 1.0 - decelerate(turned.progress(Instant::now()));
+        let row = row
+            .relative()
+            .left(px(left * from * look_motion::IN_RISE))
+            .opacity((faded * (1.0 - left)).clamp(0.0, 1.0));
         // Only blur behind the bar when scrolling content or the tab grid can
         // appear behind it in our window's framebuffer.
         let blur_bar = tabs > 0.0 || matches!(view, View::Tabs | View::Settings | View::List);
-        if self.wide {
+        if self.wide && self.app.is_none() {
             return self.header(row, blur_bar, cx);
         }
         let mut group = glass_group(&self.look);
@@ -2927,13 +3671,20 @@ impl Browser {
         self.searching && !(self.visited.is_empty() && self.recent.is_empty())
     }
 
-    /// The visited websites and the past searches that go with what is typed,
-    /// on `face`, each with a button that forgets it.
+    /// The visited websites, the bookmarks and the past searches that go with
+    /// what is typed, on `face`. All but the bookmarks have a button that
+    /// forgets them.
     fn suggested(&self, face: Div, cx: &mut Context<Self>) -> Div {
         let secondary = solid(self.look.palette.secondary);
         let mut rows = Vec::with_capacity(self.visited.len() + self.recent.len());
         for site in &self.visited {
             let host = site.face.host.clone();
+            // A bookmark is known by its title, a website by its name.
+            let (first, second) = if site.bookmark {
+                (&site.title, &host)
+            } else {
+                (&host, &site.title)
+            };
             let text = div()
                 .flex()
                 .gap(px(10.))
@@ -2942,7 +3693,7 @@ impl Browser {
                         .flex_none()
                         .max_w_full()
                         .truncate()
-                        .child(host.clone()),
+                        .child(first.clone()),
                 )
                 .child(
                     div()
@@ -2950,34 +3701,49 @@ impl Browser {
                         .min_w_0()
                         .truncate()
                         .text_color(secondary)
-                        .child(site.title.clone()),
+                        .child(second.clone()),
                 );
+            let end = if site.bookmark {
+                let star = icon(Icon::Starred, px(16.), solid(self.look.accent_text));
+                self.suggestion_end().child(star).into_any_element()
+            } else {
+                self.forgets(
+                    rows.len(),
+                    move |this, _| {
+                        if let Some(engine) = &this.engine {
+                            engine.forget(&host);
+                        }
+                    },
+                    cx,
+                )
+            };
             rows.push(self.suggestion(
                 rows.len(),
                 self.face(&site.face, SUGGESTED_ICON),
                 text,
                 site.url.clone(),
-                move |this, _| {
-                    if let Some(engine) = &this.engine {
-                        engine.forget(&host);
-                    }
-                },
+                end,
                 cx,
             ));
         }
         for search in &self.recent {
             let gone = search.clone();
-            rows.push(self.suggestion(
+            let end = self.forgets(
                 rows.len(),
-                icon(Icon::Recent, px(SUGGESTED_ICON), secondary),
-                div().truncate().child(search.clone()),
-                search.clone(),
                 move |this, cx| {
                     if this.searches.remove(&gone) {
                         this.save_searches(cx);
                     }
                     this.find_searches(cx);
                 },
+                cx,
+            );
+            rows.push(self.suggestion(
+                rows.len(),
+                icon(Icon::Recent, px(SUGGESTED_ICON), secondary),
+                div().truncate().child(search.clone()),
+                search.clone(),
+                end,
                 cx,
             ));
         }
@@ -2990,23 +3756,55 @@ impl Browser {
             .children(rows)
     }
 
-    /// A row of `suggested`, which opens `open`.
+    /// How high a row of `suggested` is: a pointer needs less room than a finger.
+    fn suggestion_height(&self) -> f32 {
+        if self.desk() { self.control() } else { TOUCH }
+    }
+
+    /// What is at the end of one.
+    fn suggestion_end(&self) -> Div {
+        div()
+            .size(px(self.suggestion_height()))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+    }
+
+    /// The button there that forgets it.
+    fn forgets(
+        &self,
+        index: usize,
+        forget: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pressed = color(self.look.palette.foreground, PRESSED_FILL);
+        let secondary = solid(self.look.palette.secondary);
+        self.suggestion_end()
+            .id(("forget", index))
+            .rounded(control_radius(&self.look))
+            .cursor_pointer()
+            .map(|cross| self.hovers(cross))
+            .active(move |style| style.bg(pressed))
+            .on_click(cx.listener(move |this, _, _, cx| forget(this, cx)))
+            .child(icon(Icon::Close, px(16.), secondary))
+            .into_any_element()
+    }
+
+    /// A row of `suggested`, which opens `open`, with `end` at its end.
     fn suggestion(
         &self,
         index: usize,
         icon_of: impl IntoElement,
         text: Div,
         open: SharedString,
-        forget: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        end: AnyElement,
         cx: &mut Context<Self>,
     ) -> Div {
         let radius = control_radius(&self.look);
         let foreground = self.look.palette.foreground;
         let pressed = color(foreground, PRESSED_FILL);
         let picked = self.picked == Some(index);
-        let secondary = solid(self.look.palette.secondary);
-        // A pointer needs less room than a finger.
-        let height = if self.desk() { self.control() } else { TOUCH };
         div()
             .flex()
             .items_center()
@@ -3015,7 +3813,7 @@ impl Browser {
                     .id(("suggested", index))
                     .flex_1()
                     .min_w_0()
-                    .h(px(height))
+                    .h(px(self.suggestion_height()))
                     .flex()
                     .items_center()
                     .gap(px(12.))
@@ -3029,21 +3827,7 @@ impl Browser {
                     .child(icon_of)
                     .child(text.flex_1().min_w_0()),
             )
-            .child(
-                div()
-                    .id(("forget", index))
-                    .size(px(height))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(radius)
-                    .cursor_pointer()
-                    .map(|cross| self.hovers(cross))
-                    .active(move |style| style.bg(pressed))
-                    .on_click(cx.listener(move |this, _, _, cx| forget(this, cx)))
-                    .child(icon(Icon::Close, px(16.), secondary)),
-            )
+            .child(end)
     }
 
     /// What is over the page while its address is changed.
@@ -3114,6 +3898,9 @@ impl Browser {
     }
 
     fn home(&self, cx: &mut Context<Self>) -> Div {
+        if self.app.is_some() {
+            return self.splash(cx);
+        }
         if self.over_page() {
             return self.over(cx);
         }
@@ -3342,13 +4129,16 @@ impl Render for Browser {
             self.searching =
                 self.view == View::Home && self.search.focus_handle(cx).is_focused(window);
         }
-        self.advance_header(window);
+        self.advance_header(window, cx);
+        self.advance_home(window);
         let zoom = gpui::app_zoom();
         let place = |side: i32| px(side as f32 / zoom);
         let place = Bounds::new(
             gpui::point(place(rect.x), place(rect.y + self.bar_shift())),
             gpui::size(place(rect.width), place(rect.height)),
         );
+        let prev_page_place = self.page_place;
+        self.page_place = self.page.as_ref().is_some_and(Page::shown).then_some(place);
         self.under = through.then_some(place);
         if !through {
             self.pierced = false;
@@ -3356,6 +4146,14 @@ impl Render for Browser {
             cx.on_next_frame(window, |view, _, cx| {
                 view.pierced = view.under.is_some();
                 cx.notify();
+            });
+        }
+        let inline_notice = self.sync_notice(window, cx);
+        if prev_page_place != self.page_place
+            && let Some(popup) = self.notice.as_ref().and_then(|open| open.popup)
+        {
+            cx.defer(move |cx| {
+                let _ = popup.update(cx, |_, _, cx| cx.notify());
             });
         }
         self.clear_panes();
@@ -3393,6 +4191,24 @@ impl Render for Browser {
             .capture_action(cx.listener(|this, _: &input::Up, _, cx| {
                 this.step_suggested(false, cx);
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.extension_popup {
+                        this.close_extension_popup();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    if this.extension_popup {
+                        this.close_extension_popup();
+                        cx.notify();
+                    }
+                }),
+            )
             .relative()
             .size_full()
             .map(|root| {
@@ -3434,6 +4250,33 @@ impl Render for Browser {
                     self.screen_top() - self.page_top(),
                 )
             }))
+            // Its page is not there yet, or covers it.
+            .when(
+                self.app.is_some() && self.view == View::Page && !through && self.slide.is_none(),
+                |root| root.child(div().absolute().inset_0().child(self.splash(cx))),
+            )
+            .children(self.leaves.map(|leaves| {
+                let left = 1.0 - leaves.progress(Instant::now());
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(self.home(cx).opacity(left))
+            }))
+            .children(self.waits.filter(|_| self.app.is_none()).and_then(|waits| {
+                let face = self.face(&self.current_tab()?.face(), alive::RING_FACE);
+                Some(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(place.origin.y)
+                        .h(place.size.height)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(alive::ring(&self.look, face, waits)),
+                )
+            }))
             // What the settings or a list push out.
             .children(self.slide.as_ref().filter(|_| slid < 1.0).map(|slide| {
                 let base = div().absolute().inset_0().left(-across * slid).w(across);
@@ -3466,7 +4309,8 @@ impl Render for Browser {
                 |root| root.child(self.home(cx).opacity(home_fade)),
             )
             .children(
-                (!self.fullscreen && self.bar_shift() > -BAR as i32).then(|| self.bar(tabs, cx)),
+                (!self.fullscreen && self.bar_shift() > -BAR as i32 && self.barred())
+                    .then(|| self.bar(tabs, cx)),
             )
             .children(
                 (asks || self.dialog.value() > 0.01)
@@ -3480,6 +4324,7 @@ impl Render for Browser {
             .children(self.sheet.as_ref().map(|sheet| {
                 self.sheet_element(sheet, self.keyboard.height(), self.under, window, cx)
             }))
+            .children(inline_notice)
     }
 }
 

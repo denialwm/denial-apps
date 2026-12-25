@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """check FIREFOX: starts an assembled Firefox without a screen, and has our
-window in it open a page, find a word on it, list the extensions and show a
-page's question. A Firefox that changed under our window fails here."""
+window in it open a page, find a word on it, list the extensions and the newest
+downloads, show a page's question, duplicate a tab, suggest a bookmark, change
+the usual zoom and what a website may do, make a website an app with a window of
+its own, and give a tab to another window with its page as it is. A Firefox that
+changed under our window fails here."""
+import http.server
 import json
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -20,39 +25,96 @@ VIDEO = "data:text/html;charset=utf-8," + urllib.parse.quote(
     "v.play();</script>"
 )
 ASKING = "data:text/html,<script>setTimeout(() => confirm('Well?'))</script>"
+MANIFEST = {
+    "name": "A web app",
+    "short_name": "App",
+    "start_url": "/start",
+    "icons": [{"src": "/icon.svg", "sizes": "any", "purpose": "maskable"}],
+}
+SITE = {
+    "/icon.svg": ("image/svg+xml", """<svg xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 9 9"><path fill="red" d="M0 0h9v9H0z"/></svg>"""),
+    "/manifest": ("application/manifest+json", json.dumps(MANIFEST)),
+    "/start": ("text/html", """<title>Start</title>
+        <link rel="manifest" href="/manifest">
+        <a href="http://127.0.0.2/" target="_blank">Out</a>"""),
+    # It is called something else each time it loads.
+    "/live": ("text/html", """<script>document.title = Math.random()</script>
+        <p>One word"""),
+}
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        kind, text = SITE.get(self.path.split("?")[0], ("text/plain", ""))
+        self.send_response(200 if text else 404)
+        self.send_header("Content-Type", kind)
+        self.end_headers()
+        self.wfile.write(text.encode())
+
+    def log_message(self, *_):
+        pass
+
+
+class Window:
+    """One of ours, once Firefox connects to its socket."""
+
+    def __init__(self, listener):
+        self.stream, _ = listener.accept()
+        self.stream.settimeout(60)
+        self.said = self.stream.makefile("r")
+
+    def tell(self, command):
+        self.stream.sendall(json.dumps(command).encode() + b"\n")
+
+    def do(self, command, event, **wanted):
+        """Sends a command and waits for the event it ends in."""
+        self.tell(command)
+        for line in self.said:
+            heard = json.loads(line)
+            if heard["event"] == event and wanted.items() <= heard.items():
+                print("ok", command["cmd"], event)
+                return heard
+        raise SystemExit("Firefox left")
+
+    def close(self):
+        self.stream.shutdown(socket.SHUT_RDWR)
+        # Until Firefox has closed its end too.
+        for _ in self.said:
+            pass
+
+
+def listen(path):
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(path))
+    listener.listen()
+    listener.settimeout(60)
+    return listener
+
+
+site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+threading.Thread(target=site.serve_forever, daemon=True).start()
+START = f"http://127.0.0.1:{site.server_port}/start"
+LIVE = START.replace("start", "live")
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
     control = Path(work) / "control"
-    listener = socket.socket(socket.AF_UNIX)
-    listener.bind(str(control))
-    listener.listen()
-    listener.settimeout(60)
+    first, second, third = (listen(f"{control}{name}") for name in ("", "-app", "-2"))
+    ours = f"chrome://denial/content/window.xhtml?control={control}"
     profile = Path(work) / "profile"
     profile.mkdir()
     firefox = subprocess.Popen(
         [
             str(Path(sys.argv[1]).resolve() / "firefox"),
             "--headless", "--no-remote", "--profile", str(profile),
-            "--chrome", f"chrome://denial/content/window.xhtml?control={control}",
+            "--chrome", ours,
         ],
         stderr=subprocess.STDOUT,
         stdout=open(Path(work) / "log", "w"),
     )
     try:
-        stream, _ = listener.accept()
-        stream.settimeout(60)
-        said = stream.makefile("r")
-
-        def do(command, event, **wanted):
-            """Sends a command and waits for the event it ends in."""
-            stream.sendall(json.dumps(command).encode() + b"\n")
-            for line in said:
-                heard = json.loads(line)
-                if heard["event"] == event and wanted.items() <= heard.items():
-                    print("ok", command["cmd"])
-                    return heard
-            raise SystemExit("Firefox left")
-
+        browser = Window(first)
+        do = browser.do
         do({"cmd": "settings"}, "settings")
         added = do(
             {"cmd": "addEngine", "name": "Example", "url": "https://example.com/search?q=%s"},
@@ -77,12 +139,66 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
         do({"cmd": "select", "tab": 1}, "shown", tab=1)
         do({"cmd": "find", "tab": 1, "text": "word"}, "found", tab=1)
         do({"cmd": "list", "list": "extensions", "text": ""}, "list", list="extensions")
+        do({"cmd": "brief", "list": "downloads", "most": 6}, "brief", rows=[])
+        do({"cmd": "brief", "list": "extensions", "most": 6}, "brief", rows=[])
         do({"cmd": "load", "tab": 1, "text": ASKING}, "ask", tab=1)
-        do({"cmd": "load", "tab": 2, "text": VIDEO}, "title", tab=2, title="VideoReady")
-        do({"cmd": "select", "tab": 2}, "shown", tab=2)
-        do({"cmd": "pip", "tab": 2}, "pip", tab=2, active=True)
-        do({"cmd": "pip", "tab": 2}, "pip", tab=2, active=False)
-        stream.shutdown(socket.SHUT_RDWR)
+
+        do({"cmd": "load", "tab": 6, "text": VIDEO}, "title", tab=6, title="VideoReady")
+        do({"cmd": "select", "tab": 6}, "shown", tab=6)
+        do({"cmd": "pip", "tab": 6}, "pip", tab=6, active=True)
+        do({"cmd": "pip", "tab": 6}, "pip", tab=6, active=False)
+
+        do({"cmd": "load", "tab": 2, "text": START}, "title", tab=2, title="Start")
+        do({"cmd": "duplicate", "tab": 5, "old": 2, "text": START}, "title", tab=5, title="Start")
+        do({"cmd": "star", "tab": 2}, "starred", tab=2, on=True)
+        found = do({"cmd": "suggest", "text": "star"}, "suggested")
+        assert any(row.get("bookmark") for row in found["sites"]), found
+        do({"cmd": "set", "name": "zoom", "value": 1}, "settings", zoom=110)
+        do({"cmd": "set", "name": "zoom", "value": -1}, "settings", zoom=100)
+        rights = do({"cmd": "site", "tab": 2}, "ask", tab=2)
+        place = next(one for one in rights["options"] if one["label"] == "Location")
+        assert place["detail"] == "Asks", place
+        states = do({"cmd": "answer", "id": rights["id"], "option": place["value"]}, "ask",
+                    title="Location")
+        do({"cmd": "answer", "id": states["id"], "option": 1}, "notice")
+        rights = do({"cmd": "site", "tab": 2}, "ask", tab=2)
+        assert any(one.get("detail") == "Allowed" for one in rights["options"]), rights
+        browser.tell({"cmd": "answer", "id": rights["id"]})
+        asked = do({"cmd": "webApp", "tab": 2, "text": "Start"}, "ask", tab=2)
+        fields = [field["value"] for field in asked["fields"]]
+        assert fields == ["App", START], fields
+        agreed = {"cmd": "answer", "id": asked["id"], "button": 0, "fields": fields}
+        added = do(agreed, "webApp", name="App", url=START)
+        assert len(added["png"]) > 1000, added
+        browser.tell({"cmd": "window", "text": f"{ours}-app&app={START}"})
+        app = Window(second)
+        app.do({"cmd": "load", "tab": 1, "text": START}, "location", tab=1, outside=False)
+        app.do({"cmd": "load", "tab": 1, "text": PAGE}, "location", tab=1, outside=True)
+        browser.tell({"cmd": "window", "text": f"{ours}-2"})
+        other = Window(third)
+        for tab, private in (3, False), (4, True):
+            load = {"cmd": "load", "tab": tab, "text": LIVE, "private": private}
+            do(load, "loading", tab=tab, on=False)
+            do({"cmd": "select", "tab": tab}, "shown", tab=tab)
+            # Again, for a page before it to go back to.
+            name = do({**load, "text": f"{LIVE}?2"}, "title", tab=tab)["title"]
+            picture = {"scale": 1.5, "across": 240, "head": 37, "high": 187, "name": name,
+                       "font": "Noto Sans", "back": "#222", "fore": "#fff", "line": "#555",
+                       "radius": 11, "path": str(Path(work) / "picture")}
+            drawn = do({"cmd": "dragPicture", "tab": tab, **picture}, "dragPicture", tab=tab)
+            assert drawn["width"] == 360 and 56 <= drawn["height"] <= 281, drawn
+            adopt = {"cmd": "adopt", "from": "control", "old": tab, "text": LIVE,
+                     "private": private}
+            other.do({**adopt, "tab": tab}, "location", tab=tab, url=f"{LIVE}?2", back=True)
+            other.do({"cmd": "select", "tab": tab}, "title", tab=tab, title=name)
+            other.do({"cmd": "find", "tab": tab, "text": "word"}, "found", tab=tab)
+            other.do({"cmd": "back", "tab": tab}, "location", tab=tab, url=LIVE)
+        other.close()
+        # The one that opened it goes first, and what it asked for stays there.
+        browser.close()
+        app.do({"cmd": "load", "tab": 1, "text": ASKING}, "ask", tab=1)
+        assert firefox.poll() is None, "Firefox left with the first window"
+        app.close()
         firefox.wait(60)
     except BaseException:
         print((Path(work) / "log").read_text(errors="replace")[-4000:], file=sys.stderr)

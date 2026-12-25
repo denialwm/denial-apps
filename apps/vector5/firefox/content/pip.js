@@ -13,6 +13,7 @@
  */
 
 /* import-globals-from lists.js */
+/* import-globals-from shared.js */
 /* import-globals-from window.js */
 
 "use strict";
@@ -98,10 +99,7 @@ function installPipHooks() {
   // Report video eligibility to Denial's address bar instead of Firefox's
   // hidden urlbar stub (which would otherwise invoke PageActions).
   PictureInPicture.updateUrlbarToggle = function (browser) {
-    if (!browser) {
-      return;
-    }
-    reportPip(browser);
+    DenialHooks.of(browser)?.reportPip?.(browser);
   };
 
   // Private tabs live in private.xhtml inside our window's <browser class="place">,
@@ -116,33 +114,45 @@ function installPipHooks() {
   // Right-clicking the hover PiP toggle opens our own context menu instead of
   // Firefox's XUL #pictureInPictureToggleContextMenu.
   PictureInPicture.openToggleContextMenu = function (win) {
-    const browser = win?.gBrowser?.selectedBrowser ?? gBrowser.selectedBrowser;
-    const position = Services.prefs.getStringPref(
-      PIP_TOGGLE_POSITION_PREF,
-      "right"
-    );
-    const moveLabel =
-      position == "left"
-        ? "Move Picture-in-Picture toggle to right"
-        : "Move Picture-in-Picture toggle to left";
-    offer(browser, {}, [
-      [moveLabel, "pip", () => PictureInPicture.moveToggle()],
-      [
-        "Hide Picture-in-Picture toggle",
-        "block",
-        () => PictureInPicture.hideToggle(),
-      ],
-    ]).catch(console.error);
+    const browser = win?.gBrowser?.selectedBrowser;
+    const target = DenialHooks.of(browser) ?? DenialHooks.current();
+    target?.openPipToggleContextMenu?.(browser ?? target.gBrowser.selectedBrowser);
   };
 
-  // Close all floating PiP players when the main browser window closes.
+  // Close floating PiP players owned by this window when it closes.
   window.addEventListener("unload", () => {
     for (const win of Services.wm.getEnumerator(PIP_WINDOW_TYPE)) {
-      if (!win.closed) {
+      if (win.closed) {
+        continue;
+      }
+      const owner = pipModule.weakWinToBrowser.get(win);
+      if (!owner || DenialHooks.of(owner) == window) {
         win.close();
       }
     }
   });
+}
+
+function openPipToggleContextMenu(browser) {
+  if (!pipModule || !browser) {
+    return;
+  }
+  const position = Services.prefs.getStringPref(
+    PIP_TOGGLE_POSITION_PREF,
+    "right"
+  );
+  const moveLabel =
+    position == "left"
+      ? "Move Picture-in-Picture toggle to right"
+      : "Move Picture-in-Picture toggle to left";
+  offer(browser, {}, [
+    [moveLabel, "pip", () => pipModule.moveToggle()],
+    [
+      "Hide Picture-in-Picture toggle",
+      "block",
+      () => pipModule.hideToggle(),
+    ],
+  ]).catch(console.error);
 }
 
 /** Closes any open Picture-in-Picture player belonging to `browser`. */

@@ -3,12 +3,13 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /**
- * The visited websites that go with what is typed in the address, and the icons
- * of the home's shortcuts.
+ * The visited websites and the bookmarks that go with what is typed in the
+ * address, and the icons of the home's shortcuts.
  *
  * In:  {cmd: "suggest", text}, {cmd: "forget", text} (asks whether to take the
  *      website at the host `text` out of the history), {cmd: "siteIcon", text}
- * Out: {event: "suggested", text, sites: [{url, title, host, png}]},
+ * Out: {event: "suggested", text, sites: [{url, title, host, png,
+ *      bookmark}]},
  *      {event: "siteIcon", url, png, inset}
  */
 
@@ -19,8 +20,10 @@
 
 "use strict";
 
-/** How many websites are sent. */
+/** How many websites are sent, how many bookmarks, and how many of both. */
 const SITES = 4;
+const MARKED = 3;
+const SUGGESTIONS = 5;
 /** How many are looked at for them: with www and without is one. */
 const LOOKED_AT = 20;
 
@@ -40,7 +43,16 @@ async function suggest(text) {
     while (toSuggest !== null) {
       suggestedFor = toSuggest;
       toSuggest = null;
-      const sites = await sitesFrom(suggestedFor);
+      const [visited, marked] = await Promise.all([
+        sitesFrom(suggestedFor),
+        bookmarksFrom(suggestedFor),
+      ]);
+      const visitedToo = ({ url }) => visited.some(site => site.url == url);
+      const others = marked.filter(one => !visitedToo(one));
+      const sites = [
+        ...visited.slice(0, SUGGESTIONS - others.length),
+        ...others,
+      ];
       control.send({ event: "suggested", text: suggestedFor, sites });
     }
   } finally {
@@ -102,6 +114,36 @@ async function sitesFrom(typed) {
   );
 }
 
+/**
+ * The bookmarks with every word of what is typed in their title or address:
+ * first those with a word that starts so, then the most visited.
+ */
+async function bookmarksFrom(typed) {
+  const words = shortAddress(typed.trim().toLowerCase()).split(/\s+/);
+  if (!words[0]) {
+    return [];
+  }
+  const found = [];
+  for (const { title, url, visits } of await bookmarks.all()) {
+    const text = `${title} ${shortAddress(url)}`.toLowerCase();
+    if (words.every(word => text.includes(word))) {
+      const starts = text.split(/[^\p{L}\p{N}]+/u);
+      const first = words.every(word => starts.some(one => one.startsWith(word)));
+      found.push({ title, url, visits, first });
+    }
+  }
+  found.sort((a, b) => b.first - a.first || b.visits - a.visits);
+  return Promise.all(
+    found.slice(0, MARKED).map(async ({ title, url }) => ({
+      url,
+      host: plainHost(hostOf(url)),
+      title: (title || shortAddress(url)).slice(0, 200),
+      png: await iconAt(url),
+      bookmark: true,
+    }))
+  );
+}
+
 /** The icons already made, by where they are from. */
 const madeIcons = new Map();
 
@@ -155,25 +197,37 @@ const TILE = 144;
 /** How long a site has to answer. */
 const SITE_WITHIN = 10000;
 
+async function getFrom(at) {
+  const answer = await fetch(at, {
+    credentials: "omit",
+    signal: AbortSignal.timeout(SITE_WITHIN),
+  });
+  if (!answer.ok) {
+    throw new Error(`${at}: ${answer.status}`);
+  }
+  return answer;
+}
+
+/** The picture at an address, as one that has all of it. */
+async function pictureFrom(at) {
+  const bytes = await (await getFrom(at)).blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(bytes);
+  });
+}
+
 /**
- * Finds the icon of the website at an address: what it has for a phone's home
- * screen, which fills a tile, or else its largest other one.
+ * Where the icons of the website at an address are, the best first: what it has
+ * for a phone's home screen, which fills a tile, or else its largest other one.
  */
-async function sendSiteIcon(url) {
-  const get = async at => {
-    const answer = await fetch(at, {
-      credentials: "omit",
-      signal: AbortSignal.timeout(SITE_WITHIN),
-    });
-    if (!answer.ok) {
-      throw new Error(`${at}: ${answer.status}`);
-    }
-    return answer;
-  };
+async function iconsOf(url) {
   let icons = [];
   let base = url;
   try {
-    const page = await get(url);
+    const page = await getFrom(url);
     base = page.url;
     const links = new DOMParser()
       .parseFromString(await page.text(), "text/html")
@@ -193,18 +247,16 @@ async function sendSiteIcon(url) {
   } catch (error) {
     console.error(error);
   }
-  icons.push({ at: new URL("/apple-touch-icon.png", base).href });
-  icons.push({ at: new URL("/favicon.ico", base).href });
-  for (const { at } of icons) {
+  icons.push({ worth: 1, at: new URL("/apple-touch-icon.png", base).href });
+  icons.push({ worth: 0, at: new URL("/favicon.ico", base).href });
+  return icons;
+}
+
+async function sendSiteIcon(url) {
+  for (const { at } of await iconsOf(url)) {
     try {
-      const bytes = await (await get(at)).blob();
-      const data = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(bytes);
-      });
-      control.send({ event: "siteIcon", url, ...(await pictureOf(data, TILE)) });
+      const picture = await pictureOf(await pictureFrom(at), TILE);
+      control.send({ event: "siteIcon", url, ...picture });
       return;
     } catch (error) {
       console.error(error);

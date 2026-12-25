@@ -14,6 +14,15 @@ use denial_look_gpui::say;
 use gpui::{Image, ImageFormat, RenderImage, SharedString};
 use serde_json::{Value, json};
 
+use crate::engine::{List, Sharing};
+
+/// A screen of ours. On a computer it is a tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Settings,
+    List(List),
+}
+
 #[derive(Clone)]
 pub struct Tab {
     /// Positive for those opened here, negative for those a page opened.
@@ -22,6 +31,8 @@ pub struct Tab {
     pub key: u64,
     /// It shows the home: it is empty, or Back went past its first page.
     pub at_home: bool,
+    /// What it has for a home, if not that of an empty tab.
+    pub screen: Option<Screen>,
     pub url: String,
     pub title: SharedString,
     /// The address as the bar shows it.
@@ -38,6 +49,8 @@ pub struct Tab {
     pub private: bool,
     /// It is an extension's popup, gone for good once closed.
     pub popup: bool,
+    /// It is a web app's, and its page is another website's.
+    pub outside: bool,
     /// It asks for the pages of a computer.
     pub desktop: bool,
     /// Its page is a bookmark.
@@ -48,6 +61,10 @@ pub struct Tab {
     pub pip_available: bool,
     /// How large its page is, in percent.
     pub zoom: u16,
+    /// That is not the size most websites have.
+    pub zoomed: bool,
+    /// What it gets of the device.
+    pub sharing: Option<Sharing>,
     /// Firefox has it. One of the last time, or one whose process died,
     /// has only its address.
     pub live: bool,
@@ -64,9 +81,11 @@ pub struct Face {
     pub host: SharedString,
     pub icon: Option<Arc<Image>>,
     pub at_home: bool,
+    pub screen: Option<Screen>,
     pub private: bool,
     pub loading: bool,
     pub pip: bool,
+    pub sharing: Option<Sharing>,
 }
 
 /// A site's icon, from the PNG Firefox makes of it.
@@ -91,6 +110,7 @@ impl Tab {
             id,
             key: new_key(),
             at_home: url.is_empty(),
+            screen: None,
             url: String::new(),
             title: SharedString::default(),
             host: SharedString::default(),
@@ -102,11 +122,14 @@ impl Tab {
             loading: false,
             private: false,
             popup: false,
+            outside: false,
             desktop: false,
             starred: false,
             pip: false,
             pip_available: false,
             zoom: 100,
+            zoomed: false,
+            sharing: None,
             live: false,
             opener: None,
             preview: None,
@@ -133,15 +156,42 @@ impl Tab {
             host: self.host.clone(),
             icon: self.icon.clone(),
             at_home: self.at_home,
+            screen: self.shown_screen(),
             private: self.private,
             loading: self.loading,
             pip: self.pip,
+            sharing: self.sharing,
         }
+    }
+
+    /// One of ours, with `screen` in it.
+    pub fn of_screen(id: i64, screen: Screen) -> Self {
+        Self {
+            screen: Some(screen),
+            ..Self::new(id, "")
+        }
+    }
+
+    /// The screen of ours it shows now.
+    pub fn shown_screen(&self) -> Option<Screen> {
+        self.screen.filter(|_| self.at_home)
+    }
+
+    /// It shows the home of an empty tab.
+    pub fn shows_home(&self) -> bool {
+        self.at_home && self.screen.is_none()
+    }
+
+    /// Nothing was opened in it yet.
+    pub fn is_empty(&self) -> bool {
+        self.shows_home() && self.url.is_empty()
     }
 
     /// Its page's title, or where it is until the page has one.
     pub fn name(&self) -> SharedString {
-        if self.at_home && self.private {
+        if let Some(screen) = self.shown_screen() {
+            say(screen.choice().face().0)
+        } else if self.at_home && self.private {
             say("Private tab")
         } else if self.at_home {
             say("New tab")
@@ -188,8 +238,8 @@ fn make_private(directory: &Path) -> io::Result<()> {
     std::fs::set_permissions(directory, Permissions::from_mode(0o700))
 }
 
-/// The tabs of the last time, numbered from 1.
-pub fn load() -> Vec<Tab> {
+/// The tabs of each window of the last time, numbered from 1.
+pub fn load() -> Vec<Vec<Tab>> {
     let read = data_directory().and_then(|data| std::fs::read_to_string(data.join("tabs.json")));
     match read {
         Ok(text) => parse(&text),
@@ -202,10 +252,24 @@ pub fn load() -> Vec<Tab> {
     }
 }
 
-fn parse(text: &str) -> Vec<Tab> {
+fn parse(text: &str) -> Vec<Vec<Tab>> {
     let saved: Vec<Value> = serde_json::from_str(text).unwrap_or_default();
-    saved
-        .iter()
+    // Until there could be several windows, the tabs of the one were not in a
+    // list of their own.
+    let windows = if saved.iter().all(Value::is_array) {
+        saved
+    } else {
+        vec![Value::from(saved)]
+    };
+    let windows = windows.iter().filter_map(Value::as_array);
+    windows
+        .map(|tabs| parse_window(tabs))
+        .filter(|tabs| !tabs.is_empty())
+        .collect()
+}
+
+fn parse_window(tabs: &[Value]) -> Vec<Tab> {
+    tabs.iter()
         .filter_map(|tab| {
             let (url, title) = (tab["url"].as_str()?, tab["title"].as_str()?);
             Some((url, title, &tab["key"], &tab["icon"]))
@@ -224,8 +288,18 @@ fn parse(text: &str) -> Vec<Tab> {
         .collect()
 }
 
-/// What `save` writes of `tabs`.
-pub fn saved(tabs: &[Tab]) -> String {
+/// The tabs of a window as a new one has them the next time.
+pub fn restored(tabs: &[Tab]) -> Vec<Tab> {
+    parse(&saved([tabs])).pop().unwrap_or_default()
+}
+
+/// What `save` writes of the tabs of each window.
+pub fn saved<'a>(windows: impl IntoIterator<Item = &'a [Tab]>) -> String {
+    let windows: Vec<_> = windows.into_iter().map(saved_window).collect();
+    Value::from(windows).to_string()
+}
+
+fn saved_window(tabs: &[Tab]) -> Value {
     let tabs: Vec<_> = tabs
         .iter()
         .filter(|tab| !tab.at_home && !tab.url.is_empty() && !tab.private && !tab.popup)
@@ -234,7 +308,7 @@ pub fn saved(tabs: &[Tab]) -> String {
             json!({ "url": tab.url, "title": tab.title.as_ref(), "key": tab.key, "icon": icon })
         })
         .collect();
-    Value::from(tabs).to_string()
+    Value::from(tabs)
 }
 
 pub fn save(text: &str) {
@@ -313,13 +387,35 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_is_the_home_of_its_tab() {
+        let list = Screen::List(List::History);
+        let mut tab = Tab::of_screen(1, list);
+        assert_eq!((tab.name(), tab.is_empty()), ("History".into(), false));
+        assert_eq!(tab.face().screen, Some(list));
+        // A page opened from it, and Back to it.
+        tab.go("https://a.b/".into());
+        tab.at_home = false;
+        assert_eq!((tab.name(), tab.shown_screen()), ("a.b".into(), None));
+        tab.at_home = true;
+        assert_eq!(tab.shown_screen(), Some(list));
+        assert_eq!(saved([&[tab][..]]), "[[]]");
+        assert!(Tab::new(1, "").is_empty());
+    }
+
+    #[test]
     fn tabs_come_back() {
         let mut first = Tab::new(7, "https://www.a.b/c");
         first.title = "A \"b\"".into();
         first.icon = Some(site_icon(vec![1, 2, 3]));
         let key = first.key;
         // One a page opened and never sent anywhere is not kept.
-        let tabs = parse(&saved(&[first, Tab::new(-1, ""), Tab::new(9, "http://d/")]));
+        let first = [first, Tab::new(-1, ""), Tab::new(9, "http://d/")];
+        let other = [Tab::new(1, "http://e/")];
+        let empty = [Tab::new(1, "")];
+        let windows = parse(&saved([&first[..], &empty[..], &other[..]]));
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[1][0].name(), "e");
+        let tabs = &windows[0];
         assert_eq!(tabs.len(), 2);
         assert_eq!((tabs[0].id, tabs[0].name()), (1, "A \"b\"".into()));
         assert_eq!((tabs[1].id, tabs[1].name()), (2, "d".into()));
@@ -328,6 +424,11 @@ mod tests {
         assert_eq!(tabs[0].icon.as_ref().unwrap().bytes(), [1, 2, 3]);
         assert!(tabs[1].icon.is_none());
         assert_ne!(tabs[1].key, key);
+        // As they were kept while there was one window.
+        let old = saved_window(&first).to_string();
+        assert_eq!(parse(&old).len(), 1);
+        assert_eq!(parse(&old)[0][0].key, key);
         assert!(parse("broken").is_empty());
+        assert!(parse("[]").is_empty());
     }
 }

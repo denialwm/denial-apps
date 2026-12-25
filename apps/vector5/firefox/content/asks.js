@@ -7,7 +7,7 @@
  * and answers. Firefox's own code finds here what it uses of its window: page
  * dialogs `DialogBox`, permissions `PopupNotifications`. The
  * lists of <select> and the choice of a camera are answered in place of the
- * popups that code would build.
+ * popups that code would build: DenialHooks.sys.mjs passes those on.
  *
  * Out: {event: "ask", id, tab, title, text, options, chosen, fields, check,
  *       buttons}, again with the same id when it changes, {event: "unask", id}
@@ -21,6 +21,7 @@
  *      are null when the person turned away.
  */
 
+/* import-globals-from site.js */
 /* import-globals-from window.js */
 
 "use strict";
@@ -162,6 +163,9 @@ window.gReduceMotion = true;
 window.PopupNotifications = {
   open: new Set(),
 
+  /** A page goes to another window: what it asks is turned away with its tab. */
+  _swapBrowserNotifications() {},
+
   show(browser, id, message, anchor, mainAction, secondaryActions, options) {
     this.getNotification(id, browser)?.remove();
     const notification = {
@@ -246,6 +250,37 @@ window.PopupNotifications = {
 
 // The list of a <select>.
 
+/** What `SelectParentHelper` was told of the list it is to open. */
+const selectList = ({ denialList: { items, chosen } }) => ({
+  options: selectOptions(items),
+  chosen,
+});
+
+async function openSelect(helper, browser, actor) {
+  helper.denialQuestion?.cancel();
+  const question = ask(browser, selectList(helper));
+  helper.denialQuestion = question;
+  const answer = await question.answer;
+  if (helper.denialQuestion == question) {
+    helper.denialQuestion = null;
+  }
+  try {
+    if (typeof answer?.option == "number") {
+      actor.sendAsyncMessage("Forms:SelectDropDownItem", {
+        value: answer.option,
+        closedWithEnter: false,
+      });
+    }
+    actor.sendAsyncMessage("Forms:DismissedDropDown", {});
+  } catch {
+    // The page is gone.
+  }
+}
+
+function changeSelect(helper) {
+  helper.denialQuestion?.change(selectList(helper));
+}
+
 function selectOptions(items, disabled = false) {
   return items
     .filter(item => !item.isHR && item.display != "none")
@@ -322,27 +357,84 @@ function pickedValue(text, date, time) {
   return value;
 }
 
-// The camera and the microphone.
+async function openPicker(actor, { type, detail }) {
+  const isColor = type == "color";
+  const date = !isColor && type != "time";
+  const time = !isColor && type != "date";
+  let pick;
+  if (isColor) {
+    const { component1, component2, component3 } = detail.value;
+    const hex = [component1, component2, component3].map(part =>
+      Math.round(Math.min(Math.max(part, 0), 1) * 255)
+        .toString(16)
+        .padStart(2, "0")
+    );
+    pick = { value: `#${hex.join("")}` };
+  } else {
+    pick = {
+      value: dateValue(detail.value, date, time),
+      date,
+      time,
+      min: date ? dayOf(detail.min) : null,
+      max: date ? dayOf(detail.max) : null,
+      ...dateNames(),
+    };
+  }
+  actor.denialQuestion?.cancel();
+  const question = ask(actor.browsingContext.top.embedderElement, {
+    pick,
+    inField: true,
+    buttons: ["Set", isColor ? null : "Clear"],
+  });
+  actor.denialQuestion = question;
+  const answer = await question.answer;
+  if (actor.denialQuestion != question) {
+    return;
+  }
+  actor.denialQuestion = null;
+  try {
+    if (answer?.button === 0) {
+      actor.sendAsyncMessage(
+        "InputPicker:ValueChanged",
+        pickedValue(answer.fields[0], date, time)
+      );
+    } else if (answer?.button === 1 && !isColor) {
+      actor.sendAsyncMessage("InputPicker:ValueChanged", null);
+    }
+    actor.sendAsyncMessage("InputPicker:Closed", {});
+  } catch {
+    // The page is gone.
+  }
+}
+
+// The camera, the microphone and the screen.
+
+const devicesAsked = new Map();
+
+function cancelDevices(callID) {
+  devicesAsked.get(callID)?.cancel();
+}
 
 async function askDevices(actor, request) {
-  const { SitePermissions } = ChromeUtils.importESModule(
-    "resource:///modules/SitePermissions.sys.mjs"
-  );
   const browser = actor.getBrowser();
   const principal =
     Services.scriptSecurityManager.createContentPrincipalFromOrigin(
       request.origin
     );
+  // What is of the screen comes in place of the cameras.
   const { audioInputDevices: microphones, videoInputDevices: cameras } = request;
-  const kinds = [cameras.length && "camera", microphones.length && "microphone"];
+  const isScreen = request.sharingScreen;
+  const kinds = [
+    cameras.length && (isScreen ? "screen" : "camera"),
+    microphones.length && "microphone",
+  ];
   const wanted = kinds.filter(kind => kind);
   const state = kind =>
     SitePermissions.getForPrincipal(principal, kind, browser).state;
-  // Neither the screen nor a choice of speakers is offered.
+  // Neither a tab's sound nor a choice of speakers is offered.
   if (
     !browser ||
     !wanted.length ||
-    request.sharingScreen ||
     request.sharingAudio ||
     wanted.some(kind => state(kind) == SitePermissions.BLOCK)
   ) {
@@ -354,6 +446,10 @@ async function askDevices(actor, request) {
   }
   const words = new Localization(["browser/webrtcIndicator.ftl"], true);
   const site = siteOf(principal);
+  // Where the system asks what to share, this only says who wants to know.
+  const portal = isScreen
+    ? cameras.find(one => one.canRequestOsLevelPrompt)
+    : undefined;
   const question = ask(browser, {
     title: site,
     text: words.formatValueSync(
@@ -361,21 +457,24 @@ async function askDevices(actor, request) {
       { origin: site }
     ),
     options:
-      cameras.length > 1
+      cameras.length > 1 && !portal
         ? cameras.map(({ name, deviceIndex }) => ({
             label: name,
             value: deviceIndex,
           }))
         : undefined,
-    chosen: cameras[0]?.deviceIndex,
-    check: { label: "Remember for this website", on: false },
-    buttons: ["Allow", "Don't allow"],
+    chosen: portal ? undefined : cameras[0]?.deviceIndex,
+    // The screen is asked for each time.
+    check: isScreen
+      ? undefined
+      : { label: "Remember for this website", on: false },
+    buttons: [portal ? "Choose what to share" : "Allow", "Don't allow"],
   });
   devicesAsked.set(request.callID, question);
   const answer = await question.answer;
   devicesAsked.delete(request.callID);
   const allowed = answer?.button === 0;
-  if (answer && answer.button !== null) {
+  if (answer && answer.button !== null && !isScreen) {
     for (const kind of wanted) {
       if (answer.check || !allowed) {
         SitePermissions.setForPrincipal(
@@ -395,6 +494,7 @@ async function askDevices(actor, request) {
     return;
   }
   const camera =
+    portal ??
     cameras.find(({ deviceIndex }) => deviceIndex == answer.option) ??
     cameras[0];
   if (camera) {
@@ -414,150 +514,4 @@ async function askDevices(actor, request) {
     windowID: request.windowID,
     devices: devices.map(({ deviceIndex }) => deviceIndex),
   });
-}
-
-const devicesAsked = new Map();
-let askHooksInstalled = false;
-
-/** Defers actor module imports until after the control socket connects. */
-function installAskHooks() {
-  if (askHooksInstalled) {
-    return;
-  }
-  askHooksInstalled = true;
-
-  const { SelectParentHelper } = ChromeUtils.importESModule(
-    "moz-src:///toolkit/actors/SelectParent.sys.mjs"
-  );
-  Object.assign(SelectParentHelper, {
-    populate(menulist, items, styles, chosen) {
-      this.denialList = { options: selectOptions(items), chosen };
-    },
-
-    async open(browser, menulist, rect, touched, actor) {
-      this.denialQuestion?.cancel();
-      const question = ask(browser, this.denialList);
-      this.denialQuestion = question;
-      const answer = await question.answer;
-      if (this.denialQuestion == question) {
-        this.denialQuestion = null;
-      }
-      try {
-        if (typeof answer?.option == "number") {
-          actor.sendAsyncMessage("Forms:SelectDropDownItem", {
-            value: answer.option,
-            closedWithEnter: false,
-          });
-        }
-        actor.sendAsyncMessage("Forms:DismissedDropDown", {});
-      } catch {
-        // The page is gone.
-      }
-    },
-
-    hide() {
-      this.denialQuestion?.cancel();
-    },
-
-    receiveMessage(browser, { name, data }) {
-      if (name == "Forms:UpdateDropDown") {
-        this.populate(null, data.options.options, null, data.selectedIndex);
-        this.denialQuestion?.change(this.denialList);
-      }
-    },
-  });
-
-  const { InputPickerParentCommon } = ChromeUtils.importESModule(
-    "moz-src:///toolkit/actors/InputPickerParentCommon.sys.mjs"
-  );
-  InputPickerParentCommon.prototype.showPicker = async function ({
-    type,
-    detail,
-  }) {
-    if (!this.browsingContext.canOpenModalPicker) {
-      return;
-    }
-    const isColor = type == "color";
-    const date = !isColor && type != "time";
-    const time = !isColor && type != "date";
-    let pick;
-    if (isColor) {
-      const { component1, component2, component3 } = detail.value;
-      const hex = [component1, component2, component3].map(part =>
-        Math.round(Math.min(Math.max(part, 0), 1) * 255)
-          .toString(16)
-          .padStart(2, "0")
-      );
-      pick = { value: `#${hex.join("")}` };
-    } else {
-      pick = {
-        value: dateValue(detail.value, date, time),
-        date,
-        time,
-        min: date ? dayOf(detail.min) : null,
-        max: date ? dayOf(detail.max) : null,
-        ...dateNames(),
-      };
-    }
-    this.denialQuestion?.cancel();
-    const question = ask(this.browsingContext.top.embedderElement, {
-      pick,
-      inField: true,
-      buttons: ["Set", isColor ? null : "Clear"],
-    });
-    this.denialQuestion = question;
-    const answer = await question.answer;
-    if (this.denialQuestion != question) {
-      return;
-    }
-    this.denialQuestion = null;
-    try {
-      if (answer?.button === 0) {
-        this.sendAsyncMessage(
-          "InputPicker:ValueChanged",
-          pickedValue(answer.fields[0], date, time)
-        );
-      } else if (answer?.button === 1 && !isColor) {
-        this.sendAsyncMessage("InputPicker:ValueChanged", null);
-      }
-      this.sendAsyncMessage("InputPicker:Closed", {});
-    } catch {
-      // The page is gone.
-    }
-  };
-
-  InputPickerParentCommon.prototype.close = function () {
-    this.denialQuestion?.cancel();
-  };
-
-  // Its own asks for a panel before it would close one.
-  const receivePicker = InputPickerParentCommon.prototype.receiveMessage;
-  InputPickerParentCommon.prototype.receiveMessage = function (message) {
-    if (message.name == "InputPicker:Close") {
-      this.close();
-      return;
-    }
-    receivePicker.call(this, message);
-  };
-
-  const { WebRTCParent } = ChromeUtils.importESModule(
-    "resource:///actors/WebRTCParent.sys.mjs"
-  );
-  const receiveDevices = WebRTCParent.prototype.receiveMessage;
-  WebRTCParent.prototype.receiveMessage = function (message) {
-    const { name, data } = message;
-    if (name == "webrtc:Request") {
-      data.origin = this.manager.topWindowContext.documentPrincipal.origin;
-      askDevices(this, data).catch(error => {
-        console.error(error);
-        this.denyRequest(data);
-      });
-      return undefined;
-    }
-    if (name == "webrtc:CancelRequest") {
-      devicesAsked.get(data)?.cancel();
-      return undefined;
-    }
-    return receiveDevices.call(this, message);
-  };
 }

@@ -11,6 +11,7 @@ use crate::browser::Browser;
 use crate::engine::{Answer, Ask, Choice, Field};
 use crate::notice::Act;
 use crate::sites::{self, MOST, Site, SiteIcon};
+use crate::windows::Windows;
 
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 
@@ -240,6 +241,11 @@ impl Browser {
 
     fn set_shortcuts(&mut self, sites: Vec<Site>, cx: &mut Context<Self>) {
         self.sites = sites.into();
+        let sites = self.sites.clone();
+        Windows::share(cx, move |other, cx| {
+            other.sites = sites.clone();
+            cx.notify();
+        });
         self.saving_sites = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let saved = this.update(cx, |view, _| {
