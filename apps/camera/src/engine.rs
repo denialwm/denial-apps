@@ -14,6 +14,8 @@ use braun::proto::{Reply, Request};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 
+use crate::led::Led;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Facing {
     Back,
@@ -59,6 +61,14 @@ impl Facing {
     }
 }
 
+/// Rear flash: off, on the next photo, or torch while the preview runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lamp {
+    Off,
+    Flash,
+    Torch,
+}
+
 pub enum Command {
     /// Open camera `id`.
     Open(String),
@@ -71,6 +81,7 @@ pub enum Command {
     /// Crop the middle `1 / zoom` of the frame, in the preview and the
     /// photos.
     Zoom(f32),
+    Lamp(Lamp),
 }
 
 pub enum Event {
@@ -150,6 +161,11 @@ struct Engine {
     stalled: bool,
     shots: HashMap<u32, Shot>,
     next_shot: u32,
+    led: Option<Led>,
+    lamp: Lamp,
+    /// The LED is on for this photo's burst; it goes off when the burst is
+    /// in, unless the lamp is the torch.
+    lighting: bool,
 }
 
 /// Runs the camera until the window goes away.
@@ -170,6 +186,9 @@ pub fn run(
         stalled: false,
         shots: HashMap::new(),
         next_shot: 1,
+        led: Led::discover(),
+        lamp: Lamp::Off,
+        lighting: false,
     };
     loop {
         engine.catch_up();
@@ -260,8 +279,13 @@ impl Engine {
             }
             Command::Hide(hidden) => {
                 self.shown = !hidden;
-                if hidden && self.open.take().is_some() {
-                    self.send(&Request::Close, &[]);
+                if hidden {
+                    self.lamp_off();
+                    if self.open.take().is_some() {
+                        self.send(&Request::Close, &[]);
+                    }
+                } else if self.lamp == Lamp::Torch {
+                    self.lamp_on();
                 }
             }
             Command::Zoom(zoom) => {
@@ -272,8 +296,20 @@ impl Engine {
                 self.send(&Request::Focus(x, y), &[]);
             }
             Command::Shoot => {
+                self.lamp_for_shot();
                 if let Err(error) = self.shoot() {
+                    self.lamp_after_shot();
                     let _ = self.events.send_blocking(Event::PhotoFailed(format!("saving the photo: {error}")));
+                }
+            }
+            Command::Lamp(lamp) => {
+                self.lamp = lamp;
+                if self.lighting {
+                    return;
+                }
+                match lamp {
+                    Lamp::Torch if self.shown => self.lamp_on(),
+                    _ => self.lamp_off(),
                 }
             }
         }
@@ -356,6 +392,7 @@ impl Engine {
                     if let Some(shot) = self.shots.get_mut(&shot) {
                         shot.captured = true;
                     }
+                    self.lamp_after_shot();
                     let _ = self.events.send_blocking(Event::Captured);
                 }
                 Reply::Saved(shot) => {
@@ -377,6 +414,7 @@ impl Engine {
                 Reply::Failed(shot, error) => {
                     if let Some(shot) = self.shots.remove(&shot) {
                         let _ = std::fs::remove_file(&shot.partial);
+                        self.lamp_after_shot();
                         let _ = self.events.send_blocking(Event::PhotoFailed(error));
                     }
                 }
@@ -389,8 +427,40 @@ impl Engine {
         for id in failed {
             if let Some(shot) = self.shots.remove(&id) {
                 let _ = std::fs::remove_file(&shot.partial);
+                self.lamp_after_shot();
                 let _ = self.events.send_blocking(Event::PhotoFailed(format!("saving the photo: {error}")));
             }
+        }
+    }
+
+    /// Lights the burst: torch stays on; flash comes on just before braun
+    /// takes the frames so they are the ones that are lit, not a preview
+    /// before or the JPEG after.
+    fn lamp_for_shot(&mut self) {
+        if matches!(self.lamp, Lamp::Flash | Lamp::Torch) {
+            self.lamp_on();
+            self.lighting = self.lamp == Lamp::Flash;
+        }
+    }
+
+    fn lamp_after_shot(&mut self) {
+        if self.lamp == Lamp::Torch && self.shown {
+            self.lighting = false;
+            return;
+        }
+        self.lamp_off();
+    }
+
+    fn lamp_on(&mut self) {
+        if let Some(led) = &mut self.led {
+            led.on();
+        }
+    }
+
+    fn lamp_off(&mut self) {
+        self.lighting = false;
+        if let Some(led) = &mut self.led {
+            led.off();
         }
     }
 

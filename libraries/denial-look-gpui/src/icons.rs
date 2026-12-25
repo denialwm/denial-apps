@@ -28,6 +28,7 @@ pub enum Icon {
     Display,
     Fingerprint,
     Flip,
+    Flash,
     Gamepad,
     Gridlines,
     HangUp,
@@ -114,7 +115,7 @@ pub enum Icon {
     ChevronDown,
 }
 
-const ALL: [Icon; 105] = [
+const ALL: [Icon; 106] = [
     Icon::Accessibility,
     Icon::Airplane,
     Icon::Alert,
@@ -136,6 +137,7 @@ const ALL: [Icon; 105] = [
     Icon::Display,
     Icon::Fingerprint,
     Icon::Flip,
+    Icon::Flash,
     Icon::Gamepad,
     Icon::Gridlines,
     Icon::HangUp,
@@ -246,6 +248,7 @@ impl Icon {
             Icon::Display => "display",
             Icon::Fingerprint => "fingerprint",
             Icon::Flip => "flip",
+            Icon::Flash => "flash",
             Icon::Gamepad => "gamepad",
             Icon::Gridlines => "gridlines",
             Icon::HangUp => "hang-up",
@@ -381,6 +384,7 @@ impl Icon {
             Icon::Flip => {
                 r#"<path d="M19.5 10A8 8 0 0 0 5.7 7M4.5 14a8 8 0 0 0 13.8 3"/><path d="M5 3v4h4M19 21v-4h-4"/>"#
             }
+            Icon::Flash => r#"<path d="M13 3L5.5 13.5h6L10 21l8.5-12h-6z"/>"#,
             Icon::Gamepad => {
                 r#"<path d="M7 7h10a4.5 4.5 0 014.4 5.5l-1 4.3a2.5 2.5 0 01-4.2 1.2L14 16h-4l-2.2 2a2.5 2.5 0 01-4.2-1.2l-1-4.3A4.5 4.5 0 017 7z"/><path d="M8 10v4M6 12h4M16 11v.5M17.5 13v.5"/>"#
             }

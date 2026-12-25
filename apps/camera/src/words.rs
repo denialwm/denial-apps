@@ -5,6 +5,9 @@ pub static CHINESE: &[(&str, &str)] = &[
     // Taking photos.
     ("Timer off", "定时关闭"),
     ("Timer {seconds} s", "定时 {seconds} 秒"),
+    ("Flash off", "闪光灯关闭"),
+    ("Flash", "闪光灯"),
+    ("Torch", "手电筒"),
     ("{seconds} s", "{seconds} 秒"),
     ("Developing", "正在处理"),
     ("Developing {count} photos", "正在处理 {count} 张照片"),
