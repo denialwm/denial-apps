@@ -2,7 +2,7 @@
 //! Denial's mobile materials (denial/docs/MOBILE_APP_MATERIALS.md) as an
 //! opaque window: always the dark palette on black, raised islands for the
 //! controls, glass only over its own picture. The preview is centred, the
-//! top pill holds the timer and the grid, the lenses sit on the preview, and
+//! top pill holds the timer, the flash and the grid, the lenses sit on the preview, and
 //! the last photo, the shutter and the camera switch are centred under it.
 //! The gallery (`gallery`) shows the photos one by one and as a grid.
 
@@ -25,14 +25,15 @@ use gpui::{
 
 use braun::client::Info;
 
-use crate::engine::{Command, Commands, Event, Facing};
+use crate::engine::{Command, Commands, Event, Facing, Lamp};
+use crate::led::Led;
 use crate::library::{self, Loaded, Request};
 
 use gallery::{GridRow, Viewer};
 
 actions!(camera, [Back]);
 
-/// The top pill, which holds the timer and the grid.
+/// The top pill, which holds the timer, the flash and the grid.
 const BAR: f32 = 44.0;
 /// The shutter: a ring, a gap and the release disc.
 const SHUTTER: f32 = 80.0;
@@ -122,6 +123,10 @@ pub struct Camera {
     grid: bool,
     /// Seconds the timer waits; 0 is off.
     timer: u32,
+    /// Rear flash: off, the next photo, or torch. Hidden when the device
+    /// has no writable flash LED or the front camera is open.
+    lamp: Lamp,
+    has_lamp: bool,
     /// When the timer takes the photo.
     countdown: Option<Instant>,
     _countdown: Option<Task<()>>,
@@ -215,6 +220,8 @@ impl Camera {
             zoom: 1.0,
             grid: false,
             timer: 0,
+            lamp: Lamp::Off,
+            has_lamp: Led::discover().is_some(),
             countdown: None,
             _countdown: None,
             capturing: false,
@@ -320,6 +327,9 @@ impl Camera {
                 self.camera = Some(id);
                 self.aspect = aspect;
                 self.lens = lens;
+                if self.facing == Facing::Front {
+                    self.set_lamp(Lamp::Off);
+                }
             }
             Event::Preview(image) => {
                 if let Some(old) = self.preview.replace(image) {
@@ -327,7 +337,7 @@ impl Camera {
                     if let Ok(old) = Arc::try_unwrap(old)
                         && let Some(frame) = old.into_frames().into_iter().next()
                     {
-                        let _ = self.recycle.try_send(frame.image.into_bytes());
+                        let _ = self.recycle.try_send(frame.into_buffer().into_raw());
                     }
                 }
                 self.state = State::Live;
@@ -485,9 +495,42 @@ impl Camera {
         };
         if self.open(id) {
             self.facing = next;
+            if next == Facing::Front {
+                self.set_lamp(Lamp::Off);
+            }
             self.turn = Some(self.look.tween(motion::SLIDE));
             cx.notify();
         }
+    }
+
+    fn set_lamp(&mut self, lamp: Lamp) {
+        if lamp == self.lamp {
+            return;
+        }
+        self.lamp = lamp;
+        let _ = self.commands.try_send(Command::Lamp(lamp));
+    }
+
+    fn cycle_lamp(&mut self, cx: &mut Context<Self>) {
+        if !self.shows_lamp() {
+            return;
+        }
+        let lamp = match self.lamp {
+            Lamp::Off => Lamp::Flash,
+            Lamp::Flash => Lamp::Torch,
+            Lamp::Torch => Lamp::Off,
+        };
+        self.set_lamp(lamp);
+        self.note(match lamp {
+            Lamp::Off => tr("Flash off"),
+            Lamp::Flash => tr("Flash"),
+            Lamp::Torch => tr("Torch"),
+        });
+        cx.notify();
+    }
+
+    fn shows_lamp(&self) -> bool {
+        self.has_lamp && self.facing == Facing::Back
     }
 
     /// Opens camera `id`, unless a burst is being taken; true if asked.
@@ -630,6 +673,12 @@ impl Camera {
                 .active(move |button| button.bg(pressed))
         };
         let timer_on = self.timer > 0;
+        let lamp_on = self.lamp != Lamp::Off;
+        let lamp_icon = if self.lamp == Lamp::Torch {
+            Icon::Sun
+        } else {
+            Icon::Flash
+        };
         let timer = button("timer")
             .child(icon(Icon::Timer, px(20.), tint(timer_on)))
             .when(timer_on, |button| {
@@ -654,6 +703,9 @@ impl Camera {
                 this.grid = !this.grid;
                 cx.notify();
             }));
+        let lamp = button("lamp")
+            .child(icon(lamp_icon, px(20.), tint(lamp_on)))
+            .on_click(cx.listener(|this, _, _, cx| this.cycle_lamp(cx)));
         div()
             .absolute()
             .top(px(top))
@@ -671,6 +723,7 @@ impl Camera {
                     .items_center()
                     .gap(px(2.))
                     .child(timer)
+                    .when(self.shows_lamp(), |bar| bar.child(lamp))
                     .child(grid),
             )
     }
@@ -955,6 +1008,12 @@ fn zoom_label(zoom: f32, chosen: bool) -> String {
 fn epoch() -> Instant {
     static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     *EPOCH.get_or_init(Instant::now)
+}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        let _ = self.commands.try_send(Command::Lamp(Lamp::Off));
+    }
 }
 
 impl Render for Camera {

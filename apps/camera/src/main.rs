@@ -1,5 +1,6 @@
 mod camera;
 mod engine;
+mod led;
 mod library;
 mod words;
 
