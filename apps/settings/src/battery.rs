@@ -1,8 +1,7 @@
 //! The battery through UPower (`org.freedesktop.UPower` on the system bus).
 //! Its devices are read whole at start and again after every change it
-//! signals. Only batteries that report how much energy they hold when full
-//! count: a firmware battery that reports a level and nothing else (the Ace
-//! 3's battery manager says 50% and charging, always) is left out.
+//! signals. A gauge without full-charge energy can still report a real
+//! level and voltage. Ignore firmware placeholders that report only a level.
 //!
 //! Whether a battery can hold its charge with the charger attached is read
 //! from its `charge_behaviour` in sysfs with each reading: UPower does not
@@ -98,6 +97,11 @@ impl Device {
     fn number(&self, name: &str) -> f64 {
         self.get(name).unwrap_or(0.0)
     }
+
+    fn positive_number(&self, name: &str) -> Option<f64> {
+        self.get::<f64>(name)
+            .filter(|value| value.is_finite() && *value > 0.0)
+    }
 }
 
 impl Device {
@@ -142,7 +146,11 @@ fn battery(devices: &[Device]) -> Option<Battery> {
             device.get::<u32>("Type") == Some(BATTERY)
                 && device.get("PowerSupply").unwrap_or(false)
                 && device.get("IsPresent").unwrap_or(false)
-                && device.number("EnergyFull") > 0.0
+                && device
+                    .get::<f64>("Percentage")
+                    .is_some_and(|level| (0.0..=100.0).contains(&level))
+                && (device.positive_number("EnergyFull").is_some()
+                    || device.positive_number("Voltage").is_some())
         })
         .collect();
     if batteries.is_empty() {
@@ -180,13 +188,21 @@ fn battery(devices: &[Device]) -> Option<Battery> {
         Charge::Held => f64::NAN,
     };
     Some(Battery {
-        // Each battery's own level, weighed by its size: the gauge's figure
-        // when there is one battery.
-        level: batteries
-            .iter()
-            .map(|device| device.number("Percentage") * device.number("EnergyFull"))
-            .sum::<f64>()
-            / full,
+        // Weight by energy when available; otherwise use the gauge percentage
+        // directly instead of producing NaN from a zero EnergyFull total.
+        level: if full > 0.0 {
+            batteries
+                .iter()
+                .map(|device| device.number("Percentage") * device.number("EnergyFull"))
+                .sum::<f64>()
+                / full
+        } else {
+            batteries
+                .iter()
+                .map(|device| device.number("Percentage"))
+                .sum::<f64>()
+                / batteries.len() as f64
+        },
         charge,
         until: (hours.is_finite() && hours > 0.0).then(|| Duration::from_secs_f64(hours * 3600.0)),
         power,
