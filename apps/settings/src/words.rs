@@ -872,6 +872,12 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Home screen", "主屏幕"),
     ("App name size", "应用名称大小"),
     ("App icon size", "应用图标大小"),
+    ("Icons per row", "每行图标数"),
+    (
+        "On the home screen and in the app drawer. A narrow screen shows as many as fit",
+        "用于主屏幕和应用抽屉。屏幕较窄时，只显示放得下的数量",
+    ),
+    ("Icons per row in landscape", "横屏时每行图标数"),
     ("Gestures", "手势"),
     ("Hide gesture pills", "隐藏手势条"),
     ("The swipes still work where the pills were", "原来手势条所在的位置仍可滑动"),

@@ -125,6 +125,9 @@ pub enum Source {
     Denial(&'static str),
     /// A choice in Denial's document: the words its options are kept as.
     Words(&'static str, &'static [&'static str]),
+    /// A choice in Denial's document: the whole numbers its options are kept
+    /// as.
+    Numbers(&'static str, &'static [u32]),
     /// A number in Denial's document, from the first to the second, on a
     /// slider.
     Range(&'static str, f32, f32),
@@ -1625,6 +1628,13 @@ const HOURS: &[&str] = &[
     "20:00", "21:00", "22:00", "23:00",
 ];
 
+/// The icons in a row on the home screen, and how Denial keeps them: 0 goes by
+/// the screen's width.
+const PER_ROW: &[&str] = &[
+    "Automatic", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+];
+const PER_ROW_COUNTS: &[u32] = &[0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
 /// The Display page's settings under its screen controls, each only on a
 /// device that has what it needs: a light sensor, the home screen, or a panel
 /// that keeps a picture while off. More of the dark screen's options go last.
@@ -1663,6 +1673,15 @@ pub static DISPLAY_SETTINGS: &[Section] = &[
         &[
             measured("display.homeLabels", "App name size", "appearance.homeLabelSize", 13.0, 11.0, 18.0, SliderUnit::Count),
             measured("display.homeIcons", "App icon size", "appearance.homeIconScale", 1.0, 0.7, 1.0, SliderUnit::Percent),
+            item(
+                "display.homeColumns",
+                "Icons per row",
+                Kind::Choice(PER_ROW, 0),
+            )
+            .detail("On the home screen and in the app drawer. A narrow screen shows as many as fit")
+            .from(Source::Numbers("appearance.homeColumns", PER_ROW_COUNTS)),
+            item("display.homeColumnsLandscape", "Icons per row in landscape", Kind::Choice(PER_ROW, 0))
+                .from(Source::Numbers("appearance.homeColumnsLandscape", PER_ROW_COUNTS)),
         ],
     ),
     section(
@@ -1813,6 +1832,14 @@ mod tests {
             ) = (item.source, &item.kind)
             {
                 assert_eq!(words.len(), options.len(), "{}", item.key);
+            }
+            if let (Source::Numbers(_, numbers), Kind::Choice(options, _)) =
+                (item.source, &item.kind)
+            {
+                assert_eq!(numbers.len(), options.len(), "{}", item.key);
+                for (number, option) in numbers.iter().zip(*options) {
+                    assert!(*number == 0 || number.to_string() == *option, "{}", item.key);
+                }
             }
         }
     }

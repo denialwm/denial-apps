@@ -140,6 +140,10 @@ impl Settings {
                 Some(word) => words.iter().position(|&each| each == word),
                 None => Some(start),
             },
+            Source::Numbers(path, numbers) => match self.kept(path).and_then(Value::as_f64) {
+                Some(number) => numbers.iter().position(|&each| f64::from(each) == number),
+                None => Some(start),
+            },
             Source::Own => self.own_picked(item),
             Source::Made => Some(self.values.picked(item)),
             _ => Some(start),
@@ -184,6 +188,9 @@ impl Settings {
         if matches!(
             item.key,
             "display.homeLabels"
+                | "display.homeIcons"
+                | "display.homeColumns"
+                | "display.homeColumnsLandscape"
                 | "display.hidePills"
                 | "style.homeZoom"
                 | "security.shortcutLeft"
@@ -416,6 +423,14 @@ impl Settings {
                 self.change(
                     item.title,
                     move |document| denial::put(document, path, json!(word)),
+                    cx,
+                );
+            }
+            Source::Numbers(path, numbers) => {
+                let number = numbers[option];
+                self.change(
+                    item.title,
+                    move |document| denial::put(document, path, json!(number)),
                     cx,
                 );
             }
