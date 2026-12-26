@@ -3,6 +3,7 @@
 //! watching, debounced recursive search, thumbnails, previews, keyboard
 //! shortcuts, and file transfer operations.
 
+mod carried;
 mod chrome;
 mod content;
 mod parts;
@@ -23,10 +24,10 @@ use denial_look::words::{fill, tr};
 use denial_look::{Look, SettingsWatch, Tween, decelerate, ease_out_cubic, motion};
 use denial_look_gpui::input::{Submitted, TextInput};
 use denial_look_gpui::motion::{ContentEnter, Indicator, Launch, Notice, Overlay, Reveal};
-use denial_look_gpui::{Icon, backing, color, glass_group, grid_rows, icon, keep_count, list_state, solid};
+use denial_look_gpui::{Icon, backing, color, glass_group, grid_rows, icon, keep_count_of, list_state, solid};
 use gpui::{
-    AnyElement, AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Entity,
-    FocusHandle, Focusable, Font, FontWeight, KeyboardInset, ListState, MouseButton,
+    AnyElement, AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardEntry, Context, Entity,
+    ExternalPaths, FocusHandle, Focusable, Font, FontWeight, KeyboardInset, ListState, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, RenderImage,
     ScrollHandle, SharedString, StyleRefinement, Subscription, Task, WeakEntity, Window,
     WindowVisibility, actions, canvas, div, point, prelude::*, px,
@@ -205,7 +206,8 @@ impl DropTarget {
     }
 }
 
-/// Active desktop drag of one or more files/folders to move into a drop target.
+/// Active desktop drag of one or more files/folders to move into a drop target,
+/// or into another app (`carried`).
 struct FileDrag {
     origin: Point<Pixels>,
     current: Point<Pixels>,
@@ -214,6 +216,8 @@ struct FileDrag {
     label: SharedString,
     glyph: Icon,
     hover: Option<DropTarget>,
+    /// The pointer is off the window with them.
+    outside: bool,
 }
 
 /// Active desktop pointer drag: either rubber-band selection on empty space or
@@ -1076,12 +1080,16 @@ impl Files {
         let extra = usize::from(has_mobile_crumbs);
         let list_count = count + extra;
         let grid_count = grid_rows(count, self.grid_columns.max(2)) + extra;
+        let list_height = self.list_row_height();
+        let grid_height = self.grid_row_height();
         if reset_scroll {
-            self.list_state.reset(list_count);
-            self.grid_state.reset(grid_count);
+            self.list_state
+                .reset_with_uniform_height(list_count, px(list_height));
+            self.grid_state
+                .reset_with_uniform_height(grid_count, px(grid_height));
         } else {
-            keep_count(&self.list_state, list_count);
-            keep_count(&self.grid_state, grid_count);
+            keep_count_of(&self.list_state, list_count, list_height);
+            keep_count_of(&self.grid_state, grid_count, grid_height);
         }
     }
 
@@ -1739,14 +1747,10 @@ impl Files {
             FileClipboard::Copy(_) => fill("Copied {count} items", &[("count", &count.to_string())]),
             FileClipboard::Cut(_) => fill("Ready to move {count} items", &[("count", &count.to_string())]),
         };
-        // Also put the paths as plain text on the system clipboard.
-        let joined = clip
-            .paths()
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        cx.write_to_clipboard(ClipboardItem::new_string(joined));
+        // Other apps paste the files themselves. There is no text beside
+        // them, which some would paste instead: "Copy path" is for that.
+        let files = ExternalPaths(clip.paths().iter().cloned().collect());
+        cx.write_to_clipboard(ClipboardEntry::ExternalPaths(files).into());
         let had_clip = self.clipboard.is_some();
         let was_sel = self.selection_mode;
         self.clipboard = Some(clip);
@@ -2203,6 +2207,7 @@ impl Files {
             label,
             glyph: entry.kind.icon(),
             hover: None,
+            outside: false,
         }));
     }
 
@@ -2255,7 +2260,7 @@ impl Files {
     fn on_window_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if event.pressed_button != Some(MouseButton::Left) {
@@ -2263,6 +2268,7 @@ impl Files {
             self.drag = None;
             return;
         }
+        self.carry_in(window);
         let Some(drag) = self.drag.as_mut() else {
             return;
         };
@@ -2308,7 +2314,11 @@ impl Files {
                         return;
                     }
                     file_drag.active = true;
+                    self.carry(window);
                 }
+                let Some(PointerDrag::Move(file_drag)) = &self.drag else {
+                    return;
+                };
                 let paths = file_drag.paths.clone();
                 let hit = self
                     .drop_targets
@@ -2399,10 +2409,10 @@ impl Files {
                         .border_color(color(look.accent, 0.78)),
                 )
             }
-            PointerDrag::Move(file_drag) if file_drag.active => {
-                let x = (f32::from(file_drag.current.x) + 14.0)
+            PointerDrag::Move(file_drag) if file_drag.active && !file_drag.outside => {
+                let x = (f32::from(file_drag.current.x) + carried::AWAY)
                     .min((self.viewport_width - 220.0).max(8.0));
-                let y = (f32::from(file_drag.current.y) + 14.0)
+                let y = (f32::from(file_drag.current.y) + carried::AWAY)
                     .min((self.viewport_height - 54.0).max(8.0));
                 let dest = file_drag.hover.as_ref().map(|target| {
                     let name = target.label(&self.home);
@@ -2530,7 +2540,8 @@ impl Files {
                                     now,
                                     cx,
                                 ))
-                        }),
+                        })
+                        .children(self.file_scroll_bar(0.0, 0.0)),
                 )
                 .child(self.desktop_status_bar(cx));
 
@@ -2628,6 +2639,12 @@ impl Files {
                 "tab-shown",
                 cx,
             ));
+            // A narrow window on a desktop: a phone's window reaches under
+            // its status bar.
+            if self.status_top == 0.0 && self.mobile_tab != MobileTab::Browse {
+                let bar = self.file_scroll_bar(self.mobile_screen_top(), self.mobile_list_bottom());
+                return div().size_full().relative().children(layers).children(bar);
+            }
         }
         div().size_full().relative().children(layers)
     }
@@ -2818,6 +2835,7 @@ impl gpui::Render for Files {
                 AnyView::from(self.screens.clone()).cached(StyleRefinement::default().size_full()),
             )
             .children(self.drag_overlay())
+            .child(Self::watch_carried(cx))
             .when(!self.wide, |root| root.child(self.mobile_top_group(now, cx)))
             .children(self.action_banner(now, cx))
             .children(self.mobile_tab_bar(width, now, cx))

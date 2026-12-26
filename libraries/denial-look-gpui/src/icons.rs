@@ -589,6 +589,18 @@ impl Icon {
     fn path(self) -> String {
         format!("icons/{}.svg", self.name())
     }
+
+    /// The icon inside another SVG, `size` square at `x`, `y`, in `rgb`: for
+    /// a picture that GPUI does not paint, as a drag's.
+    pub fn in_svg(self, x: f32, y: f32, size: f32, rgb: u32) -> String {
+        let shapes = self
+            .shapes()
+            .replace("\"black\"", &format!("\"#{rgb:06x}\""));
+        let scale = size / 24.0;
+        format!(
+            r##"<g transform="translate({x} {y}) scale({scale})" fill="none" stroke="#{rgb:06x}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{shapes}</g>"##
+        )
+    }
 }
 
 /// `icon`, `size` lp square, in `color`. GPUI paints an svg only in its own

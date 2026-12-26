@@ -25,6 +25,7 @@ use gpui::{
 
 use super::parts::{Face, Fill, ICON, button, secondary};
 use super::{FileClipboard, Files};
+use crate::extract::is_archive;
 use crate::model::{Entry, Location, SortField, ViewMode, format_size};
 use crate::ops::{TransferKind, TransferOutcome, TransferProgress};
 
@@ -201,6 +202,32 @@ impl Files {
                             .into_any_element(),
                         );
                         row_count += 1;
+                    }
+                    let extracts = !entry.is_dir && targets.iter().all(|path| is_archive(path));
+                    if extracts {
+                        let archives = targets.clone();
+                        items.push(
+                            self.ctx_row(
+                                "ctx-extract",
+                                Icon::Unarchive,
+                                tr("Extract here"),
+                                false,
+                                cx,
+                                move |this, _, cx| {
+                                    this.close_context_menu(cx);
+                                    this.start_transfer(
+                                        TransferKind::Extract,
+                                        archives.clone(),
+                                        None,
+                                        cx,
+                                    );
+                                },
+                            )
+                            .into_any_element(),
+                        );
+                        row_count += 1;
+                    }
+                    if !multi || extracts {
                         items.push(divider());
                     }
 
@@ -849,6 +876,22 @@ impl Files {
                     move |this, window, cx| {
                         this.close_sheet(window, cx);
                         this.inspect_entry(info_entry.clone(), cx);
+                    },
+                ));
+            }
+
+            if !entry.is_dir && targets.iter().all(|path| is_archive(path)) {
+                let archives = targets.clone();
+                rows.push(self.sheet_row(
+                    "act-extract",
+                    Icon::Unarchive,
+                    tr("Extract here"),
+                    false,
+                    None,
+                    cx,
+                    move |this, window, cx| {
+                        this.close_sheet(window, cx);
+                        this.start_transfer(TransferKind::Extract, archives.clone(), None, cx);
                     },
                 ));
             }
