@@ -1,8 +1,7 @@
 //! The battery through UPower (`org.freedesktop.UPower` on the system bus).
 //! Its devices are read whole at start and again after every change it
-//! signals. Only batteries that report how much energy they hold when full
-//! count: a firmware battery that reports a level and nothing else (the Ace
-//! 3's battery manager says 50% and charging, always) is left out.
+//! signals. A gauge without full-charge energy can still report a real
+//! level and voltage. Ignore firmware placeholders that report only a level.
 //!
 //! Whether a battery can hold its charge with the charger attached is read
 //! from its `charge_behaviour` in sysfs with each reading: UPower does not
@@ -98,6 +97,11 @@ impl Device {
     fn number(&self, name: &str) -> f64 {
         self.get(name).unwrap_or(0.0)
     }
+
+    fn positive_number(&self, name: &str) -> Option<f64> {
+        self.get::<f64>(name)
+            .filter(|value| value.is_finite() && *value > 0.0)
+    }
 }
 
 impl Device {
@@ -142,7 +146,11 @@ fn battery(devices: &[Device]) -> Option<Battery> {
             device.get::<u32>("Type") == Some(BATTERY)
                 && device.get("PowerSupply").unwrap_or(false)
                 && device.get("IsPresent").unwrap_or(false)
-                && device.number("EnergyFull") > 0.0
+                && device
+                    .get::<f64>("Percentage")
+                    .is_some_and(|level| (0.0..=100.0).contains(&level))
+                && (device.positive_number("EnergyFull").is_some()
+                    || device.positive_number("Voltage").is_some())
         })
         .collect();
     if batteries.is_empty() {
@@ -160,6 +168,18 @@ fn battery(devices: &[Device]) -> Option<Battery> {
         sum("EnergyFullDesign"),
         sum("EnergyRate"),
     );
+    let all_full_known = batteries
+        .iter()
+        .all(|device| device.positive_number("EnergyFull").is_some());
+    let all_design_known = batteries
+        .iter()
+        .all(|device| device.positive_number("EnergyFullDesign").is_some());
+    let all_energy_known = batteries.iter().all(|device| {
+        device.get::<f64>("Energy").is_some_and(|energy| {
+            energy.is_finite() && energy >= 0.0
+                && (energy > 0.0 || device.number("Percentage") == 0.0)
+        }) && device.positive_number("EnergyRate").is_some()
+    });
     let states: Vec<u32> = batteries
         .iter()
         .map(|device| device.get("State").unwrap_or(0))
@@ -174,23 +194,32 @@ fn battery(devices: &[Device]) -> Option<Battery> {
         Charge::Draining
     };
     let hours = match charge {
-        Charge::Charging => (full - energy) / power,
+        Charge::Charging if all_energy_known && all_full_known => (full - energy) / power,
         // Full and off the charger, it drains like any other.
-        Charge::Draining | Charge::Full => energy / power,
-        Charge::Held => f64::NAN,
+        Charge::Draining | Charge::Full if all_energy_known => energy / power,
+        Charge::Held | Charge::Charging | Charge::Draining | Charge::Full => f64::NAN,
     };
     Some(Battery {
-        // Each battery's own level, weighed by its size: the gauge's figure
-        // when there is one battery.
-        level: batteries
-            .iter()
-            .map(|device| device.number("Percentage") * device.number("EnergyFull"))
-            .sum::<f64>()
-            / full,
+        // Weight by energy when available; otherwise use the gauge percentage
+        // directly instead of producing NaN from a zero EnergyFull total.
+        level: if all_full_known {
+            batteries
+                .iter()
+                .map(|device| device.number("Percentage") * device.number("EnergyFull"))
+                .sum::<f64>()
+                / full
+        } else {
+            batteries
+                .iter()
+                .map(|device| device.number("Percentage"))
+                .sum::<f64>()
+                / batteries.len() as f64
+        },
         charge,
         until: (hours.is_finite() && hours > 0.0).then(|| Duration::from_secs_f64(hours * 3600.0)),
         power,
-        health: (design > 0.0).then(|| (full / design * 100.0).min(100.0)),
+        health: (all_full_known && all_design_known && design > 0.0)
+            .then(|| (full / design * 100.0).min(100.0)),
         cycles: batteries
             .iter()
             .filter_map(|device| device.get::<i32>("ChargeCycles"))
@@ -342,6 +371,36 @@ async fn follow_upower(updates: &Sender<Option<State>>) -> zbus::Result<()> {
         {}
         send(Some(read(&bus).await?)).await?;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn battery_without_full_energy_uses_the_gauge_percentage() {
+    let mut devices = [Device {
+        path: OwnedObjectPath::try_from("/org/freedesktop/UPower/devices/battery_pm8150b_battery")
+            .unwrap(),
+        properties: [
+            ("Type".into(), OwnedValue::from(BATTERY)),
+            ("PowerSupply".into(), OwnedValue::from(true)),
+            ("IsPresent".into(), OwnedValue::from(true)),
+            ("Voltage".into(), OwnedValue::from(4.31)),
+            ("Percentage".into(), OwnedValue::from(97.0)),
+            ("EnergyFull".into(), OwnedValue::from(0.0)),
+            ("EnergyFullDesign".into(), OwnedValue::from(12.3)),
+            ("State".into(), OwnedValue::from(CHARGING)),
+        ]
+        .into(),
+    }];
+    let status = battery(&devices).unwrap();
+    assert_eq!(status.level, 97.0);
+    assert_eq!(status.charge, Charge::Charging);
+    assert_eq!(status.health, None);
+    assert_eq!(status.until, None);
+
+    devices[0].properties.insert("Percentage".into(), OwnedValue::from(0.0));
+    assert_eq!(battery(&devices).unwrap().level, 0.0);
+    devices[0].properties.remove("Voltage");
+    assert!(battery(&devices).is_none());
 }
 
 /// Reads UPower on a phone and prints it: `cargo test -- --ignored
