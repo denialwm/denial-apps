@@ -27,7 +27,7 @@ never lands in it. Escape, Back and Enter work once it has the keyboard. Its
 window opens once the request is in (at most 0.9 s after it starts), so it
 never shows empty, and takes the card's height.
 
-- **Desktop.** A 520 lp wide app window (the file chooser's is 640), as
+- **Desktop.** A 520 lp wide app window (the file chooser's is 840), as
   Settings is: the window backing
   at the user's window opacity, which Denial frosts, the reply field and the
   buttons glass groups on it. Denial knows the dialogs by their program
@@ -62,18 +62,30 @@ remember the answer, the answers are Always allow, Allow once (the colored
 one), Never allow and Decline once. Enter never grants.
 
 The file chooser card shows the caller's title and the app's name, Home and
-the user folders (`user-dirs.dirs`) as places, the folder it is in with a
-button to its parent, and the folder's list, folders first. The list is
-virtual and read off the main thread; hidden files show with Ctrl+H, the
-parent with Backspace or Alt+Up. A folder opens with a click; a file is
-picked with one and taken with two. Opening files lists only those the
-app's filter fits (its globs, case-sensitive, or its MIME types by the
-shared MIME database's names); several filters bring a row to pick one.
-Saving a file adds the name field and asks once before replacing a file
-the folder has; choosing a folder or saving several files lists folders
-only and takes the folder shown, and a name the folder already has is
-saved as `name (1).ext`. The app's choices show as Access's do. The dialog
-never writes a file: it answers with paths, and the app writes.
+the user folders (`user-dirs.dirs`) as places, the mounted drives with the
+room on them, the folder it is in with a button to its parent, and the
+folder's list, folders first. On the desktop the places and drives are a
+sidebar, on a phone a row of chips; a drive that comes or goes shows at once.
+The list is virtual and read off the main thread; hidden files show with
+Ctrl+H, the parent with Backspace or Alt+Up. A folder opens with a click; a
+file is picked with one and taken with two.
+
+A click on the folder's path, or Ctrl+L, makes it a field: Enter goes to the
+path in it (absolute, from `~`, a `file://` address, or from the folder
+shown), into a folder, or to a file's folder with the file picked. Ctrl+V
+outside a text field goes to the path on the clipboard, or to the files
+copied there. A path where nothing is stays in the field, marked Not found,
+and Escape leaves the field. When saving, a path in the name field goes there
+too, and may end in a new name.
+
+Opening files lists only those the app's filter fits (its globs,
+case-sensitive, or its MIME types by the shared MIME database's names);
+several filters bring a row to pick one. Saving a file adds the name field
+and asks once before replacing a file the folder has; choosing a folder or
+saving several files lists folders only and takes the folder shown, and a
+name the folder already has is saved as `name (1).ext`. The app's choices
+show as Access's do. The dialog never writes a file: it answers with paths,
+and the app writes.
 
 The screen-share picker card lists the screens, by maker and model with the
 connector beside it, then the windows by title. Nothing is picked at first:
