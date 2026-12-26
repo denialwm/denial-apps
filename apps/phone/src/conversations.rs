@@ -18,6 +18,8 @@ pub struct Message {
     pub time: i64,
     /// received; or sending, sent, failed, delivered, undelivered or expired.
     pub state: String,
+    /// The slot of the SIM it went over, 0 where unknown.
+    pub slot: u8,
     /// What in the text can be tapped.
     pub spans: Vec<Span>,
     /// Set for messages added while the app runs, so they animate in.
@@ -43,8 +45,15 @@ impl Message {
             outgoing,
             time,
             state,
+            slot: 0,
             appear: None,
         }
+    }
+
+    /// The message on the SIM `slots` has for it.
+    pub fn on(mut self, slots: &HashMap<u64, u8>) -> Self {
+        self.slot = slots.get(&self.id).copied().unwrap_or(0);
+        self
     }
 
     /// Takes dmail's state for the message. States only move on, sending to
@@ -148,6 +157,10 @@ pub struct Conversation {
     pub sample: bool,
     /// The attachments of its messages, by message id.
     pub attachments: HashMap<u64, Vec<Attachment>>,
+    /// The slot dmail sends to this peer on, 0 until dmail says.
+    pub send_slot: u8,
+    /// The slot chosen for the next message, until it is sent.
+    pub picked_slot: Option<u8>,
 }
 
 impl Conversation {
@@ -169,6 +182,8 @@ impl Conversation {
             local: false,
             sample: false,
             attachments: HashMap::new(),
+            send_slot: 0,
+            picked_slot: None,
         }
     }
 

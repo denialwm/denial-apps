@@ -179,6 +179,7 @@ pub fn calls(now: i64) -> Vec<Call> {
             direction,
             time: now - minutes * 60,
             talked,
+            slot: 0,
             sample: true,
         })
         .collect()

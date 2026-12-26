@@ -190,9 +190,11 @@ impl Messages {
             || previous
                 .and_then(|i| self.line_message(index, i))
                 .is_none_or(|p| p.outgoing != message.outgoing);
-        // A run of bubbles from one side within one minute shares a time.
+        // A run of bubbles from one side within one minute shares a time, and
+        // the SIM it went over.
         let last = self.line_message(index, ix + 1).is_none_or(|next| {
             next.outgoing != message.outgoing
+                || next.slot != message.slot && self.sims.choice()
                 || next.time / 60 != message.time / 60
                 || !data::same_day(next.time, message.time)
         });
@@ -214,7 +216,10 @@ impl Messages {
                 column.items_start()
             }
         };
-        let details = lift.map(|_| chip(&self.look).child(message.details(data::now())));
+        let details = lift.map(|_| {
+            let details = message.details(data::now());
+            chip(&self.look).child(self.with_sim(details, message.slot))
+        });
         let label = match (lift, last) {
             (Some(_), _) => Some(self.message_actions(message, now, cx)),
             (None, true) => Some(div().pt(px(4.)).child(self.label_chip(message))),
@@ -242,6 +247,7 @@ impl Messages {
     fn call_line(&self, call: &Call, layer: Layer, cx: &mut Context<Self>) -> Div {
         let missed = call.direction == Direction::Missed;
         let text = format!("{} · {}", call.summary(), data::clock(call.time));
+        let text = self.with_sim(text, call.slot);
         let mut chip = self
             .reason_chip(direction_icon(call.direction), text, missed)
             .id(("thread-call", call.id as usize));
@@ -266,7 +272,15 @@ impl Messages {
         if error {
             self.reason_chip(Icon::Alert, label, true)
         } else {
-            chip(&self.look).child(label)
+            chip(&self.look).child(self.with_sim(label, message.slot))
+        }
+    }
+
+    /// `text` with the SIM in `slot` after it, while there are two.
+    fn with_sim(&self, text: String, slot: u8) -> String {
+        match self.sims.name(slot) {
+            Some(sim) => format!("{text} · {sim}"),
+            None => text,
         }
     }
 
@@ -551,6 +565,34 @@ impl Messages {
                 .justify_center()
                 .child(self.reason_chip(glyph, reason, false))
         });
+        // The SIM the message goes out on; a tap takes the other one.
+        let sim = self.sim_for(peer).and_then(|slot| self.sims.name(slot));
+        let sim = sim.map(|name| {
+            let peer = peer.clone();
+            div()
+                .id("composer-sim")
+                .flex_none()
+                .occlude()
+                .h(px(COMPOSER_HEIGHT))
+                .my(px((input::LINE - COMPOSER_HEIGHT) / 2.0))
+                .mr(px(-14.))
+                .px(px(14.))
+                .flex()
+                .items_center()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(solid(self.look.accent_text))
+                .child(name)
+                .when(layer.live(), |sim| {
+                    sim.cursor_pointer()
+                        // As on Send, the focus stays in the composer.
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.swap_sim(&peer, cx);
+                        }))
+                })
+        });
         let palette = &self.look.palette;
         let composer = self.composer.clone();
         let mut field = input::press_anywhere(glass_island(&self.look), &self.composer)
@@ -571,7 +613,8 @@ impl Messages {
                     .text_size(px(12.))
                     .text_color(solid(palette.secondary))
                     .child(counter)
-            }));
+            }))
+            .children(sim);
         if layer.live() {
             field = field.on_click(move |_, window, cx| {
                 cx.stop_propagation();

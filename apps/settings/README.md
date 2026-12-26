@@ -96,8 +96,10 @@ Mobile network is real too (`src/mobile.rs`, `src/settings/cellular.rs`):
 it reads dmail, Phonewave's modem service (`org.dmail` on the system bus),
 and follows its property changes. The page shows the network the phone is
 on (operator, type, signal, roaming, VoLTE working, starting or off) or why there is none (SIM locked or
-blocked, no SIM, searching, the modem stopped), the Mobile data switch, which
-SIM slot is used, and the network's details. A locked SIM is unlocked with
+blocked, no SIM, searching, the modem stopped), the Mobile data switch, the
+SIMs, and the network's details. Each SIM has a switch that turns it on or
+off, and with two in use the page chooses the SIM for mobile data, for calls
+and for new conversations (`org.dmail.Sims1`). A locked SIM is unlocked with
 its PIN in a dialog, which comes back with the tries left after a wrong one.
 Below them, what dmail knows when something is wrong: packet service and the
 network's last refusal; the session's APN, address, DNS, MTU, how long it has

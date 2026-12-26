@@ -11,6 +11,7 @@ mod sample_messages;
 mod samples;
 mod segments;
 mod session;
+mod sims;
 mod stage;
 mod voice;
 

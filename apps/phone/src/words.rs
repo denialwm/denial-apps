@@ -90,6 +90,7 @@ pub static CHINESE: &[(&str, &str)] = &[
         "联系人读取自 ~/.local/share/contacts 中的 vCard 文件。",
     ),
     ("SIM card", "SIM 卡"),
+    ("SIM {slot}", "SIM 卡 {slot}"),
     ("This phone", "这部手机"),
     ("Save to", "保存到"),
     (
@@ -308,7 +309,11 @@ pub static CHINESE: &[(&str, &str)] = &[
         "来自已屏蔽号码的信息保存在这里，不发通知。",
     ),
     ("Settings", "设置"),
-    ("SIM for messages", "用于信息的 SIM 卡"),
+    ("SIM for new conversations", "用于新对话的 SIM 卡"),
+    (
+        "A conversation keeps to the SIM of its last message",
+        "已有对话沿用上一条信息所用的 SIM 卡",
+    ),
     ("Delivery reports", "送达报告"),
     (
         "Ask the network to confirm each message arrived",

@@ -998,6 +998,11 @@ pub static CHINESE: &[(&str, &str)] = &[
     // Mobile network.
     ("SIM 1", "SIM 卡 1"),
     ("SIM 2", "SIM 卡 2"),
+    ("SIM cards", "SIM 卡"),
+    ("SIM for mobile data", "用于移动数据的 SIM 卡"),
+    ("SIM for calls", "用于通话的 SIM 卡"),
+    ("SIM for new conversations", "用于新对话的 SIM 卡"),
+    ("Unlock {slot}", "解锁 {slot}"),
     ("Mobile network is not available", "移动网络不可用"),
     (
         "dmail, the modem service, does not run on this phone",
@@ -1022,7 +1027,6 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("When the phone is on a network", "手机接入网络时"),
     ("Mobile data", "移动数据"),
     ("SIM used", "使用的 SIM 卡"),
-    ("For messages, calls and data", "用于信息、通话和数据"),
     ("Preferred network", "首选网络"),
     ("Which networks the phone may use", "手机可以使用的网络"),
     ("Use 4G only?", "仅使用 4G？"),

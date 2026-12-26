@@ -29,6 +29,12 @@ the session bus; each call starts unmuted, on the earpiece. Hold puts a call
 that has connected on hold through dmail, and takes it off again; the call
 shows On hold once dmail lists it held.
 
+With two SIMs in use (`org.dmail.Sims1`, `src/sims.rs`) the keypad shows the
+SIM the next call goes out on over Call, and a tap takes the other one. The
+call, Recents and the messages name their SIM, and the composer shows the one
+the next message goes out on, which a tap changes for that conversation. With
+one SIM none of this shows.
+
 It is drawn to Denial's mobile materials, Islands
 (denial/docs/MOBILE_APP_MATERIALS.md): one screen stack, the keyboard inset, and
 one Back action for Denial's Back gesture (`back`) and Escape. Content
@@ -104,7 +110,7 @@ kept on the phone or, while there is a SIM with a phone book, on the SIM: Save
 to chooses. Copy to phone on a SIM contact, and Copy SIM contacts to phone in
 the menu, add them to the contacts folder, leaving out those it has. A number
 that both have shows the phone's contact in calls. On a phone with two SIMs
-they are those of the SIM in use.
+they are those of both SIMs in use, and a new one goes on the main SIM.
 
 Phonewave's
 [calls-manager](https://github.com/denialwm/phonewave/tree/main/services/modem/calls-manager)
@@ -127,7 +133,7 @@ groups, short labels are chips, and the composer is the one thing that rides
 on the on-screen keyboard. The screens: the
 conversation list (Pinned, Today, Yesterday, then months; an Unread filter),
 search through dmail's `Search`, New conversation, the thread, the archive,
-settings (delivery reports, the SIM dmail uses, blocked numbers) and the
+settings (delivery reports, the SIM for new conversations, blocked numbers) and the
 folder of blocked messages. A long press lifts a message or a conversation and shows its
 actions under it; deleting and blocking ask first.
 

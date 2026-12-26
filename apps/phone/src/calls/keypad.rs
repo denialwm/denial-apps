@@ -46,6 +46,8 @@ pub(super) const CALL: f32 = 72.0;
 const SIDE_BUTTON: f32 = 56.0;
 /// Fixed height of the number display stage so the keys never shift vertically.
 const NUMBER_STAGE: f32 = 94.0;
+/// The row over Call that names its SIM, while there are two.
+const SIM_ROW: f32 = 36.0;
 /// Suggestions shown at most.
 const SUGGESTIONS: usize = 3;
 /// Digits typed before names are spelled with them, and before numbers
@@ -466,7 +468,41 @@ impl Calls {
             return;
         }
         let number = std::mem::take(&mut self.typed);
-        self.dial(number, window, cx);
+        let slot = self.sims.choice().then(|| self.keypad_sim());
+        self.keypad_slot = None;
+        self.dial_on(number, slot, window, cx);
+    }
+
+    /// The slot of the SIM Call on the keypad calls on: the one picked for
+    /// this call, else dmail's.
+    fn keypad_sim(&self) -> u8 {
+        self.keypad_slot.unwrap_or(self.sims.call)
+    }
+
+    /// Names the SIM Call calls on, while there are two; a tap takes the
+    /// other one for this call.
+    fn sim_row(&self, live: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let name = self.sims.name(self.keypad_sim())?;
+        let secondary = solid(self.look.palette.secondary);
+        let mut pill = chip(&self.look)
+            .id("call-sim")
+            .px(px(14.))
+            .py(px(6.))
+            .gap(px(7.))
+            .child(icon(Icon::Sim, px(14.), secondary))
+            .child(name);
+        if live {
+            pill = self
+                .press(pill, Fill::Clear)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.haptics.tick();
+                    this.keypad_slot = Some(this.sims.other(this.keypad_sim()));
+                    cx.notify();
+                }));
+        }
+        let row = div().h(px(SIM_ROW)).flex().items_end().justify_center();
+        Some(row.child(pill))
     }
 
     /// Whom the typed digits could be, best first: contacts by number or by
@@ -557,8 +593,9 @@ impl Calls {
     ) -> Div {
         let live = layer.live();
         let (width, height) = viewport;
-        let avail_h =
-            (height - self.screen_top() - self.zone_inset(&Screen::Keypad, now)).max(360.);
+        let sim_row = self.sim_row(live, cx);
+        let above = self.screen_top() + sim_row.as_ref().map_or(0.0, |_| SIM_ROW);
+        let avail_h = (height - above - self.zone_inset(&Screen::Keypad, now)).max(360.);
         let metrics = PadMetrics::dialer(width, avail_h);
         let found = self.suggestions();
         let exact = found
@@ -671,6 +708,7 @@ impl Calls {
             )
             .child(self.number_stage(exact, live, cx))
             .child(self.circular_keys("key", metrics, false, live, now, cx))
+            .children(sim_row)
             .child(actions_row)
     }
 

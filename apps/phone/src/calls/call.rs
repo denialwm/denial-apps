@@ -45,10 +45,12 @@ impl Calls {
         };
         let contact = self.people.find(&live.number);
         let detail = if live.tones.is_empty() {
-            match self.people.kind(&live.number) {
-                Some(kind) => format!("{} · {}", tr(kind.label()), live.number),
-                None => live.number.clone(),
-            }
+            let kind = self.people.kind(&live.number);
+            let kind = kind.map(|kind| tr(kind.label()).to_owned());
+            let number = (!live.number.is_empty()).then(|| live.number.clone());
+            let sim = self.sims.name(live.slot);
+            let parts: Vec<String> = [kind, number, sim].into_iter().flatten().collect();
+            parts.join(" · ")
         } else {
             live.tones.clone()
         };

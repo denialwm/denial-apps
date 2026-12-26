@@ -1,4 +1,4 @@
-//! Messages' settings: delivery reports, the SIM dmail uses, the blocked
+//! Messages' settings: delivery reports, the SIM for messages, the blocked
 //! numbers, the sample conversations, and the folder of messages from
 //! blocked senders.
 
@@ -45,13 +45,14 @@ impl Messages {
                 Some(tr("Ask the network to confirm each message arrived").into()),
                 report_toggle,
             ))
-            .child(self.separator())
-            .child(self.row(
-                Icon::Sim,
-                tr("SIM for messages"),
-                None,
-                self.sim_choice(live, cx),
-            ));
+            .when(self.sims.choice(), |sending| {
+                sending.child(self.separator()).child(self.row(
+                    Icon::Sim,
+                    tr("SIM for new conversations"),
+                    Some(tr("A conversation keeps to the SIM of its last message").into()),
+                    self.sim_choice(live, cx),
+                ))
+            });
         let mut blocked = island(&self.look);
         if self.blocked.is_empty() {
             blocked = blocked.child(self.row(Icon::Block, tr("No blocked numbers"), None, div()));
@@ -325,9 +326,10 @@ impl Messages {
         let accent = self.look.accent;
         let on_accent = self.look.on_accent;
         let fg = self.look.palette.foreground;
-        let has_slot = self.sim_slot == 1 || self.sim_slot == 2;
+        let shown = self.sims.message;
+        let has_slot = shown == 1 || shown == 2;
         let pill = has_slot.then(|| {
-            let target = if self.sim_slot == 2 { 1.0 } else { 0.0 };
+            let target = if shown == 2 { 1.0 } else { 0.0 };
             gpui_motion::sprung("sim-pill", &self.look, target, move |at| {
                 div()
                     .absolute()
@@ -340,7 +342,7 @@ impl Messages {
             })
         });
         let segment = |slot: u8, cx: &mut Context<Self>| -> Stateful<Div> {
-            let chosen = self.sim_slot == slot;
+            let chosen = shown == slot;
             let mut segment = div()
                 .id(("sim", slot as usize))
                 .relative()
@@ -366,7 +368,7 @@ impl Messages {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.set_sim_slot(slot, cx);
+                        this.set_message_slot(slot, cx);
                     }));
             }
             segment

@@ -496,8 +496,9 @@ enum Dialog {
     Hidden {
         error: Option<&'static str>,
     },
-    /// The SIM's PIN; `error` says why it is asked again.
+    /// The PIN of the SIM in `slot`; `error` says why it is asked again.
     Pin {
+        slot: u8,
         error: Option<&'static str>,
     },
     /// What Settings' Bluetooth agent asks while pairing with `name`.
