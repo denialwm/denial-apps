@@ -52,10 +52,11 @@ impl Facing {
             .filter(move |camera| Facing::of(camera) == self && camera.role != "auxiliary")
     }
 
-    /// The camera to open facing this way: its main one, else the first.
+    /// The camera to open facing this way: its main one, a macro last.
     pub fn camera(self, cameras: &[Info]) -> Option<&Info> {
         self.cameras(cameras)
             .find(|camera| camera.role == "main")
+            .or_else(|| self.cameras(cameras).find(|camera| camera.role != "macro"))
             .or_else(|| self.cameras(cameras).next())
     }
 }

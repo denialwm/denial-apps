@@ -652,20 +652,24 @@ impl Camera {
     /// The lens buttons facing this way, widest first: this way's own
     /// camera at each of `ZOOMS`, and each other camera the device places
     /// against the main one. Each is the camera, its crop and the main
-    /// camera's zoom that shows the same.
-    fn lenses(&self) -> Vec<(String, f32, f32)> {
+    /// camera's zoom that shows the same, or none for a dedicated macro.
+    fn lenses(&self) -> Vec<(String, f32, Option<f32>)> {
         let Some(own) = self.facing.camera(&self.cameras) else {
             return Vec::new();
         };
-        let base = own.zoom.unwrap_or(1.0);
-        let mut lenses: Vec<_> = ZOOMS.iter().map(|&crop| (own.id.clone(), crop, base * crop)).collect();
-        lenses.extend(
-            self.facing
-                .cameras(&self.cameras)
-                .filter(|camera| camera.id != own.id)
-                .filter_map(|camera| Some((camera.id.clone(), 1.0, camera.zoom?))),
-        );
-        lenses.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let mut lenses = Vec::new();
+        if own.role != "macro" {
+            let base = own.zoom.unwrap_or(1.0);
+            lenses.extend(ZOOMS.map(|crop| (own.id.clone(), crop, Some(base * crop))));
+        }
+        for camera in self.facing.cameras(&self.cameras) {
+            if camera.role == "macro" {
+                lenses.push((camera.id.clone(), 1.0, None));
+            } else if camera.id != own.id && camera.zoom.is_some() {
+                lenses.push((camera.id.clone(), 1.0, camera.zoom));
+            }
+        }
+        lenses.sort_by(|a, b| a.2.unwrap_or(f32::INFINITY).total_cmp(&b.2.unwrap_or(f32::INFINITY)));
         lenses
     }
 
@@ -1081,7 +1085,10 @@ impl Camera {
 
 /// A zoom as a lens button shows it: ".6" and "2", and chosen "0.6×" and
 /// "2×".
-fn zoom_label(zoom: f32, chosen: bool) -> String {
+fn zoom_label(zoom: Option<f32>, chosen: bool) -> String {
+    let Some(zoom) = zoom else {
+        return tr("Macro").to_string();
+    };
     let number = if zoom.fract() == 0.0 { format!("{zoom}") } else { format!("{zoom:.1}") };
     if chosen {
         format!("{number}×")
