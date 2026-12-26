@@ -690,6 +690,23 @@ pub static CHINESE: &[(&str, &str)] = &[
         "Its files, accounts and settings go, as if just installed.",
         "其文件、账号和设置都将删除，如同刚安装一样。",
     ),
+    ("Isolate Android", "隔离安卓"),
+    (
+        "Android's root becomes an ordinary user of this device",
+        "安卓的 root 将成为此设备上的普通用户",
+    ),
+    (
+        "Newer and less tested, so it is off unless you turn it on",
+        "此功能较新，测试较少，因此默认关闭",
+    ),
+    (
+        "Takes effect when Android restarts",
+        "将在安卓重启后生效",
+    ),
+    (
+        "Could not change the isolation: {why}",
+        "无法更改隔离设置：{why}",
+    ),
     ("Restart Android?", "要重启安卓吗？"),
     (
         "Android apps close, and open again on a tap.",

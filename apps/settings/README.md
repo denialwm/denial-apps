@@ -226,7 +226,10 @@ the size of Denial's own: 160 dpi times the scale Denial gives the Settings
 window, set through droidloomd's `set_dpi`, and the same size per unit of
 scale for every screen in Droidloom's `$XDG_CONFIG_HOME/droidloom/density-v1.json`
 (`dpiPerScale`), which Droidloom watches; with no size picked Droidloom
-draws them at Default. The apps are the
+draws them at Default. Isolate Android makes Android's root an ordinary user of
+the device: `droidloomctl isolation on|off`, whose setup asks for the password
+through polkit, then an offer to restart Android, which it takes. A Droidloom
+without that command has no such row. The apps are the
 launcher entries Droidloom exports (`X-Droidloom-Package`). An app's screen
 opens and stops it, shows its version, dates and storage, clears its cache or
 its storage, opens Android's App info for permissions and notifications, and

@@ -19,6 +19,7 @@ const UNIT: &str = "droidloom.service";
 const SYSTEM_UNIT_DIR: &str = "/usr/lib/systemd/user";
 const SOCKET: &str = "/run/droidloom/control.sock";
 const SPEC: &str = "/etc/droidloom/cell.json";
+const CONTROL: &str = "droidloomctl";
 const RELEASE: &str = "/usr/lib/droidloom/last-update.json";
 /// droidloomd answers one request at a time, and opening an app may wait
 /// for Android to start.
@@ -318,6 +319,56 @@ pub fn set_games_driver(driver: GamesDriver) -> Result<(), String> {
     ask(json!({"command": "set_games_driver", "driver": driver})).map(drop)
 }
 
+/// Whether Android is isolated: its root is an ordinary user of this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Isolation {
+    pub on: bool,
+    /// Android last started with the other choice.
+    pub pending: bool,
+}
+
+/// The isolation chosen; None where Droidloom has no such choice. Blocks.
+pub fn isolation() -> Option<Isolation> {
+    let output = std::process::Command::new(CONTROL)
+        .args(["--json", "isolation"])
+        .output()
+        .ok()?;
+    read_isolation(&output.stdout)
+}
+
+fn read_isolation(said: &[u8]) -> Option<Isolation> {
+    let state: Value = serde_json::from_slice(said).ok()?;
+    Some(Isolation {
+        on: state["isolated"].as_bool()?,
+        pending: state["pending"] == true,
+    })
+}
+
+/// Isolates Android from its next start on, or no more; blocks until
+/// Droidloom's setup is done. Denial's polkit agent asks for a password.
+pub fn set_isolation(on: bool) -> Result<(), String> {
+    let output = std::process::Command::new(CONTROL)
+        .args(["isolation", if on { "on" } else { "off" }])
+        .output()
+        .map_err(|error| error.to_string())?;
+    match output.status.code() {
+        Some(0) => Ok(()),
+        // pkexec's own: the password asked for was not given, or the
+        // rules do not allow it.
+        Some(126 | 127) => Err("Not allowed".to_owned()),
+        _ => Err(setup_failure(&String::from_utf8_lossy(&output.stderr))),
+    }
+}
+
+/// Why Droidloom's setup failed: the first it says so is the cause.
+fn setup_failure(said: &str) -> String {
+    said.lines()
+        .find_map(|line| line.strip_prefix("Droidloom package setup failed: "))
+        .or_else(|| said.lines().last())
+        .unwrap_or("Droidloom did not answer")
+        .to_owned()
+}
+
 /// The release Droidloom runs, as its updater recorded it.
 pub fn release() -> Option<String> {
     let record: Value = serde_json::from_str(&std::fs::read_to_string(RELEASE).ok()?).ok()?;
@@ -590,6 +641,35 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolation_is_read_where_droidloom_has_it() {
+        let read = |said: &str| read_isolation(said.as_bytes());
+        let state = |on, pending| Some(Isolation { on, pending });
+        assert_eq!(
+            read("{\"isolated\":true,\"pending\":false}\n"),
+            state(true, false)
+        );
+        assert_eq!(
+            read("{\"isolated\":false,\"pending\":true}"),
+            state(false, true)
+        );
+        // An older droidloomctl says nothing on its output.
+        assert_eq!(read(""), None);
+    }
+
+    #[test]
+    fn setup_says_the_cause_first() {
+        let said = "Administrator authentication is needed to write /etc/droidloom/cell.json.\n\
+            Droidloom package setup failed: /data: no idmapped mounts\n\
+            Droidloom package setup failed: setup failed; the reason is above\n";
+        assert_eq!(setup_failure(said), "/data: no idmapped mounts");
+        assert_eq!(
+            setup_failure("droidloomctl: no package\n"),
+            "droidloomctl: no package"
+        );
+        assert_eq!(setup_failure(""), "Droidloom did not answer");
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

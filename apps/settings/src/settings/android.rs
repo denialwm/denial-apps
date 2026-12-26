@@ -23,7 +23,9 @@ use super::system::APP_ICON;
 use super::{Dialog, Layer, Screen, Settings};
 use crate::apps::{self, App};
 use crate::catalog::Section;
-use crate::droidloom::{self, Action, Cell, Density, Details, GamesDriver, Stats, Unit, UnitState};
+use crate::droidloom::{
+    self, Action, Cell, Density, Details, GamesDriver, Isolation, Stats, Unit, UnitState,
+};
 use crate::{about, clock};
 
 /// How often the page reads how Android runs.
@@ -82,6 +84,11 @@ pub(super) struct Android {
     /// The driver games start with, read like the density.
     games: Option<GamesDriver>,
     reading_games: bool,
+    /// Read when the page opens and when Android gets ready; None where
+    /// Droidloom has no such choice.
+    isolation: Option<Isolation>,
+    /// Waiting for the password, or for Droidloom's setup.
+    isolating: bool,
     reading: Option<Task<()>>,
 }
 
@@ -113,6 +120,7 @@ impl Settings {
             self.android.release = droidloom::release();
             self.android.density = None;
             self.android.games = None;
+            self.read_isolation(cx);
             self.read_android_apps(cx);
         }
         if let Screen::AndroidApp { package } = &self.screen {
@@ -189,6 +197,7 @@ impl Settings {
         {
             android.restarting = false;
         }
+        let was_ready = android.stats.as_ref().is_some_and(|stats| stats.ready);
         android.stats = stats;
         android.read = true;
         let ready = android.stats.as_ref().is_some_and(|stats| stats.ready);
@@ -196,6 +205,10 @@ impl Settings {
             android.density = None;
             android.games = None;
         } else if self.screen.is_page("android") {
+            if !was_ready {
+                self.read_isolation(cx);
+            }
+            let android = &self.android;
             if android.density.is_none() && !android.reading_density {
                 self.read_density(cx);
             }
@@ -236,6 +249,53 @@ impl Settings {
                 if let Err(why) = set {
                     view.android.games = Some(before);
                     view.note(fill("Android said: {why}", &[("why", &why)]), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn read_isolation(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let isolation = cx.background_spawn(async { droidloom::isolation() }).await;
+            let _ = this.update(cx, |view, cx| {
+                if !view.android.isolating && view.android.isolation != isolation {
+                    view.android.isolation = isolation;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Isolates Android or stops that, then offers the restart it takes.
+    fn isolate_android(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(before) = self.android.isolation else {
+            return;
+        };
+        self.android.isolating = true;
+        self.android.isolation = Some(Isolation { on, ..before });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (set, now) = cx
+                .background_spawn(
+                    async move { (droidloom::set_isolation(on), droidloom::isolation()) },
+                )
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.android.isolating = false;
+                let now = now.unwrap_or(before);
+                view.android.isolation = Some(now);
+                match set {
+                    Err(why) => view.note(
+                        fill("Could not change the isolation: {why}", &[("why", &why)]),
+                        cx,
+                    ),
+                    Ok(()) if now.pending && view.android.stats.is_some() => {
+                        view.ask_restart_android(cx)
+                    }
+                    Ok(()) => {}
                 }
                 cx.notify();
             });
@@ -492,6 +552,10 @@ impl Settings {
                 ),
             );
         }
+        if let Some(isolation) = android.isolation {
+            parts.push(self.chip_row("Security"));
+            parts.push(self.isolation_island(isolation, live, cx));
+        }
         if let Some(stats) = &android.stats {
             let mut rows: Vec<(&str, String)> = vec![("Running for", about::up_time(stats.up))];
             if let Some(ready_in) = stats.ready_in {
@@ -563,6 +627,42 @@ impl Settings {
             },
         ));
         parts
+    }
+
+    fn isolation_island(
+        &self,
+        Isolation { on, pending }: Isolation,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let detail = if pending && self.android.stats.is_some() && !self.android.isolating {
+            "Takes effect when Android restarts"
+        } else {
+            "Android's root becomes an ordinary user of this device"
+        };
+        let row = self
+            .row(
+                "android-isolation",
+                None,
+                tr("Isolate Android"),
+                Some(tr(detail).into()),
+                (true, false),
+            )
+            .child(self.toggle(on));
+        let live = live && !self.android.isolating;
+        island(&self.look)
+            .child(self.live(row, live, cx, move |this, _, cx| {
+                this.isolate_android(!on, cx)
+            }))
+            .child(
+                div()
+                    .px(px(ROW_PAD))
+                    .pb(px(ROW_PAD))
+                    .text_color(solid(self.look.palette.secondary))
+                    .child(tr(
+                        "Newer and less tested, so it is off unless you turn it on",
+                    )),
+            )
     }
 
     /// Titled rows, each with its value.
