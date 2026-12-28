@@ -869,6 +869,7 @@ impl Manager {
                     if !check {
                         let target = setting("engine-target").unwrap_or_default();
                         let platform = setting("platform").unwrap_or_default();
+                        let jit_release_supported = activation.supports_jit_bundles();
                         builder::build(
                             store,
                             &id,
@@ -876,6 +877,7 @@ impl Manager {
                                 engine_root: &absolute(Path::new(&engine_root)),
                                 engine_target: &target,
                                 platform: &platform,
+                                jit_release_supported,
                             },
                             &say,
                         )?;
@@ -974,6 +976,7 @@ impl Manager {
                 )?;
                 let engine_target = setting("engine-target").unwrap_or_default();
                 let platform = setting("platform").unwrap_or_default();
+                let jit_release_supported = activation.supports_jit_bundles();
                 builder::build(
                     store,
                     &id,
@@ -981,6 +984,7 @@ impl Manager {
                         engine_root: &absolute(Path::new(&engine_root)),
                         engine_target: &engine_target,
                         platform: &platform,
+                        jit_release_supported,
                     },
                     &|line| context.say(line),
                 )?;

@@ -14,6 +14,8 @@ use crate::util::{self, Map, Result, canonical, display, fail, is_word, obj, tex
 
 /// deniald loads compositions that carry no engine of their own.
 pub const BUNDLE_CAPABILITY: &str = "pluginBundleV2";
+/// deniald can run `jit_release` plugin bundles carrying `kernel_blob.bin`.
+pub const JIT_BUNDLE_CAPABILITY: &str = "pluginBundleJitV1";
 
 const LOG_IN_AGAIN: &str =
     "Log out and back into Denial once to finish the update. Your plugin choices are saved.";
@@ -60,6 +62,15 @@ impl Activation {
             return fail(LOG_IN_AGAIN);
         }
         Ok(())
+    }
+
+    /// Whether the running deniald accepts `jit_release` kernel bundles.
+    pub fn supports_jit_bundles(&self) -> bool {
+        let native = self.status();
+        native.get("available") != Some(&Value::Bool(false))
+            && capabilities(&native)
+                .iter()
+                .any(|capability| capability == JIT_BUNDLE_CAPABILITY)
     }
 
     /// The candidate whose bundle `bundle` is in this manager's state.

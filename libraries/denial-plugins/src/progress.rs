@@ -95,10 +95,13 @@ pub fn job_progress(operation: &str, message: &str) -> Option<Map> {
         || message == "Preparing plugin discovery"
     {
         (1, "Checking plugin compatibility")
-    } else if message == "Preparing the release compiler" {
+    } else if message == "Preparing the release compiler"
+        || message == "Preparing the base desktop kernel"
+    {
         (building(2, 0), "Preparing your desktop build")
     } else if [
         "Compiling Dart sources",
+        "Compiling your plugins",
         "Optimizing and generating native code",
         "Preparing assets",
     ]

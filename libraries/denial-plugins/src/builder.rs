@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::graph::Graph;
+use crate::jit_builder;
 use crate::object;
 use crate::progress::CompilerProgress;
 use crate::store::{DigestCache, Store, validate_id};
@@ -25,11 +27,17 @@ pub fn valid_bundle(bundle: &Path) -> bool {
         }
         let manifest = read_json_map(&bundle.join("denial-plugin-bundle.json"))?;
         let id = bundle.parent().map(util::name_of).unwrap_or_default();
-        Ok(text(&manifest, "id") == Some(id.as_str())
-            && text(&manifest, "app_sha256")
+        if text(&manifest, "id") != Some(id.as_str()) {
+            return Ok(false);
+        }
+        match text(&manifest, "mode") {
+            Some("jit_release") => jit_builder::valid_jit_bundle(bundle, &manifest),
+            Some("release") => Ok(text(&manifest, "app_sha256")
                 == Some(file_digest(&bundle.join("lib/libapp.so"))?.as_str())
-            && text(&manifest, "assets_sha256")
-                == Some(plain_tree_digest(&bundle.join("data/flutter_assets"))?.as_str()))
+                && text(&manifest, "assets_sha256")
+                    == Some(plain_tree_digest(&bundle.join("data/flutter_assets"))?.as_str())),
+            _ => Ok(false),
+        }
     };
     check().unwrap_or(false)
 }
@@ -133,6 +141,16 @@ pub struct BuildRequest<'a> {
     pub engine_root: &'a Path,
     pub engine_target: &'a str,
     pub platform: &'a str,
+    /// Whether the running compositor supports `jit_release` bundles.
+    pub jit_release_supported: bool,
+}
+
+fn requested_jit_mode() -> Option<bool> {
+    match std::env::var("DENIAL_PLUGINS_BUILD_MODE").ok().as_deref() {
+        Some("jit_release") => Some(true),
+        Some("aot") => Some(false),
+        _ => None,
+    }
 }
 
 /// Builds candidate `id`, already planned. Planning and building run back to
@@ -155,9 +173,57 @@ pub fn build(
     if text(&plan, "status") != Some("planned") || candidate.join("bundle").exists() {
         return fail("This selection was already built; apply it again to build a new one");
     }
-    progress("Preparing the release compiler");
     let flutter = PathBuf::from(text(&plan, "flutter").unwrap_or(""));
+    let runtime_root = PathBuf::from(text(&plan, "runtimeRoot").unwrap_or(""));
+    let output = candidate.join("assembly");
+    let app = candidate.join("app");
     let mut digests = DigestCache::new(store);
+
+    let force_jit = requested_jit_mode();
+    let allow_jit = match force_jit {
+        Some(true) => true,
+        Some(false) => false,
+        None => request.jit_release_supported,
+    };
+    let jit_tools = if allow_jit {
+        let tools = jit_builder::locate_tools(
+            &flutter,
+            request.engine_root,
+            request.engine_target,
+            &runtime_root,
+            request.platform,
+        );
+        match tools {
+            Some(tools) => {
+                let graph = Graph::read(&app)?;
+                let base_closure = jit_builder::base_package_closure(&graph, &plan);
+                if jit_builder::has_custom_flutter_assets(&graph, &base_closure) {
+                    if force_jit == Some(true) {
+                        return fail(
+                            "jit_release mode does not yet support plugins with custom Flutter assets/fonts/shaders",
+                        );
+                    }
+                    None
+                } else {
+                    Some(tools)
+                }
+            }
+            None if force_jit == Some(true) => {
+                return fail(
+                    "jit_release build requested, but libflutter_engine_jit_release.so or Dart kernel tools are missing",
+                );
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    if let Some(tools) = jit_tools {
+        return build_jit_release(store, id, request, &plan, &candidate, &app, &output, &tools, &mut digests, progress);
+    }
+
+    progress("Preparing the release compiler");
     // The engine these compilers belong to; deniald compares it with the
     // session's only to explain a start that failed.
     let engine = request
@@ -170,8 +236,6 @@ pub fn build(
     } else {
         None
     };
-    let output = candidate.join("assembly");
-    let app = candidate.join("app");
     let cache_key = match text(&plan, "compositionKey") {
         Some(composition) => Some(content_key(&Value::Object(object! {
             "format" => 2,
@@ -261,6 +325,111 @@ pub fn build(
         "source_identity" => plan.get("sourceIdentity").cloned().unwrap_or(Value::Null),
         "pub_lock_sha256" => file_digest(&app.join("pubspec.lock"))?,
     });
+    {
+        use std::io::Write;
+        let path = bundle.join("denial-plugin-bundle.json");
+        let mut file = std::fs::File::create(&path)?;
+        file.write_all(util::pretty(&Value::Object(manifest.clone())).as_bytes())?;
+        file.sync_all()?;
+    }
+    // deniald loads only a bundle nothing can write to any more.
+    util::run_args("chmod", &["-R", "a-w", "--", &display(&bundle)], None)?;
+    let mut record = object! {
+        "id" => id,
+        "status" => "built",
+        "bundle" => display(&bundle),
+        "manifest" => manifest.clone(),
+    };
+    if let Some(key) = &cache_key {
+        record.insert("cacheKey".into(), key.clone().into());
+    }
+    if let Some(retained) = &retained {
+        record.insert(
+            "reusedFrom".into(),
+            retained
+                .parent()
+                .map(util::name_of)
+                .unwrap_or_default()
+                .into(),
+        );
+    }
+    store.write(&format!("candidates/{id}/build.json"), record)?;
+    let mut built = plan.clone();
+    built.insert("status".into(), "built".into());
+    store.write(&format!("candidates/{id}/plan.json"), built)?;
+    if let Some(key) = &cache_key {
+        store.write(&format!("cache/builds/{key}.json"), object! {"id" => id})?;
+    }
+    Ok(object! {
+        "id" => id,
+        "bundle" => display(&bundle),
+        "manifest" => manifest,
+        "reused" => retained.is_some(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_jit_release(
+    store: &Store,
+    id: &str,
+    request: &BuildRequest,
+    plan: &Map,
+    candidate: &Path,
+    app: &Path,
+    output: &Path,
+    tools: &jit_builder::JitTools,
+    digests: &mut DigestCache,
+    progress: &dyn Fn(&str),
+) -> Result<Map> {
+    progress("Preparing the release compiler");
+    let cache_key = match text(plan, "compositionKey") {
+        Some(composition) => Some(content_key(&Value::Object(object! {
+            "format" => 4,
+            "mode" => "jit_release",
+            "composition" => composition,
+            "compiler" => jit_builder::jit_compiler_fingerprint(tools, digests)?,
+            "platform" => request.platform,
+        }))),
+        None => None,
+    };
+    let retained = cache_key.as_deref().and_then(|key| lookup(store, key));
+    let bundle = candidate.join("bundle");
+    let (kernel_sha256, engine_sha256) = if let Some(retained) = &retained {
+        progress("Reusing a verified desktop bundle");
+        std::fs::create_dir_all(bundle.join("data"))?;
+        util::run_args(
+            "cp",
+            &[
+                "-a",
+                "--",
+                &display(&retained.join("data/flutter_assets")),
+                &display(&bundle.join("data/flutter_assets")),
+            ],
+            None,
+        )?;
+        let kernel_sha = file_digest(&bundle.join("data/flutter_assets/kernel_blob.bin"))?;
+        let engine_sha = digests.digest(&tools.jit_engine)?;
+        digests.save()?;
+        (kernel_sha, engine_sha)
+    } else {
+        jit_builder::compile_jit_release(
+            store, tools, plan, app, output, &bundle, digests, progress,
+        )?
+    };
+    progress("Validating and sealing the new bundle");
+    let manifest = object! {
+        "schema" => 1,
+        "flutter_generation" => plan.get("flutterGeneration").cloned().unwrap_or(Value::Null),
+        "id" => id,
+        "mode" => "jit_release",
+        "platform" => request.platform,
+        "engine_sha256" => engine_sha256,
+        "kernel_sha256" => kernel_sha256,
+        "assets_sha256" => plain_tree_digest(&bundle.join("data/flutter_assets"))?,
+        "framework_revision" => obj(plan.get("flutterVersion").unwrap_or(&Value::Null)).get("frameworkRevision").cloned().unwrap_or(Value::Null),
+        "source_identity" => plan.get("sourceIdentity").cloned().unwrap_or(Value::Null),
+        "pub_lock_sha256" => file_digest(&app.join("pubspec.lock"))?,
+    };
     {
         use std::io::Write;
         let path = bundle.join("denial-plugin-bundle.json");
