@@ -11,9 +11,9 @@ use denial_look_gpui::{
     Icon, chip, color, control_fill, control_radius, icon, island, solid,
 };
 use gpui::{
-    Context, Div, ElementId, FontWeight, HitboxBehavior, Hsla, LongPressEvent, MouseButton,
-    ObjectFit, SharedString, Stateful, TouchPhase, Window, canvas, div, img, prelude::*, px,
-    relative,
+    ClickEvent, Context, Div, ElementId, FontWeight, HitboxBehavior, Hsla, LongPressEvent,
+    MouseButton, ObjectFit, SharedString, Stateful, TouchPhase, Window, canvas, div, img,
+    prelude::*, px, relative,
 };
 
 use super::Files;
@@ -278,13 +278,15 @@ impl Files {
                     }
                 }),
             )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if let ClickEvent::Mouse(mouse) = event
+                    && mouse.up.button == MouseButton::Right
+                {
                     cx.stop_propagation();
-                    this.open_item_menu(right_entry.clone(), Some(event.position), window, cx);
-                }),
-            )
+                    this.open_item_menu(right_entry.clone(), Some(mouse.up.position), window, cx);
+                }
+            }))
             .child(
                 canvas(
                     move |bounds, window, _| {

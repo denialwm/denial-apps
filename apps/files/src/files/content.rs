@@ -606,7 +606,7 @@ impl Files {
                     .border_color(solid(look.accent))
             })
             .when(!drop_hot && selected, |r| r.bg(color(look.accent, 0.18)))
-            .when(!drop_hot && focused && !selected && self.wide, |r| {
+            .when(!drop_hot && focused && !selected, |r| {
                 r.bg(color(look.palette.foreground, 0.04))
             })
             .when(self.wide && !selected && !drop_hot, |r| {
