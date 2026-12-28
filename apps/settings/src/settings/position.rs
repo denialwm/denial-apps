@@ -12,6 +12,7 @@ use gpui::{AsyncApp, Context, Div, SharedString, WeakEntity, prelude::*};
 use super::cellular::Info;
 use super::parts::{ROW_GAP, ROW_PAD, TILE};
 use super::{Layer, Settings};
+use crate::droidloom;
 use crate::location::{self, Fix, Gps};
 
 const SEPARATOR: f32 = ROW_PAD + TILE + ROW_GAP;
@@ -132,7 +133,11 @@ impl Settings {
         }
 
         parts.push(self.chip_row("Apps"));
-        let description = "Denial asks the first time an app wants your location. Apps that asked are listed here.";
+        let description = if droidloom::installed() {
+            "Denial asks the first time an app wants your location. Apps that asked are listed here. Android apps are not: they ask inside Android."
+        } else {
+            "Denial asks the first time an app wants your location. Apps that asked are listed here."
+        };
         match self.permission_status() {
             Some(status) => parts.push(island(&self.look).child(self.row(
                 "location-apps",

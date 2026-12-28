@@ -1224,6 +1224,10 @@ pub static CHINESE: &[(&str, &str)] = &[
         "Denial asks the first time an app wants your location. Apps that asked are listed here.",
         "应用首次请求你的位置时，Denial 会询问你。请求过的应用会列在这里。",
     ),
+    (
+        "Denial asks the first time an app wants your location. Apps that asked are listed here. Android apps are not: they ask inside Android.",
+        "应用首次请求你的位置时，Denial 会询问你。请求过的应用会列在这里。Android 应用不会列出：它们在 Android 内请求。",
+    ),
     ("{count} satellites", "{count} 颗卫星"),
     ("Located", "已定位"),
     ("Within {distance}, from {satellites}", "误差在 {distance} 以内，来自 {satellites}"),
