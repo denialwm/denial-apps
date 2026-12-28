@@ -551,6 +551,15 @@ impl Browser {
                     .truncate()
                     .child(say(option.label.clone())),
             )
+            .children((!option.detail.is_empty()).then(|| {
+                div()
+                    .flex_none()
+                    .max_w(px(150.))
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(solid(self.look.palette.secondary))
+                    .child(say(option.detail.clone()))
+            }))
             .children(chosen.then(|| icon(Icon::Read, px(20.), solid(self.look.accent_text))))
             .map(|row| {
                 if option.disabled {

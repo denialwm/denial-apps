@@ -268,6 +268,29 @@ impl Strip {
         self.drag.is_some()
     }
 
+    /// The tab the pointer has, and where on it.
+    pub fn held(&self) -> Option<(i64, f32)> {
+        self.drag.as_ref().map(|drag| (drag.id, drag.grip))
+    }
+
+    /// Which place `x` on the strip is over, for one more tab.
+    pub fn place_at(&self, x: f32) -> usize {
+        let count = self.places.len();
+        let at = (x + self.scrolled()) / self.width(count + 1);
+        (at.max(0.0) as usize).min(count)
+    }
+
+    /// The pointer came back to `x` with the tab it had taken at `grip`.
+    pub fn resume(&mut self, id: i64, grip: f32, x: f32) {
+        self.drag = Some(Drag {
+            id,
+            grip,
+            from: x,
+            to: x,
+            moved: true,
+        });
+    }
+
     /// The tab that is off its place.
     pub fn dragged(&self) -> Option<i64> {
         let drag = self.drag.as_ref().filter(|drag| drag.moved)?;
@@ -351,5 +374,15 @@ mod tests {
         assert_eq!(strip.drag(-50.0), Some((1, 0)));
         strip.drop();
         assert!(!strip.dragging());
+        // It is taken out, and comes back over the last one.
+        let two = tabs(&[2, 3]);
+        settled(&mut strip, &two, 2, 1000.0, &look);
+        assert_eq!(strip.place_at(WIDEST + 30.0), 1);
+        assert_eq!(strip.place_at(5000.0), 2);
+        assert_eq!(strip.place_at(-9.0), 0);
+        strip.resume(1, 20.0, WIDEST + 30.0);
+        strip.advance(&tabs(&[2, 1, 3]), 1, 1000.0, &look, Instant::now());
+        assert_eq!(strip.dragged(), Some(1));
+        assert_eq!(strip.places[1].left(), WIDEST + 10.0);
     }
 }

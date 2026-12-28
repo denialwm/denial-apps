@@ -2,6 +2,8 @@ mod camera;
 mod engine;
 mod led;
 mod library;
+mod roll;
+mod session;
 mod words;
 
 use gpui::{

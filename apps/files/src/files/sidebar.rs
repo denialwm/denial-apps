@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP, TOUCH};
+use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
 use denial_look::words::tr;
 use denial_look::{HOVER_FILL, INSET, PRESSED_FILL, lerp_rgb};
 use denial_look_gpui::{Icon, color, control_fill, control_radius, icon, island, solid};
@@ -22,15 +22,35 @@ impl Files {
     /// Desktop left sidebar pane aligned flush with the top bar's left edge
     /// (`CONTENT_EDGE`) and top-aligned with the file list/grid island.
     pub(super) fn desktop_sidebar(&self, now: Instant, cx: &mut Context<Self>) -> Div {
-        let sections = self.navigation_sections(true, now, cx);
-        div()
+        let total_places = self.places.len() + 2;
+        let places_h =
+            (total_places as f32) * 42.0 + (total_places.saturating_sub(1) as f32) + 1.0;
+        let bm_shown = self.prefs.bookmarks.len().min(4);
+        let bm_h = if bm_shown == 0 {
+            0.0
+        } else {
+            (bm_shown as f32) * 42.0 + (bm_shown.saturating_sub(1) as f32) + 1.0 + ISLAND_GAP
+        };
+        let min_drives_h = if self.mounts.is_empty() {
+            0.0
+        } else {
+            ISLAND_GAP + 112.0
+        };
+        let sidebar_h = self.viewport_height - (10.0 + GROUP_HEIGHT + ISLAND_GAP) - 12.0;
+        let outer_scroll = sidebar_h < places_h + bm_h + min_drives_h;
+
+        let sections = self.navigation_sections(true, outer_scroll, now, cx);
+        let outer = div()
             .w(px(SIDEBAR_WIDTH))
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
-            .overflow_hidden()
-            .child(
+            .overflow_hidden();
+        if outer_scroll {
+            // Very short window: let the whole sidebar scroll instead of
+            // shrinking Places or starving Drives.
+            outer.child(
                 div()
                     .cull_offscreen()
                     .replay_scroll(|_, _, _| false)
@@ -40,6 +60,28 @@ impl Files {
                     .overflow_y_scroll()
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.sidebar_scroll)
+                    .child(
+                        div()
+                            .w_full()
+                            .pl(px(CONTENT_EDGE))
+                            .pr_0()
+                            .pt_0()
+                            .pb(px(12.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(ISLAND_GAP))
+                            .children(sections),
+                    ),
+            )
+        } else {
+            // Normal desktop height: Places stays fixed at full height and the
+            // Drives card fills only up to the remaining space and scrolls
+            // internally, so the outer column never jiggles by a pixel.
+            outer.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .pl(px(CONTENT_EDGE))
                     .pr_0()
                     .pt_0()
@@ -47,8 +89,10 @@ impl Files {
                     .flex()
                     .flex_col()
                     .gap(px(ISLAND_GAP))
+                    .overflow_hidden()
                     .children(sections),
             )
+        }
     }
 
     /// Mobile Browse tab: storage overview, places, bookmarks and volumes.
@@ -58,7 +102,7 @@ impl Files {
         now: Instant,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let sections = self.navigation_sections(false, now, cx);
+        let sections = self.navigation_sections(false, true, now, cx);
         div()
             .cull_offscreen()
             .replay_scroll(|_, _, _| false)
@@ -67,17 +111,27 @@ impl Files {
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.browse_scroll)
-            .px(px(CONTENT_EDGE))
-            .pt(px(self.mobile_screen_top()))
-            .pb(px(bottom))
-            .flex()
-            .flex_col()
-            .gap(px(ISLAND_GAP))
-            .children(sections)
+            .child(
+                div()
+                    .w_full()
+                    .px(px(CONTENT_EDGE))
+                    .pt(px(self.mobile_screen_top()))
+                    .pb(px(bottom))
+                    .flex()
+                    .flex_col()
+                    .gap(px(ISLAND_GAP))
+                    .children(sections),
+            )
             .into_any_element()
     }
 
-    fn navigation_sections(&self, wide: bool, now: Instant, cx: &mut Context<Self>) -> Vec<Div> {
+    fn navigation_sections(
+        &self,
+        wide: bool,
+        outer_scroll: bool,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
         let look = &self.look;
         let sep = color(look.palette.separator, look.palette.separator_alpha);
         let mut sections = Vec::new();
@@ -168,10 +222,11 @@ impl Files {
         );
         let (op0, dy0) = self.launch.item(0, now);
         if wide {
-            sections.push(places_card.relative().top(px(dy0)).opacity(op0));
+            sections.push(places_card.flex_none().relative().top(px(dy0)).opacity(op0));
         } else {
             sections.push(
                 div()
+                    .flex_none()
                     .relative()
                     .top(px(dy0))
                     .opacity(op0)
@@ -231,13 +286,36 @@ impl Files {
                     );
                 rows.push(row);
             }
-            let bm_card = build_nav_island(look, sep, rows);
+            let bm_card = if wide && count > 4 {
+                let mut inner = div().w_full().flex().flex_col();
+                for (ix, row) in rows.into_iter().enumerate() {
+                    if ix > 0 {
+                        inner = inner.child(div().flex_none().h(px(1.)).ml(px(43.)).bg(sep));
+                    }
+                    inner = inner.child(row);
+                }
+                island(look).flex_none().overflow_hidden().child(
+                    div()
+                        .cull_offscreen()
+                        .replay_scroll(|_, _, _| false)
+                        .id("desktop-bookmarks-scroll")
+                        .w_full()
+                        .max_h(px(4.0 * 42.0 + 3.0))
+                        .overflow_y_scroll()
+                        .restrict_scroll_to_axis()
+                        .track_scroll(&self.bookmarks_scroll)
+                        .child(inner),
+                )
+            } else {
+                build_nav_island(look, sep, rows)
+            };
             let (op, dy) = self.launch.item(sections.len(), now);
             if wide {
-                sections.push(bm_card.relative().top(px(dy)).opacity(op));
+                sections.push(bm_card.flex_none().relative().top(px(dy)).opacity(op));
             } else {
                 sections.push(
                     div()
+                        .flex_none()
                         .relative()
                         .top(px(dy))
                         .opacity(op)
@@ -253,10 +331,10 @@ impl Files {
         // 3. Storage / Mounted volumes island.
         if !self.mounts.is_empty() {
             let count = self.mounts.len();
-            let mut mount_island = island(look).flex().flex_col().overflow_hidden();
+            let mut mount_list = div().w_full().flex().flex_col();
             for (ix, mount) in self.mounts.iter().enumerate() {
                 if ix > 0 {
-                    mount_island = mount_island.child(div().h(px(1.)).ml(px(46.)).bg(sep));
+                    mount_list = mount_list.child(div().flex_none().h(px(1.)).ml(px(46.)).bg(sep));
                 }
                 let loc = Location::Folder(mount.mount_point.clone());
                 let active = wide && self.location == loc;
@@ -273,6 +351,7 @@ impl Files {
                 let drop_targets = self.drop_targets.clone();
                 let row = div()
                     .id(("mount", ix))
+                    .flex_none()
                     .relative()
                     .px(px(12.))
                     .py(px(10.))
@@ -354,14 +433,42 @@ impl Files {
                                     .child(mount.usage_text.clone()),
                             ),
                     );
-                mount_island = mount_island.child(row);
+                mount_list = mount_list.child(row);
             }
             let (op, dy) = self.launch.item(sections.len(), now);
             if wide {
+                let scroller = div()
+                    .cull_offscreen()
+                    .replay_scroll(|_, _, _| false)
+                    .id("desktop-mounts-scroll")
+                    .w_full()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.mounts_scroll)
+                    .child(mount_list);
+                let mount_island = if outer_scroll {
+                    island(look)
+                        .flex_none()
+                        .overflow_hidden()
+                        .child(scroller.max_h(px(152.)))
+                } else {
+                    // Hug content when drives fit, or clamp to the exact
+                    // remaining sidebar height via Taffy flex shrinking and
+                    // scroll internally with zero pixel rounding drift.
+                    island(look)
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(scroller)
+                };
                 sections.push(mount_island.relative().top(px(dy)).opacity(op));
             } else {
+                let mount_island = island(look).flex_none().overflow_hidden().child(mount_list);
                 sections.push(
                     div()
+                        .flex_none()
                         .relative()
                         .top(px(dy))
                         .opacity(op)
@@ -405,6 +512,7 @@ impl Files {
         let ink = lerp_rgb(look.palette.foreground, look.accent_text, under);
         div()
             .id(id)
+            .flex_none()
             .relative()
             .h(px(row_h))
             .px(px(12.))
@@ -481,7 +589,12 @@ fn build_places_island(
     rows: Vec<Stateful<Div>>,
     pill: Option<(f32, f32)>,
 ) -> Div {
-    let mut card = island(look).relative().flex().flex_col().overflow_hidden();
+    let mut card = island(look)
+        .flex_none()
+        .relative()
+        .flex()
+        .flex_col()
+        .overflow_hidden();
     if let Some((pos, alpha)) = pill {
         card = card.child(
             div()
@@ -496,7 +609,7 @@ fn build_places_island(
     }
     for (ix, row) in rows.into_iter().enumerate() {
         if ix > 0 {
-            card = card.child(div().h(px(1.)).ml(px(43.)).bg(sep));
+            card = card.child(div().flex_none().h(px(1.)).ml(px(43.)).bg(sep));
         }
         card = card.child(row);
     }
@@ -504,10 +617,10 @@ fn build_places_island(
 }
 
 fn build_nav_island(look: &denial_look::Look, sep: gpui::Hsla, rows: Vec<Stateful<Div>>) -> Div {
-    let mut card = island(look).flex().flex_col().overflow_hidden();
+    let mut card = island(look).flex_none().flex().flex_col().overflow_hidden();
     for (ix, row) in rows.into_iter().enumerate() {
         if ix > 0 {
-            card = card.child(div().h(px(1.)).ml(px(43.)).bg(sep));
+            card = card.child(div().flex_none().h(px(1.)).ml(px(43.)).bg(sep));
         }
         card = card.child(row);
     }

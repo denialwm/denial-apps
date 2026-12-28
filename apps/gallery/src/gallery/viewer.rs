@@ -1,8 +1,8 @@
 //! Full-screen photo and video viewer:
 //! - Hero open and close animations flying between the photo's grid tile and
 //!   its fitted stage rectangle.
-//! - Mobile: touch swipe between items, tap to toggle chrome, double-tap to
-//!   zoom around tap, free 2D touch-drag pan with fling deceleration.
+//! - Mobile: touch swipe between items, tap to toggle chrome, double-tap and
+//!   two-finger pinch to zoom, free 2D touch-drag pan with fling deceleration.
 //! - Desktop: keyboard arrows, hoverable prev/next chevrons, mouse wheel zoom
 //!   around cursor, trackpad pinch zoom, mouse drag pan when zoomed, zoom bar
 //!   controls and a frosted glass Info panel sliding in as an overlay on the
@@ -11,20 +11,22 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT};
+use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TAB_BAR};
 use denial_look::words::{fill, tr};
-use denial_look::{INSET, Look, MIN_RADIUS, Tween, decelerate, lerp, motion, palette};
+use denial_look::{
+    INSET, Look, MIN_RADIUS, Spring, SpringParams, Tween, decelerate, lerp, motion, palette,
+};
 use denial_look_gpui::{Icon, color, glass_group, icon, solid};
 use gpui::{
-    ClickEvent, Context, DispatchPhase, Div, FontWeight, HitboxBehavior, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point,
-    ScrollEvent, ScrollSource, Task, TouchDragEvent, TouchPhase, Window, canvas, div, img,
-    prelude::*, px,
+    Bounds, ClickEvent, Corners, Context, DispatchPhase, Div, FontWeight, HitboxBehavior,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels,
+    Point, ScrollEvent, ScrollSource, Task, TouchDragEvent, TouchPhase, Window, canvas, div, img,
+    point, prelude::*, px, size,
 };
 
 use super::playback::{self, Hole};
 use super::parts::{dark_glyph_button, dark_icon_button, dark_smoke};
-use super::{Gallery, SIDEBAR_WIDTH, Sheet};
+use super::{Gallery, SIDEBAR_WIDTH, Section, Sheet};
 use crate::exif::{day_label, file_size, long_date};
 use crate::icons::Glyph;
 use crate::library::{DecodeRequest, MediaItem, MediaKind};
@@ -36,6 +38,8 @@ const EDGE_GIVE: f32 = 0.32;
 const BOTTOM_BAR: f32 = 56.0;
 const DOUBLE_TAP_ZOOM: f32 = 2.5;
 const MAX_ZOOM: f32 = 6.0;
+const MIN_PINCH_SCALE: f32 = 0.72;
+const MAX_PINCH_SCALE: f32 = MAX_ZOOM * 1.25;
 const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(270);
 const FLING_SECS: f32 = motion::SLIDE as f32 / 1000.0 / 4.0;
 const STILL_THRESHOLD: Duration = Duration::from_millis(60);
@@ -47,6 +51,12 @@ enum HeroPhase {
     Closing,
 }
 
+/// Critically damped spring for hero open/close flights: quick to move,
+/// settles cleanly with zero overshoot or hard cutoff.
+fn hero_spring() -> SpringParams {
+    SpringParams::ratio(640.0, 1.0)
+}
+
 /// Shared-element flight between a grid tile and the full-screen stage.
 #[derive(Clone, Copy)]
 struct HeroAnim {
@@ -56,7 +66,11 @@ struct HeroAnim {
     tile_radius: f32,
     /// Exact photo rectangle on screen at the moment closing started.
     from_rect: Option<(f32, f32, f32, f32)>,
-    tween: Tween,
+    /// 0.0 at the grid tile, 1.0 at the full-screen stage.
+    spring: Spring,
+    /// Waiting one frame after landing for the cached browse layer to paint
+    /// the tile back before unmounting the viewer.
+    finishing: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -99,6 +113,61 @@ impl ZoomView {
             y: self.y.clamp(-ry, ry),
         }
     }
+
+    /// Applies one incremental pinch step with simultaneous two-finger pan
+    /// around the finger midpoint and soft rubber-band resistance outside
+    /// `[1.0, MAX_ZOOM]`.
+    fn pinch_step(
+        self,
+        prev_at: (f32, f32),
+        next_at: (f32, f32),
+        delta: f32,
+        fitted: Option<(f32, f32)>,
+        area: (f32, f32),
+    ) -> Self {
+        let factor = (1.0 + delta).clamp(0.5, 2.0);
+        let raw_scale = self.scale * factor;
+        let next_scale = if raw_scale < 1.0 && factor < 1.0 {
+            let resist =
+                ((self.scale - MIN_PINCH_SCALE) / (1.0 - MIN_PINCH_SCALE)).clamp(0.0, 1.0);
+            (self.scale * (1.0 + delta * (0.25 + 0.55 * resist))).max(MIN_PINCH_SCALE)
+        } else if raw_scale > MAX_ZOOM && factor > 1.0 {
+            let resist =
+                ((MAX_PINCH_SCALE - self.scale) / (MAX_PINCH_SCALE - MAX_ZOOM)).clamp(0.0, 1.0);
+            (self.scale * (1.0 + delta * (0.2 + 0.5 * resist))).min(MAX_PINCH_SCALE)
+        } else {
+            raw_scale.clamp(MIN_PINCH_SCALE, MAX_PINCH_SCALE)
+        };
+        let prev_m = (prev_at.0 - area.0 / 2.0, prev_at.1 - area.1 / 2.0);
+        let next_m = (next_at.0 - area.0 / 2.0, next_at.1 - area.1 / 2.0);
+        let grow = next_scale / self.scale.max(0.01);
+        if next_scale <= 1.0 {
+            Self {
+                scale: next_scale,
+                x: (self.x + (next_m.0 - prev_m.0) * 0.45).clamp(-area.0 * 0.2, area.0 * 0.2),
+                y: (self.y + (next_m.1 - prev_m.1) * 0.45).clamp(-area.1 * 0.2, area.1 * 0.2),
+            }
+        } else {
+            let x = next_m.0 - (prev_m.0 - self.x) * grow;
+            let y = next_m.1 - (prev_m.1 - self.y) * grow;
+            match fitted {
+                Some(f) => {
+                    let room = |fs: f32, w: f32| ((fs * next_scale - w) / 2.0).max(0.0);
+                    let (rx, ry) = (room(f.0, area.0), room(f.1, area.1));
+                    Self {
+                        scale: next_scale,
+                        x: x.clamp(-rx, rx),
+                        y: y.clamp(-ry, ry),
+                    }
+                }
+                None => Self {
+                    scale: next_scale,
+                    x,
+                    y,
+                },
+            }
+        }
+    }
 }
 
 struct PanTrack {
@@ -121,6 +190,7 @@ pub(super) struct ViewerState {
     zoom_from: ZoomView,
     zoom_tween: Option<Tween>,
     touch_pan: Option<PanTrack>,
+    pinching: Option<(f32, f32)>,
     mouse_pan: Option<(f32, f32)>,
     mouse_dragged: bool,
     /// A video opened from outside plays without a tap.
@@ -129,12 +199,12 @@ pub(super) struct ViewerState {
 }
 
 impl ViewerState {
-    fn new(index: usize, hero: HeroAnim) -> Self {
+    fn new(index: usize, hero: Option<HeroAnim>) -> Self {
         Self {
             index,
             info_open: false,
             info_tween: None,
-            hero: Some(hero),
+            hero,
             bare: false,
             bars_tween: None,
             dragging_swipe: false,
@@ -144,6 +214,7 @@ impl ViewerState {
             zoom_from: ZoomView::default(),
             zoom_tween: None,
             touch_pan: None,
+            pinching: None,
             mouse_pan: None,
             mouse_dragged: false,
             play_when_open: false,
@@ -157,19 +228,16 @@ impl ViewerState {
     }
 
     /// Whether it is on its way between a tile and the whole window.
-    pub(super) fn flying(&self, now: Instant) -> bool {
-        self.hero
-            .is_some_and(|hero| hero.phase == HeroPhase::Closing || hero.tween.running(now))
+    pub(super) fn flying(&self, _now: Instant) -> bool {
+        self.hero.is_some()
     }
 
     /// Whether a finger or the mouse holds the page.
     pub(super) fn held(&self) -> bool {
-        self.dragging_swipe || self.touch_pan.is_some() || self.mouse_pan.is_some()
-    }
-
-    pub(super) fn close_finished(&self, now: Instant) -> bool {
-        self.hero
-            .is_some_and(|hero| hero.phase == HeroPhase::Closing && !hero.tween.running(now))
+        self.dragging_swipe
+            || self.touch_pan.is_some()
+            || self.pinching.is_some()
+            || self.mouse_pan.is_some()
     }
 
     pub(super) fn reset_zoom(&mut self) {
@@ -177,11 +245,12 @@ impl ViewerState {
         self.zoom_from = ZoomView::default();
         self.zoom_tween = None;
         self.touch_pan = None;
+        self.pinching = None;
         self.mouse_pan = None;
     }
 
     pub(super) fn animating(&self, now: Instant) -> bool {
-        self.hero.is_some_and(|h| h.tween.running(now))
+        self.hero.is_some_and(|h| !h.spring.at_rest() || h.finishing)
             || self.info_tween.is_some_and(|t| t.running(now))
             || self.bars_tween.is_some_and(|t| t.running(now))
             || self.swipe_settle.is_some_and(|(_, t)| t.running(now))
@@ -233,7 +302,10 @@ impl ViewerState {
 
 impl Gallery {
     fn visible_tile_rect(&self, path: &Path, window: &Window) -> Option<(f32, f32, f32, f32)> {
-        let bounds = self.tile_bounds.borrow().get(path).copied()?;
+        let (bounds_gen, bounds) = self.tile_bounds.borrow().get(path).copied()?;
+        if bounds_gen != self.tile_bounds_gen {
+            return None;
+        }
         let vp = window.viewport_size();
         let vp_w = f32::from(vp.width);
         let vp_h = f32::from(vp.height);
@@ -242,10 +314,79 @@ impl Gallery {
         let w = f32::from(bounds.size.width);
         let h = f32::from(bounds.size.height);
         let min_x = if self.wide { SIDEBAR_WIDTH - 4.0 } else { -w };
-        if w > 8.0 && h > 8.0 && y + h > 0.0 && y < vp_h && x + w > min_x && x < vp_w {
+        let top_cover = if self.wide {
+            INSET + GROUP_HEIGHT
+        } else if self.query.is_empty() && !matches!(self.section, Section::Album(_)) {
+            (self.status_top + INSET + GROUP_HEIGHT - self.scroll_away.away()).max(0.0)
+        } else {
+            self.status_top + INSET + GROUP_HEIGHT
+        };
+        let bottom_cover = if !self.wide && !matches!(self.section, Section::Album(_)) {
+            vp_h - (TAB_BAR + GESTURE_INSET)
+        } else {
+            vp_h
+        };
+        if w > 8.0
+            && h > 8.0
+            && y + h > top_cover
+            && y < bottom_cover
+            && x + w > min_x
+            && x < vp_w
+        {
             Some((x, y, w, h))
         } else {
             None
+        }
+    }
+
+    /// Grid tile path currently flying in a hero open/close transition so the
+    /// slot beneath waits empty instead of showing a duplicate thumbnail.
+    pub(super) fn hero_hidden_tile(&self) -> Option<&Path> {
+        let viewer = self.viewer.as_ref()?;
+        let hero = viewer.hero?;
+        if hero.tile_rect.is_none() || hero.finishing {
+            return None;
+        }
+        self.viewer_current_item().map(|item| item.path.as_path())
+    }
+
+    /// Advances the active hero spring once per frame. Returns true when the
+    /// cached browse layer needs to redraw (restoring a landed or hidden tile).
+    pub(super) fn advance_viewer_hero(
+        &mut self,
+        now: Instant,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(viewer) = &mut self.viewer else {
+            return false;
+        };
+        let Some(hero) = &mut viewer.hero else {
+            return false;
+        };
+        if hero.finishing {
+            self.finish_close_viewer(window);
+            return false;
+        }
+        hero.spring.advance(now);
+        if !hero.spring.at_rest() {
+            return false;
+        }
+        match hero.phase {
+            HeroPhase::Opening => {
+                let had_tile = hero.tile_rect.is_some();
+                viewer.hero = None;
+                had_tile
+            }
+            HeroPhase::Closing => {
+                if hero.tile_rect.is_some() && !self.look.reduced_motion() {
+                    hero.finishing = true;
+                    true
+                } else {
+                    self.finish_close_viewer(window);
+                    true
+                }
+            }
         }
     }
 
@@ -267,13 +408,17 @@ impl Gallery {
             .get(vis_index)
             .and_then(|&idx| self.items.get(idx))
             .and_then(|item| self.visible_tile_rect(&item.path, window));
-        let hero = HeroAnim {
+        let mut spring = self.look.spring(hero_spring(), 0.0);
+        spring.set_target(1.0, Instant::now());
+        let hero = (!spring.at_rest()).then_some(HeroAnim {
             phase: HeroPhase::Opening,
             tile_rect,
             tile_radius: self.tile_corner_radius(),
             from_rect: None,
-            tween: self.look.tween(motion::SLIDE),
-        };
+            spring,
+            finishing: false,
+        });
+        let hides_tile = hero.is_some_and(|h| h.tile_rect.is_some());
         self.viewer = Some(ViewerState::new(vis_index, hero));
         self.sheet.dismiss_now();
         window.focus(&self.focus_handle, cx);
@@ -281,14 +426,18 @@ impl Gallery {
         if let Some(path) = self.viewer_current_path() {
             self.load_details(path, cx);
         }
-        cx.notify();
+        if hides_tile {
+            self.notify_browse(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub(super) fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Pressing Back a second time while closing finishes immediately.
         if self.viewer.as_ref().is_some_and(ViewerState::is_closing) {
             self.finish_close_viewer(window);
-            cx.notify();
+            self.notify_browse(cx);
             return;
         }
         self.stop_playback(cx);
@@ -302,6 +451,7 @@ impl Gallery {
         let tile_radius = self.tile_corner_radius();
 
         self.sheet.close(&self.look);
+        let mut hides_tile = false;
         if let Some(viewer) = &mut self.viewer {
             if viewer.info_open {
                 viewer.info_open = false;
@@ -309,20 +459,41 @@ impl Gallery {
             }
             viewer._single_tap = None;
             viewer.touch_pan = None;
+            viewer.pinching = None;
             viewer.mouse_pan = None;
             viewer.dragging_swipe = false;
+
+            let reversing = viewer
+                .hero
+                .filter(|h| h.phase == HeroPhase::Opening && h.tile_rect == tile_rect);
+            let mut spring = match reversing {
+                Some(mut opening) => {
+                    opening.spring.advance(now);
+                    opening.spring
+                }
+                None => self.look.spring(hero_spring(), 1.0),
+            };
+            spring.set_target(0.0, now);
+            if spring.at_rest() {
+                self.finish_close_viewer(window);
+                self.notify_browse(cx);
+                return;
+            }
+            hides_tile = tile_rect.is_some();
             viewer.hero = Some(HeroAnim {
                 phase: HeroPhase::Closing,
                 tile_rect,
                 tile_radius,
-                from_rect,
-                tween: self.look.tween(motion::IN),
+                from_rect: if reversing.is_some() { None } else { from_rect },
+                spring,
+                finishing: false,
             });
-            if viewer.close_finished(now) {
-                self.finish_close_viewer(window);
-            }
         }
-        cx.notify();
+        if hides_tile {
+            self.notify_browse(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub(super) fn finish_close_viewer(&mut self, window: &mut Window) {
@@ -422,7 +593,7 @@ impl Gallery {
         }
         let prev_offset = viewer.current_swipe_offset(now);
         viewer.index = next;
-        viewer.hero = None;
+        let cleared_hero = viewer.hero.take().is_some();
         viewer.reset_zoom();
         viewer.dragging_swipe = false;
         let start = (prev_offset + delta.signum() as f32 * width).clamp(-width, width);
@@ -432,7 +603,11 @@ impl Gallery {
         if let Some(path) = self.viewer_current_path() {
             self.load_details(path, cx);
         }
-        cx.notify();
+        if cleared_hero {
+            self.notify_browse(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub(super) fn toggle_viewer_info(&mut self, cx: &mut Context<Self>) {
@@ -575,10 +750,9 @@ impl Gallery {
         let target = ((area.0 - fw) / 2.0, (area.1 - fh) / 2.0, fw, fh);
         if let Some(hero) = viewer.hero
             && hero.phase == HeroPhase::Opening
-            && hero.tween.running(now)
             && let Some((sx, sy, sw, sh)) = hero.tile_rect
         {
-            let t = decelerate(hero.tween.progress(now));
+            let t = hero.spring.value().clamp(0.0, 1.0);
             return Some((
                 lerp(sx, target.0, t),
                 lerp(sy, target.1, t),
@@ -731,20 +905,58 @@ impl Gallery {
     }
 
     fn on_viewer_pinch(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_open() {
+        if self.sheet.is_open() || self.viewer.as_ref().is_none_or(ViewerState::is_closing) {
             return;
         }
-        let Some(viewer) = &self.viewer else {
+        let area = self.stage_area(window);
+        let fitted = self.fitted_current(area);
+        let now = Instant::now();
+        let at = (f32::from(event.position.x), f32::from(event.position.y));
+        let Some(viewer) = &mut self.viewer else {
             return;
         };
-        if viewer.is_closing() {
-            return;
+        match event.phase {
+            TouchPhase::Started => {
+                viewer.zoom = viewer.zoom_at(now);
+                viewer.zoom_tween = None;
+                viewer._single_tap = None;
+                viewer.touch_pan = None;
+                viewer.mouse_pan = None;
+                viewer.dragging_swipe = false;
+                viewer.pinching = Some(at);
+            }
+            TouchPhase::Moved => {
+                let prev = viewer.pinching.unwrap_or(at);
+                viewer.pinching = Some(at);
+                let cur = viewer.zoom_at(now);
+                viewer.zoom = cur.pinch_step(prev, at, event.delta, fitted, area);
+                viewer.zoom_tween = None;
+                self.sync_full_image(window);
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if viewer.pinching.take().is_none() {
+                    return;
+                }
+                let target = if viewer.zoom.scale <= 1.02 {
+                    ZoomView::default()
+                } else if let Some(f) = fitted {
+                    viewer.zoom.clamped(f, area)
+                } else {
+                    viewer.zoom
+                };
+                let needs_settle = (target.scale - viewer.zoom.scale).abs() > 0.002
+                    || (target.x - viewer.zoom.x).abs() > 0.5
+                    || (target.y - viewer.zoom.y).abs() > 0.5;
+                if needs_settle {
+                    viewer.animate_zoom(target, &self.look);
+                } else {
+                    viewer.zoom = target;
+                    viewer.zoom_tween = None;
+                }
+                self.sync_full_image(window);
+            }
         }
-        if event.phase == TouchPhase::Moved {
-            let cur = viewer.zoom_at(Instant::now()).scale;
-            let next = (cur * (1.0 + event.delta)).clamp(1.0, MAX_ZOOM);
-            self.zoom_around(next, event.position, false, window, cx);
-        }
+        cx.notify();
     }
 
     fn on_viewer_scroll(
@@ -797,7 +1009,11 @@ impl Gallery {
         }
 
         // Touch swipe (or trackpad horizontal swipe at 1x) navigates prev/next.
-        if self.viewer.as_ref().is_some_and(|v| v.zoom.zoomed()) {
+        if self
+            .viewer
+            .as_ref()
+            .is_some_and(|v| v.zoom.zoomed() || v.pinching.is_some())
+        {
             return;
         }
         let width = self.stage_area(window).0 + GAP;
@@ -908,19 +1124,21 @@ impl Gallery {
                 let Some(pan) = viewer.touch_pan.take() else {
                     return false;
                 };
-                let vel = if now - pan.at > STILL_THRESHOLD {
-                    (0.0, 0.0)
-                } else {
-                    pan.velocity
-                };
-                if let Some(f) = fitted {
-                    let flung = ZoomView {
-                        x: viewer.zoom.x + vel.0 * FLING_SECS,
-                        y: viewer.zoom.y + vel.1 * FLING_SECS,
-                        ..viewer.zoom
+                if event.phase == TouchPhase::Ended {
+                    let vel = if now - pan.at > STILL_THRESHOLD {
+                        (0.0, 0.0)
+                    } else {
+                        pan.velocity
+                    };
+                    if let Some(f) = fitted {
+                        let flung = ZoomView {
+                            x: viewer.zoom.x + vel.0 * FLING_SECS,
+                            y: viewer.zoom.y + vel.1 * FLING_SECS,
+                            ..viewer.zoom
+                        }
+                        .clamped(f, area);
+                        viewer.animate_zoom(flung, &self.look);
                     }
-                    .clamped(f, area);
-                    viewer.animate_zoom(flung, &self.look);
                 }
             }
         }
@@ -1006,22 +1224,20 @@ impl Gallery {
         let fitted = self.fitted_current(area);
 
         // Compute active hero flight parameters if opening or closing.
-        let active_hero = viewer
-            .hero
-            .filter(|h| h.tween.running(now) || h.phase == HeroPhase::Closing);
+        let active_hero = viewer.hero;
         let (backdrop_alpha, hero_bars_alpha) = match active_hero {
             Some(hero) => {
-                let t = decelerate(hero.tween.progress(now));
+                let t = hero.spring.value().clamp(0.0, 1.0);
                 match hero.phase {
-                    HeroPhase::Opening => (t, ((t - 0.32) / 0.68).clamp(0.0, 1.0)),
-                    HeroPhase::Closing => (1.0 - t, (1.0 - t * 2.6).clamp(0.0, 1.0)),
+                    HeroPhase::Opening => (t, ((t - 0.35) / 0.65).clamp(0.0, 1.0)),
+                    HeroPhase::Closing => (t, ((t - 0.55) / 0.45).clamp(0.0, 1.0)),
                 }
             }
             None => (1.0, 1.0),
         };
 
         let stage_content = if let Some(hero) = active_hero {
-            let t = decelerate(hero.tween.progress(now));
+            let t = hero.spring.value().clamp(0.0, 1.0);
             let current_item = self.viewer_current_item();
             let image = current_item.and_then(|item| {
                 self.full
@@ -1033,64 +1249,60 @@ impl Gallery {
             });
             let (fw, fh) = fitted.unwrap_or((area.0 * 0.8, area.1 * 0.8));
             let fitted_rect = ((area.0 - fw) / 2.0, (area.1 - fh) / 2.0, fw, fh);
+            let stage_rect = hero.from_rect.unwrap_or(fitted_rect);
 
-            let (rect, radius, item_opacity) = match hero.phase {
-                HeroPhase::Opening => match hero.tile_rect {
-                    Some((sx, sy, sw, sh)) => (
-                        (
-                            lerp(sx, fitted_rect.0, t),
-                            lerp(sy, fitted_rect.1, t),
-                            lerp(sw, fitted_rect.2, t),
-                            lerp(sh, fitted_rect.3, t),
-                        ),
-                        lerp(hero.tile_radius, 0.0, t),
-                        1.0,
+            let (rect, radius, item_opacity) = match hero.tile_rect {
+                Some((tx, ty, tw, th)) => (
+                    (
+                        lerp(tx, stage_rect.0, t),
+                        lerp(ty, stage_rect.1, t),
+                        lerp(tw, stage_rect.2, t),
+                        lerp(th, stage_rect.3, t),
                     ),
-                    None => {
-                        let scale = lerp(0.90, 1.0, t);
-                        let (w, h) = (fw * scale, fh * scale);
-                        (((area.0 - w) / 2.0, (area.1 - h) / 2.0, w, h), 0.0, t)
-                    }
-                },
-                HeroPhase::Closing => {
-                    let start = hero.from_rect.unwrap_or(fitted_rect);
-                    match hero.tile_rect {
-                        Some((dx, dy, dw, dh)) => (
-                            (
-                                lerp(start.0, dx, t),
-                                lerp(start.1, dy, t),
-                                lerp(start.2, dw, t),
-                                lerp(start.3, dh, t),
-                            ),
-                            lerp(0.0, hero.tile_radius, t),
-                            1.0,
-                        ),
-                        None => {
-                            let scale = lerp(1.0, 0.88, t);
-                            let (w, h) = (start.2 * scale, start.3 * scale);
-                            let cx_mid = start.0 + start.2 / 2.0;
-                            let cy_mid = start.1 + start.3 / 2.0;
-                            ((cx_mid - w / 2.0, cy_mid - h / 2.0, w, h), 0.0, 1.0 - t)
-                        }
-                    }
+                    lerp(hero.tile_radius, 0.0, t),
+                    1.0,
+                ),
+                None => {
+                    let min_scale = if hero.phase == HeroPhase::Opening {
+                        0.90
+                    } else {
+                        0.88
+                    };
+                    let scale = lerp(min_scale, 1.0, t);
+                    let (w, h) = (stage_rect.2 * scale, stage_rect.3 * scale);
+                    let cx_mid = stage_rect.0 + stage_rect.2 / 2.0;
+                    let cy_mid = stage_rect.1 + stage_rect.3 / 2.0;
+                    ((cx_mid - w / 2.0, cy_mid - h / 2.0, w, h), 0.0, t)
                 }
             };
+
+            let bounds = Bounds::new(
+                point(px(rect.0), px(rect.1)),
+                size(px(rect.2.max(1.0)), px(rect.3.max(1.0))),
+            );
+            let corners = Corners::all(px(radius.max(0.0)));
 
             div()
                 .absolute()
                 .inset_0()
                 .overflow_hidden()
+                .opacity(item_opacity)
                 .children(image.map(|image| {
-                    div()
-                        .absolute()
-                        .left(px(rect.0))
-                        .top(px(rect.1))
-                        .w(px(rect.2.max(1.0)))
-                        .h(px(rect.3.max(1.0)))
-                        .rounded(px(radius))
-                        .overflow_hidden()
-                        .opacity(item_opacity)
-                        .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            let image_bounds = ObjectFit::Cover.get_bounds(bounds, image.size(0));
+                            let _ = window.paint_image(
+                                bounds,
+                                image_bounds,
+                                corners,
+                                image,
+                                0,
+                                false,
+                            );
+                        },
+                    )
+                    .size_full()
                 }))
                 .into_any_element()
         } else {
@@ -1134,17 +1346,22 @@ impl Gallery {
                                 .top(px((area.1 - sh) / 2.0 + zview.y))
                                 .w(px(sw))
                                 .h(px(sh))
+                                .aspect_ratio(sw / sh.max(1.0))
+                                .object_fit(ObjectFit::Cover)
                         }))
                     }
-                    _ => page.children(
-                        screen
-                            .or(fallback)
-                            .map(|image| img(image).size_full().object_fit(ObjectFit::Contain)),
-                    ),
+                    _ => page.children(screen.or(fallback).map(|image| {
+                        img(image)
+                            .w(px(width))
+                            .h(px(area.1))
+                            .aspect_ratio(width / area.1.max(1.0))
+                            .object_fit(ObjectFit::Contain)
+                    })),
                 })
             });
 
             let this_touch = cx.entity().downgrade();
+            let this_pinch = cx.entity().downgrade();
             let this_mouse_down = cx.entity().downgrade();
             let this_mouse_move = cx.entity().downgrade();
             let this_mouse_up = cx.entity().downgrade();
@@ -1164,6 +1381,16 @@ impl Gallery {
                         if claimed && event.phase == TouchPhase::Started {
                             window.prevent_default();
                         }
+                    });
+                    let hb_pinch = hitbox.clone();
+                    window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble
+                            || (event.phase == TouchPhase::Started && !hb_pinch.is_hovered(window))
+                        {
+                            return;
+                        }
+                        let _ =
+                            this_pinch.update(cx, |view, cx| view.on_viewer_pinch(event, window, cx));
                     });
                     let hb2 = hitbox.clone();
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -1198,9 +1425,6 @@ impl Gallery {
                 .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                     this.on_viewer_scroll(event, window, cx);
                 }))
-                .on_pinch(cx.listener(|this, event: &PinchEvent, window, cx| {
-                    this.on_viewer_pinch(event, window, cx);
-                }))
                 .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                     this.on_viewer_click(event, window, cx);
                 }))
@@ -1217,6 +1441,7 @@ impl Gallery {
         let has_next = viewer.index + 1 < self.visible.len();
         let current_item = self.viewer_current_item();
         let is_photo = current_item.is_some_and(|i| i.kind == MediaKind::Photo);
+        let may_be_wallpaper = current_item.is_some_and(|i| self.may_be_wallpaper(&i.path));
         let is_fav = current_item.is_some_and(|i| i.favorite);
         let current_path = current_item.map(|i| i.path.clone());
         let top_y = if self.wide {
@@ -1379,13 +1604,13 @@ impl Gallery {
                         },
                     ))
                 }))
-                .children((self.wide && is_photo).then(|| {
+                .children((self.wide && may_be_wallpaper).then(|| {
                     let wp = current_item.map(|i| i.path.clone());
                     dark_glyph_button("viewer-wp", Glyph::Wallpaper, fg).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
                             if let Some(ref p) = wp {
-                                this.set_wallpaper_for(p.clone(), cx);
+                                this.ask_wallpaper(p.clone(), cx);
                             }
                         },
                     ))
@@ -1646,5 +1871,83 @@ impl Gallery {
                     ),
             )
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hero_spring_settles_without_overshoot_and_reverses_smoothly() {
+        let start = Instant::now();
+        let mut spring = Spring::new(hero_spring(), 0.0, 1.0);
+        spring.set_target(1.0, start);
+        let mut peak = 0.0f32;
+        for frame in 1..=120 {
+            let v = spring.advance(start + Duration::from_millis(frame * 8));
+            peak = peak.max(v);
+        }
+        assert!(spring.at_rest());
+        assert_eq!(spring.value(), 1.0);
+        assert!(peak <= 1.001, "opening peak {peak}");
+
+        // Mid-flight reversal preserves momentum and settles back to 0.0.
+        let rev_start = Instant::now();
+        let mut rev = Spring::new(hero_spring(), 0.0, 1.0);
+        rev.set_target(1.0, rev_start);
+        let mid_time = rev_start + Duration::from_millis(64);
+        for frame in 1..=8 {
+            rev.advance(rev_start + Duration::from_millis(frame * 8));
+        }
+        let vel_before = rev.velocity();
+        assert!(vel_before > 0.0);
+        rev.set_target(0.0, mid_time);
+        assert_eq!(rev.velocity(), vel_before);
+        for frame in 1..=120 {
+            rev.advance(mid_time + Duration::from_millis(frame * 8));
+        }
+        assert!(rev.at_rest());
+        assert_eq!(rev.value(), 0.0);
+    }
+
+    #[test]
+    fn pinch_step_keeps_focal_point_under_fingers_and_resists_bounds() {
+        let area = (400.0, 800.0);
+        let fitted = Some((400.0, 600.0));
+        // Zooming 2x around (300, 500) while panning the midpoint by (+20, -10).
+        let start = ZoomView {
+            scale: 2.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let prev = (250.0, 450.0);
+        let next_mid = (270.0, 440.0);
+        let stepped = start.pinch_step(prev, next_mid, 0.5, fitted, area);
+        assert!((stepped.scale - 3.0).abs() < 1e-4);
+        // Photo coordinate under `prev` before step must sit under `next_mid` after.
+        let photo_before = (
+            (prev.0 - area.0 / 2.0 - start.x) / start.scale,
+            (prev.1 - area.1 / 2.0 - start.y) / start.scale,
+        );
+        let photo_after = (
+            (next_mid.0 - area.0 / 2.0 - stepped.x) / stepped.scale,
+            (next_mid.1 - area.1 / 2.0 - stepped.y) / stepped.scale,
+        );
+        assert!((photo_before.0 - photo_after.0).abs() < 1e-3);
+        assert!((photo_before.1 - photo_after.1).abs() < 1e-3);
+
+        // Under-pinching at 1x gives soft resistance above MIN_PINCH_SCALE.
+        let under = ZoomView::default().pinch_step((200.0, 400.0), (200.0, 400.0), -0.3, fitted, area);
+        assert!(under.scale < 1.0 && under.scale >= MIN_PINCH_SCALE);
+
+        // Over-pinching past MAX_ZOOM resists below MAX_PINCH_SCALE.
+        let over = ZoomView {
+            scale: MAX_ZOOM,
+            x: 0.0,
+            y: 0.0,
+        }
+        .pinch_step((200.0, 400.0), (200.0, 400.0), 0.5, fitted, area);
+        assert!(over.scale > MAX_ZOOM && over.scale <= MAX_PINCH_SCALE);
     }
 }

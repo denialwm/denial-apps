@@ -15,7 +15,6 @@
 
 ChromeUtils.defineESModuleGetters(this, {
   LoginManagerPrompter: "resource://gre/modules/LoginManagerPrompter.sys.mjs",
-  AutoCompleteParent: "moz-src:///toolkit/actors/AutoCompleteParent.sys.mjs",
 });
 
 const savedLogins = {
@@ -100,10 +99,7 @@ const loginFields = ({ username, password }) => [
   { label: "Password", value: password, secret: true },
 ];
 
-Services.obs.addObserver(
-  () => listChanged("passwords"),
-  "passwordmgr-storage-changed"
-);
+follow("passwordmgr-storage-changed", () => listChanged("passwords"));
 
 // The question before one is saved.
 
@@ -158,112 +154,67 @@ function askToSave(browser, login, old, dismissed, isSaved) {
   return { dismiss: () => question.cancel() };
 }
 
-let loginHooksInstalled = false;
-
-/** Installs password prompt and autofill hooks after the control socket connects. */
-function installLoginHooks() {
-  if (loginHooksInstalled) {
+/** Offers what there is for a field. */
+async function offerLogins(actor, results) {
+  const closed = () =>
+    actor.sendAsyncMessage("AutoComplete:PopupClosed", {
+      selectedRowComment: "",
+      selectedRowStyle: "",
+    });
+  const offers = results
+    .filter(({ style }) => /^(loginWithOrigin|generatedPassword)$/.test(style))
+    .map(({ style, label, comment }) => ({
+      label,
+      made: style == "generatedPassword",
+      ...JSON.parse(comment),
+    }));
+  if (
+    !offers.length ||
+    actor.denialTyped ||
+    actor.denialDeclined ||
+    actor.denialQuestion ||
+    !actor.browsingContext.canOpenModalPicker
+  ) {
+    closed();
     return;
   }
-  loginHooksInstalled = true;
-
-  LoginManagerPrompter.prototype.promptToSavePassword = (
-    browser,
-    login,
-    dismissed = false,
-    isSaved = false
-  ) => askToSave(browser, login, null, dismissed, isSaved);
-
-  LoginManagerPrompter.prototype.promptToChangePassword = (
-    browser,
-    old,
-    login,
-    dismissed = false,
-    isSaved = false
-  ) => askToSave(browser, login, old, dismissed, isSaved);
-
-  // What there is for a field, in place of the popup under it. Firefox looks for
-  // it again with every letter: only an empty field asks, and once a page.
-
-  const startSearch = AutoCompleteParent.prototype.receiveMessage;
-  AutoCompleteParent.prototype.receiveMessage = function (message) {
-    if (message.name == "AutoComplete:StartSearch") {
-      this.denialTyped = message.data.searchString;
-      this.denialPassword = message.data.data.some(
-        ({ options }) => options.hasBeenTypePassword
-      );
-      if (this.denialTyped) {
-        this.denialQuestion?.cancel();
-      }
-    } else if (message.name == "AutoComplete:ClosePopup") {
-      this.denialQuestion?.cancel();
-    }
-    return startSearch.call(this, message);
-  };
-
-  AutoCompleteParent.prototype.showPopupWithResults = async function ({
-    results,
-  }) {
-    const closed = () =>
-      this.sendAsyncMessage("AutoComplete:PopupClosed", {
-        selectedRowComment: "",
-        selectedRowStyle: "",
-      });
-    const offers = results
-      .filter(({ style }) => /^(loginWithOrigin|generatedPassword)$/.test(style))
-      .map(({ style, label, comment }) => ({
-        label,
-        made: style == "generatedPassword",
-        ...JSON.parse(comment),
-      }));
-    if (
-      !offers.length ||
-      this.denialTyped ||
-      this.denialDeclined ||
-      this.denialQuestion ||
-      !this.browsingContext.canOpenModalPicker
-    ) {
-      closed();
-      return;
-    }
-    const isMade = offers.every(({ made }) => made);
-    const question = ask(this.browsingContext.top.embedderElement, {
-      title: isMade ? "Use a strong password?" : "Use a saved password?",
-      text: isMade ? "It is saved for this site" : "",
-      options: offers.map(({ label, made, generatedPassword }, value) => ({
-        label: made ? generatedPassword : label,
-        icon: made ? "key" : "person",
-        value,
-      })),
-      inField: true,
-    });
-    this.denialQuestion = question;
-    // With a popup open Firefox says when typing should close it.
-    this.sendAsyncMessage("AutoComplete:PopupOpened");
-    const answer = await question.answer;
-    this.denialQuestion = null;
-    try {
-      const chosen = offers[answer?.option];
-      if (chosen) {
-        const logins = this.manager.getActor("LoginManager");
-        // The popup writes a password into its field before it says that it was
-        // chosen. The message is named for the one use Firefox has for it.
-        if (this.denialPassword) {
-          logins.sendAsyncMessage(
-            "PasswordManager:FillRelayUsername",
-            chosen.generatedPassword ?? chosen.fillMessageData.password
-          );
-        }
-        await logins.onAutoCompleteEntrySelected(
-          chosen.fillMessageName,
-          chosen.fillMessageData
+  const isMade = offers.every(({ made }) => made);
+  const question = ask(actor.browsingContext.top.embedderElement, {
+    title: isMade ? "Use a strong password?" : "Use a saved password?",
+    text: isMade ? "It is saved for this site" : "",
+    options: offers.map(({ label, made, generatedPassword }, value) => ({
+      label: made ? generatedPassword : label,
+      icon: made ? "key" : "person",
+      value,
+    })),
+    inField: true,
+  });
+  actor.denialQuestion = question;
+  // With a popup open Firefox says when typing should close it.
+  actor.sendAsyncMessage("AutoComplete:PopupOpened");
+  const answer = await question.answer;
+  actor.denialQuestion = null;
+  try {
+    const chosen = offers[answer?.option];
+    if (chosen) {
+      const logins = actor.manager.getActor("LoginManager");
+      // The popup writes a password into its field before it says that it was
+      // chosen. The message is named for the one use Firefox has for it.
+      if (actor.denialPassword) {
+        logins.sendAsyncMessage(
+          "PasswordManager:FillRelayUsername",
+          chosen.generatedPassword ?? chosen.fillMessageData.password
         );
-      } else if (answer) {
-        this.denialDeclined = true;
       }
-      closed();
-    } catch {
-      // The page is gone.
+      await logins.onAutoCompleteEntrySelected(
+        chosen.fillMessageName,
+        chosen.fillMessageData
+      );
+    } else if (answer) {
+      actor.denialDeclined = true;
     }
-  };
+    closed();
+  } catch {
+    // The page is gone.
+  }
 }

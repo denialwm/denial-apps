@@ -5,7 +5,10 @@
 /**
  * `firefox --chrome chrome://denial/content/window.xhtml?control=SOCKET` opens
  * this window, for Denial's browser to show inside its own. On a phone
- * `&phone` is in it too.
+ * `&phone` is in it too, and `&app=URL` in the window of the web app that starts
+ * there. Each window of Denial's browser has one, all in one Firefox: the first
+ * opens the others. Its title is the name of its socket, by which Denial's
+ * browser knows which is which.
  *
  * Web pages in tabs, one of them shown, driven by Denial's browser over the
  * Unix socket: one JSON object per line each way. A tab is a number: Denial's
@@ -14,42 +17,54 @@
  *
  * In:  {cmd: "load", tab, text, private, desktop} (makes the tab if there is
  *      none),
+ *      {cmd: "window", text} (opens another window: its address),
  *      {cmd: "select", tab} (null: none is on screen), {cmd: "close", tab},
  *      {cmd: "hold", tab, value} (it is closed for now, or is not after all),
  *      {cmd: "back" | "forward" | "reload" | "stop", tab},
  *      {cmd: "preview", tab, path, scale},
- *      {cmd: "settings"}, {cmd: "set", name, value}, {cmd: "clear"},
+ *      {cmd: "settings"}, {cmd: "set", name, value},
+ *      {cmd: "addEngine", name, url}, {cmd: "editEngine", was, name, url},
+ *      {cmd: "removeEngine", name}, {cmd: "clear"},
  *      {cmd: "answer", ...} (see asks.js),
- *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of lists.js,
- *      glass.js, suggest.js, tools.js and zoom.js
- * Out: {event: "location", tab, url, site, back, forward} (`site`: the extension
- *      whose page it is), {event: "title", tab, title},
+ *      {cmd: "leaveFullscreen"} (see fullscreen.js), and those of ext-popup.js,
+ *      lists.js, glass.js, move.js, pip.js, site.js, suggest.js, tools.js,
+ *      webapp.js and zoom.js
+ * Out: {event: "location", tab, url, site, outside, back, forward} (`site`: the
+ *      extension whose page it is, `outside`: it is not of the web app's
+ *      website), {event: "title", tab, title},
  *      {event: "loading", tab, on}, {event: "shown", tab},
  *      {event: "preview", tab, path, width, height},
  *      {event: "opened", tab, from, popup, behind}, {event: "closed", tab},
  *      {event: "gone", tab} (its process died: its page has to load again),
- *      {event: "settings", engines, engine, strict, httpsOnly, version},
+ *      {event: "settings", engines, engine, strict, httpsOnly, zoom,
+ *      version},
  *      {event: "searched", text} (what was loaded is no address: it was
  *      looked up), {event: "cleared"}, {event: "ask"}, {event: "unask"} (see
  *      asks.js), {event: "fullscreen"} (see fullscreen.js), and those of
- *      lists.js, suggest.js, tools.js and zoom.js
+ *      ext-popup.js, lists.js, move.js, pip.js, site.js, suggest.js, tools.js,
+ *      webapp.js and zoom.js
  */
 
 /* import-globals-from asks.js */
+/* import-globals-from ext-popup.js */
 /* import-globals-from extensions.js */
 /* import-globals-from fullscreen.js */
 /* import-globals-from gbrowser.js */
 /* import-globals-from glass.js */
 /* import-globals-from lists.js */
+/* import-globals-from move.js */
+/* import-globals-from pip.js */
+/* import-globals-from shared.js */
+/* import-globals-from site.js */
 /* import-globals-from tools.js */
+/* import-globals-from webapp.js */
 /* import-globals-from zoom.js */
 
 "use strict";
 
-const settings = new URLSearchParams(location.search);
-
 /** On a phone a page is laid out for one, and told it is touched by a finger. */
 if (settings.has("phone")) {
+  document.documentElement.classList.add("phone");
   const version = Services.appinfo.version.split(".")[0];
   const prefs = Services.prefs.getDefaultBranch("");
   // Firefox for Android's own user agent, at this Firefox's version.
@@ -67,10 +82,11 @@ if (settings.has("phone")) {
   prefs.setIntPref("dom.ipc.processCount.webIsolated", 2);
   prefs.setBoolPref("browser.tabs.unloadOnLowMemory", true);
 } else {
-  // A computer's tabs show their sites' icons (gbrowser.js).
-  Services.prefs
-    .getDefaultBranch("")
-    .setBoolPref("browser.chrome.site_icons", true);
+  const prefs = Services.prefs.getDefaultBranch("");
+  // A computer's tabs show their sites' icons (gbrowser.js) and can pop
+  // videos out into Picture-in-Picture (pip.js).
+  prefs.setBoolPref("browser.chrome.site_icons", true);
+  prefs.setBoolPref("media.videocontrols.picture-in-picture.enabled", true);
 }
 
 const lazy = {};
@@ -78,6 +94,9 @@ ChromeUtils.defineESModuleGetters(this, {
   E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SearchService: "moz-src:///toolkit/components/search/SearchService.sys.mjs",
+  SearchUtils: "moz-src:///toolkit/components/search/SearchUtils.sys.mjs",
+  UserSearchEngine:
+    "moz-src:///toolkit/components/search/UserSearchEngine.sys.mjs",
 });
 ChromeUtils.defineESModuleGetters(lazy, {
   ContentBlockingPrefs:
@@ -126,8 +145,8 @@ class Control {
     try {
       bytes = this.reader.readByteArray(this.input.available());
     } catch {
-      // Denial's browser is gone, and with it the window this page is in.
-      Services.startup.quit(Ci.nsIAppStartup.eForceQuit);
+      // The window of Denial's browser is gone that this page is in.
+      DenialHooks.leave(window);
       return;
     }
     this.pending += this.decoder.decode(new Uint8Array(bytes), {
@@ -167,17 +186,29 @@ async function command(message) {
           setDesktop(browser, true);
         }
       }
-      browser.fixupAndLoadURIString(text, {
-        loadFlags:
-          nav.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP |
-          nav.LOAD_FLAGS_FIXUP_SCHEME_TYPOS,
-        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
-      });
+      loadText(browser, text);
       if (tab === shown) {
         show(tab);
       }
       if (!message.private && searchedFor(text)) {
         control.send({ event: "searched", text });
+      }
+      break;
+    case "window":
+      DenialHooks.open(text);
+      break;
+    case "adopt":
+      await adoptTab(message);
+      break;
+    case "duplicate":
+      await duplicateTab(message);
+      break;
+    case "dragPicture":
+      await sendDragPicture(message);
+      break;
+    case "webApp":
+      if (browser) {
+        await askWebApp(browser, text);
       }
       break;
     case "select":
@@ -222,8 +253,26 @@ async function command(message) {
       await set(name, value);
       await sendSettings();
       break;
+    case "addEngine":
+      await addEngine(name, message.url);
+      await sendSettings();
+      break;
+    case "editEngine":
+      await editEngine(message.was, name, message.url);
+      await sendSettings();
+      break;
+    case "removeEngine":
+      await removeEngine(name);
+      await sendSettings();
+      break;
     case "leaveFullscreen":
       leaveFullscreen();
+      break;
+    case "pip":
+      await togglePip(browser);
+      break;
+    case "closePopup":
+      closeExtensionPopup();
       break;
     case "answer":
       answered(message);
@@ -245,7 +294,18 @@ async function command(message) {
       }
       break;
     case "list":
-      await showList(message.list, text);
+      await showList("screen", message.list && { list: message.list, text });
+      break;
+    case "brief":
+      await showList(
+        "brief",
+        message.list && { list: message.list, most: message.most }
+      );
+      break;
+    case "site":
+      if (browser) {
+        await showSite(browser);
+      }
       break;
     case "suggest":
       await suggest(text);
@@ -257,7 +317,11 @@ async function command(message) {
       await sendSiteIcon(text);
       break;
     case "row":
-      await rowTapped(message.id, message.action);
+      await rowTapped(
+        message.brief ? "brief" : "screen",
+        message.id,
+        message.action
+      );
       break;
     case "star":
       await bookmarks.toggle(tab);
@@ -277,6 +341,15 @@ async function command(message) {
       );
       break;
   }
+}
+
+function loadText(browser, text) {
+  browser.fixupAndLoadURIString(text, {
+    loadFlags:
+      nav.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP |
+      nav.LOAD_FLAGS_FIXUP_SCHEME_TYPOS,
+    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+  });
 }
 
 /** Whether what was typed is looked up, and no address. */
@@ -323,12 +396,12 @@ async function makePrivatePlace() {
 }
 
 /** Makes a tab, waiting for the place of a private one if need be. */
-function addTab(tab, { isPrivate }) {
+function addTab(tab, { isPrivate, ...options }) {
   return isPrivate
     ? makePrivatePlace().then(({ contentDocument }) =>
-        makeTab(tab, contentDocument)
+        makeTab(tab, contentDocument, options)
       )
-    : makeTab(tab, document);
+    : makeTab(tab, document, options);
 }
 
 function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
@@ -380,10 +453,14 @@ function makeTab(tab, place, { openWindowInfo, userContextId, popupOf } = {}) {
     }
   });
   browser.addEventListener("XULFrameLoaderCreated", () => {
-    if (shown === tab) {
+    if (shown === tab || isInPip(browser)) {
       browser.preserveLayers(true);
     }
   });
+  if (window.denialApp) {
+    // Its pages know that they are an app's.
+    browser.browsingContext.displayMode = "standalone";
+  }
   browser.docShellIsActive = false;
   browser.denialTab.say("TabOpen");
   return browser;
@@ -432,6 +509,10 @@ function removeTab(tab) {
   if (!browser) {
     return;
   }
+  if (extensionPopup?.forTab === tab) {
+    closeExtensionPopup();
+  }
+  closePipForBrowser(browser);
   browser.denialTab.say("TabClose");
   tabs.delete(tab);
   dropAsks(browser);
@@ -451,8 +532,14 @@ function hold(browser, on) {
     return;
   }
   if (on) {
+    if (extensionPopup?.forTab === tabOf(browser)) {
+      closeExtensionPopup();
+    }
     dropAsks(browser);
+    closePipForBrowser(browser);
     browser.browsingContext.mediaController?.mute();
+    stopSharing(browser, "screen");
+    stopSharing(browser, "devices");
   } else {
     browser.browsingContext.mediaController?.unmute();
   }
@@ -463,6 +550,15 @@ function show(tab) {
   const previousTab = gBrowser.selectedTab;
   shown = tab;
   lastShown = tab ?? lastShown;
+  if (
+    tab !== null &&
+    extensionPopup &&
+    extensionPopup.forTab !== null &&
+    extensionPopup.forTab !== tab
+  ) {
+    closeExtensionPopup();
+  }
+  syncExtensionPopupBackdrop();
   // A field in a page keeps its place there, but the keyboard comes up for a
   // finger on it, not for its tab being shown again.
   Services.focus.clearFocus(window);
@@ -470,8 +566,7 @@ function show(tab) {
     const selected = other === tab;
     browser.classList.toggle("shown", selected);
     browser.setAttribute("primary", selected);
-    browser.preserveLayers(selected);
-    browser.docShellIsActive = selected && !document.hidden;
+    syncTabActivity(browser);
   }
   const browser = tabs.get(tab);
   privatePlace?.then(frame => {
@@ -483,6 +578,7 @@ function show(tab) {
   if (!browser) {
     return;
   }
+  reportPip(browser);
   if (gBrowser.selectedTab != previousTab) {
     browser.denialTab.lastAccessed = Date.now();
     browser.denialTab.say("TabSelect", { previousTab });
@@ -504,17 +600,79 @@ const SETTINGS = {
   httpsOnly: "dom.security.https_only_mode",
 };
 
+function engineUrl(engine) {
+  if (!(engine instanceof UserSearchEngine)) {
+    return null;
+  }
+  const url = engine.getURLOfType(SearchUtils.URL_TYPE.SEARCH);
+  return url ? url.template.replaceAll("{searchTerms}", "%s") : "";
+}
+
 async function sendSettings() {
   await SearchService.init();
   const engines = await SearchService.getVisibleEngines();
   control.send({
     event: "settings",
-    engines: engines.map(engine => engine.name),
+    engines: engines.map(engine => ({
+      name: engine.name,
+      url: engineUrl(engine),
+    })),
     engine: SearchService.defaultEngine.name,
     strict: Services.prefs.getStringPref(SETTINGS.strict, "") == "strict",
     httpsOnly: Services.prefs.getBoolPref(SETTINGS.httpsOnly),
+    zoom: Math.round(usualZoom * 100),
     version: Services.appinfo.version,
   });
+}
+
+async function addEngine(name, url) {
+  await SearchService.init();
+  const template = url.replaceAll("%s", "{searchTerms}");
+  try {
+    const engine = await SearchService.addUserEngine({ name, url: template });
+    await SearchService.setDefault(engine, SearchService.CHANGE_REASON.USER);
+  } catch (error) {
+    console.error("addEngine:", error);
+    notice("The search engine could not be added");
+  }
+}
+
+async function editEngine(was, name, url) {
+  await SearchService.init();
+  const engines = await SearchService.getVisibleEngines();
+  const engine = engines.find(
+    one => one instanceof UserSearchEngine && one.name == was
+  );
+  if (!engine) {
+    return;
+  }
+  const template = url.replaceAll("%s", "{searchTerms}");
+  try {
+    if (name != engine.name && !engine.rename(name)) {
+      notice("The search engine could not be saved");
+      return;
+    }
+    const prev = engine.getURLOfType(SearchUtils.URL_TYPE.SEARCH)?.template;
+    if (template != prev) {
+      engine.changeUrl(SearchUtils.URL_TYPE.SEARCH, template, null);
+      engine.updateFavicon();
+    }
+  } catch (error) {
+    console.error("editEngine:", error);
+    notice("The search engine could not be saved");
+  }
+}
+
+async function removeEngine(name) {
+  await SearchService.init();
+  const engines = await SearchService.getVisibleEngines();
+  const engine = engines.find(
+    one => one instanceof UserSearchEngine && one.name == name
+  );
+  if (!engine) {
+    return;
+  }
+  await SearchService.removeEngine(engine, SearchService.CHANGE_REASON.USER);
 }
 
 async function set(name, value) {
@@ -541,7 +699,23 @@ async function set(name, value) {
     case "httpsOnly":
       Services.prefs.setBoolPref(SETTINGS.httpsOnly, value);
       break;
+    case "zoom":
+      stepUsualZoom(value);
+      break;
   }
+}
+
+function sayLocation(tab, browser, location) {
+  control.send({
+    event: "location",
+    tab,
+    url: location.spec,
+    site: WebExtensionPolicy.getByURI(location)?.name,
+    outside: isOutside(location),
+    back: browser.canGoBack,
+    forward: browser.canGoForward,
+  });
+  bookmarks.say(tab).catch(console.error);
 }
 
 function progress(tab, browser) {
@@ -556,17 +730,11 @@ function progress(tab, browser) {
       if (webProgress.isTopLevel && !(flags & LOCATION_CHANGE_SAME_DOCUMENT)) {
         PopupNotifications.locationChange(browser);
         restoreZoom(browser);
+        reportPip(browser);
+        fixSize(browser);
       }
       if (webProgress.isTopLevel && location.spec != "about:blank") {
-        control.send({
-          event: "location",
-          tab,
-          url: location.spec,
-          site: WebExtensionPolicy.getByURI(location)?.name,
-          back: browser.canGoBack,
-          forward: browser.canGoForward,
-        });
-        bookmarks.say(tab).catch(console.error);
+        sayLocation(tab, browser, location);
       }
       gBrowser.tell("onLocationChange", browser, ...arguments);
     },
@@ -582,6 +750,7 @@ function progress(tab, browser) {
           control.send({ event: "loading", tab, on: true });
         } else if (flags & listener.STATE_STOP) {
           control.send({ event: "loading", tab, on: false });
+          fixSize(browser);
           // A page that Back brings back whole does not say its title again.
           control.send({ event: "title", tab, title: browser.contentTitle });
         }
@@ -618,7 +787,11 @@ const pageOpener = {
       // Without an error Firefox opens a window of its own.
       throw Components.Exception("No printing", Cr.NS_ERROR_ABORT);
     }
-    return openTab(from, { openWindowInfo });
+    const browser = openTab(from, { openWindowInfo });
+    if (from === null && extensionPopup) {
+      gBrowser.selectedTab = browser.denialTab;
+    }
+    return browser;
   },
 
   load(browser, uri, principal, policyContainer, referrerInfo) {
@@ -634,19 +807,23 @@ const pageOpener = {
 
   // Firefox loads the page itself in what these two make.
   createContentWindow(uri, info, where) {
+    leaveApp(uri, info);
     return this.open(where, info).browsingContext;
   },
 
   createContentWindowInFrame(uri, params, where) {
+    leaveApp(uri, params.openWindowInfo);
     return this.open(where, params.openWindowInfo);
   },
 
   openURI(uri, info, where, flags, principal, policyContainer) {
+    leaveApp(uri, info);
     const browser = this.open(where, info);
     return this.load(browser, uri, principal, policyContainer).browsingContext;
   },
 
   openURIInFrame(uri, params, where) {
+    leaveApp(uri, params.openWindowInfo);
     return this.load(
       this.open(where, params.openWindowInfo),
       uri,
@@ -663,11 +840,18 @@ const pageOpener = {
 
 /** A link clicked with the middle button, or with Control held. */
 window.openLinkIn = (url, where, params) => {
+  if (isOutside(Services.io.newURI(url))) {
+    openPage(url, "new");
+    return;
+  }
   const behind =
     (where == "tab") ==
     Services.prefs.getBoolPref("browser.tabs.loadInBackground");
   const { openerBrowser, userContextId } = params;
-  const browser = openTab(tabOf(openerBrowser), { userContextId, behind });
+  const browser = openTab(tabOf(openerBrowser) ?? shown, {
+    userContextId,
+    behind,
+  });
   pageOpener.load(
     browser,
     Services.io.newURI(url),
@@ -687,32 +871,16 @@ window.addEventListener("AppCommand", ({ command: name }) => {
   }
 });
 
-ChromeUtils.registerWindowActor("Denial", {
-  parent: { esModuleURI: "chrome://denial/content/DenialParent.sys.mjs" },
-  child: {
-    esModuleURI: "chrome://denial/content/DenialChild.sys.mjs",
-    events: {
-      // Firefox has none of these for its system group.
-      pointerdown: { capture: true, passive: true },
-      resize: { capture: true, mozSystemGroup: true },
-      contextmenu: { mozSystemGroup: true },
-    },
-  },
-  allFrames: true,
-  messageManagerGroups: ["browsers"],
-  safeForUntrustedWebProcess: true,
-});
-
 // Keep the shown tab's compositor layers while the window is occluded or
 // minimized (as Firefox's Tabbrowser.on_visibilitychange does), so restoring
 // the window does not composite a blank chrome frame before the content
 // process repaints.
 document.addEventListener("visibilitychange", () => {
-  const browser = tabs.get(shown);
-  if (browser) {
-    const inactive = document.hidden;
-    browser.preserveLayers(true);
-    browser.docShellIsActive = !inactive;
+  for (const browser of tabs.values()) {
+    syncTabActivity(browser);
+  }
+  if (extensionPopup) {
+    extensionPopup.browser.docShellIsActive = !document.hidden;
   }
 });
 
@@ -722,9 +890,8 @@ window.addEventListener(
     window.browserDOMWindow = pageOpener;
     control = new Control(settings.get("control"));
     ChromeUtils.idleDispatch(() => {
-      installAskHooks();
-      installLoginHooks();
-      installToolHooks();
+      DenialHooks.install();
+      installPipHooks();
       startExtensions();
       downloads.start().catch(console.error);
       knowAndroidLinks();

@@ -11,6 +11,7 @@ use crate::browser::Browser;
 use crate::engine::{Answer, Ask, Choice, Field};
 use crate::notice::Act;
 use crate::sites::{self, MOST, Site, SiteIcon};
+use crate::windows::Windows;
 
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 
@@ -20,17 +21,21 @@ const AFTER: i64 = 3;
 const REMOVE: i64 = 4;
 
 /// A question of ours, not Firefox's. Its number is below zero.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Own {
     /// The menu of the shortcut with this key.
     Menu(u64),
     /// What one is, or a new one.
     Edit(Option<u64>),
+    /// The menu of a custom search engine.
+    EngineMenu(SharedString),
+    /// A custom search engine: `Some(was)` edits it, `None` adds one.
+    EditEngine(Option<SharedString>),
 }
 
 impl Browser {
     /// Asks something ourselves, at `at` if it is a menu.
-    fn ask_own(
+    pub(crate) fn ask_own(
         &mut self,
         own: Own,
         at: Option<Point<Pixels>>,
@@ -149,6 +154,10 @@ impl Browser {
                     }
                 }
             }
+            Some(Own::EngineMenu(name)) => self.engine_menu_answered(name, answer, cx),
+            Some(Own::EditEngine(was)) if answer.button == Some(0) => {
+                self.edit_engine_answered(was, answer, cx);
+            }
             _ => {}
         }
     }
@@ -232,6 +241,11 @@ impl Browser {
 
     fn set_shortcuts(&mut self, sites: Vec<Site>, cx: &mut Context<Self>) {
         self.sites = sites.into();
+        let sites = self.sites.clone();
+        Windows::share(cx, move |other, cx| {
+            other.sites = sites.clone();
+            cx.notify();
+        });
         self.saving_sites = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let saved = this.update(cx, |view, _| {

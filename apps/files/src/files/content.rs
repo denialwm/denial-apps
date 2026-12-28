@@ -288,8 +288,9 @@ impl Files {
                             .relative()
                             .child(
                                 img(thumb.clone())
-                                    .absolute()
-                                    .inset_0()
+                                    .w(px(fit_w))
+                                    .h(px(fit_h))
+                                    .aspect_ratio(fit_w / fit_h)
                                     .rounded(px(8.))
                                     .object_fit(ObjectFit::Cover)
                                     .opacity(self.thumb_opacity(&entry.path, now)),
@@ -797,8 +798,9 @@ impl Files {
                     .relative()
                     .child(
                         img(thumb.clone())
-                            .absolute()
-                            .inset_0()
+                            .w(px(fit_w))
+                            .h(px(fit_h))
+                            .aspect_ratio(fit_w / fit_h)
                             .rounded(px(8.))
                             .object_fit(ObjectFit::Cover)
                             .opacity(self.thumb_opacity(&entry.path, now)),

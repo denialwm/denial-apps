@@ -13,6 +13,7 @@ const FILE: &str = "searches.json";
 const KEPT: usize = 200;
 
 /// The searches, or none while they are not kept.
+#[derive(Clone)]
 pub struct Searches(Option<Vec<SharedString>>);
 
 impl Searches {

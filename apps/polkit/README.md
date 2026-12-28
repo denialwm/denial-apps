@@ -12,6 +12,7 @@ with the `denial` package as `/usr/lib/denial-apps/polkit`, with the command
 | `denial-polkit-agent --access` | denial-portal's Access request: whether an app may have the camera, the microphone, the location or all keyboard shortcuts. The portal starts it |
 | `denial-polkit-agent --app-chooser` | denial-portal's app chooser: which app opens a link or file, once or always. The portal starts it |
 | `denial-polkit-agent --file-chooser` | denial-portal's file chooser: the files or the folder an app opens, the file it saves, or the folder it saves several files into. The portal starts it |
+| `denial-polkit-agent --screen-share` | The screen-share picker: which screen or window an app records. xdg-desktop-portal-wlr starts it as its `dmenu` chooser |
 
 The agent starts the dialog as `/proc/self/exe`: when a package update
 replaces the file, the dialog still is the agent's own program, and the two
@@ -20,8 +21,8 @@ always speak the same protocol.
 ## The dialogs
 
 Each dialog is named `dev.denial.Polkit`, `dev.denial.Access`,
-`dev.denial.AppChooser` or `dev.denial.FileChooser` and takes the keyboard
-only once clicked or tapped: typing meant for another window
+`dev.denial.AppChooser`, `dev.denial.FileChooser` or
+`dev.denial.ScreenShare` and takes the keyboard only once clicked or tapped: typing meant for another window
 never lands in it. Escape, Back and Enter work once it has the keyboard. Its
 window opens once the request is in (at most 0.9 s after it starts), so it
 never shows empty, and takes the card's height.
@@ -73,6 +74,11 @@ the folder has; choosing a folder or saving several files lists folders
 only and takes the folder shown, and a name the folder already has is
 saved as `name (1).ext`. The app's choices show as Access's do. The dialog
 never writes a file: it answers with paths, and the app writes.
+
+The screen-share picker card lists the screens, by maker and model with the
+connector beside it, then the windows by title. Nothing is picked at first:
+a click or the arrow keys pick, Share, Enter or a second click shares it, and
+Cancel, Escape or closing the window declines. More than six sources bring a search field.
 
 ## Authentication and lifecycle
 
@@ -138,6 +144,13 @@ denial-portal's `compositor/denial-portal/src/access.rs`:
 | dialog → portal | `cancel` | none |
 
 A choice without options is a boolean, `"true"` or `"false"`.
+
+The screen-share picker has no socket. As xdg-desktop-portal-wlr's `dmenu`
+chooser it reads one source per line from stdin until it closes,
+`Monitor: NAME DESCRIPTION` or `Window: TITLE (IDENTIFIER)`, and writes the
+picked line to stdout as it came. Ending without a line declines. The portal
+waits for it, and its settings are in Denial's
+`packaging/arch/xdg-desktop-portal-wlr-Denial`.
 
 The process boundary isolates faults; it is no sandbox against other
 programs of the same user.

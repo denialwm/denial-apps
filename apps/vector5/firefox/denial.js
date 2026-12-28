@@ -36,7 +36,8 @@ pref("browser.startup.blankWindow", false);
 pref("browser.shell.checkDefaultBrowser", false);
 pref("datareporting.policy.dataSubmissionEnabled", false);
 
-// There is no window for a picture in a picture.
+// Picture-in-picture is off on phones (where every window fills the panel) and
+// turned on for computers in content/window.js.
 pref("media.videocontrols.picture-in-picture.enabled", false);
 
 // Our own sheet picks a color, not GTK's window.

@@ -9,6 +9,11 @@
   background-color: Canvas;
 }
 
+/* Transparent root while an extension popup floats over GPUI's Home screen. */
+:root.popup-only {
+  background-color: transparent;
+}
+
 /* As the tabs of Firefox's own window: one that is not shown keeps its size,
    but is not drawn and takes no input. Only a style sheet may say so: a style
    attribute with it is ignored. */
@@ -20,4 +25,70 @@
 .glass {
   position: fixed;
   pointer-events: none;
+}
+
+/* Extension popup popover (ext-popup.js). */
+#extension-popup-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+  padding: 10px 12px 16px 16px;
+  background: transparent;
+}
+
+#extension-popup-backdrop[hidden] {
+  display: none;
+}
+
+#extension-popup-card {
+  display: flex;
+  overflow: hidden;
+  border-radius: 14px;
+  background-color: #fff;
+  border: 1px solid color-mix(in srgb, CanvasText 14%, transparent);
+  box-shadow:
+    0 12px 36px rgba(0, 0, 0, 0.34),
+    0 2px 8px rgba(0, 0, 0, 0.18);
+  opacity: 0;
+  transform: translateY(-8px) scale(0.985);
+  transform-origin: top right;
+  transition:
+    opacity 140ms cubic-bezier(0.2, 0.9, 0.25, 1),
+    transform 160ms cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+
+#extension-popup-card.ready {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+#extension-popup-host {
+  display: flex;
+}
+
+:root.phone #extension-popup-backdrop {
+  justify-content: center;
+  align-items: flex-end;
+  padding: 16px 12px 24px 12px;
+  background: rgba(0, 0, 0, 0.36);
+}
+
+:root.phone #extension-popup-card {
+  border-radius: 18px;
+  transform: translateY(16px);
+  transform-origin: bottom center;
+}
+
+:root.phone #extension-popup-card.ready {
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #extension-popup-card {
+    transform: none;
+    transition: opacity 80ms linear;
+  }
 }

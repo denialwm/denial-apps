@@ -4,19 +4,22 @@
 
 use std::time::Duration;
 
-use denial_look::PRESSED_FILL;
 use denial_look::mobile::{GESTURE_INSET, ISLAND_GAP, TOUCH};
+use denial_look::{Look, PRESSED_FILL};
 use denial_look_gpui::input::TextInput;
 use denial_look_gpui::{
-    Item, Segment, chip, color, control_fill, icon, island, island_list, list_state, say, solid,
+    Item, Segment, chip, color, icon, island, island_list, list_state, say, solid,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, ListState, SharedString, Subscription, Task, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Div, Entity, Hsla, ListState, SharedString, Subscription, Task, Window,
+    div, prelude::*, px,
 };
 
+use crate::alive::Progress;
 use crate::browser::{Browser, View};
 use crate::engine::{Entry, List};
+use crate::smooth::smooth;
+use crate::tabs::Tab;
 
 const PAD: f32 = 16.0;
 const ICON: f32 = 22.0;
@@ -27,6 +30,8 @@ const FILTER_WAIT: Duration = Duration::from_millis(100);
 
 /// The list on screen.
 pub struct Listed {
+    /// The tab it is in.
+    tab: i64,
     pub list: List,
     pub search: Entity<TextInput>,
     /// None until Firefox has said what is in it.
@@ -36,6 +41,13 @@ pub struct Listed {
     state: ListState,
     filter: Task<()>,
     _search: Subscription,
+}
+
+impl Listed {
+    /// Whether it is in one of `tabs`.
+    pub(crate) fn is_of(&self, tabs: &[Tab]) -> bool {
+        tabs.iter().any(|tab| tab.id == self.tab)
+    }
 }
 
 impl List {
@@ -50,7 +62,7 @@ impl List {
         }
     }
 
-    fn nothing(self) -> &'static str {
+    pub(crate) fn nothing(self) -> &'static str {
         match self {
             List::Bookmarks => "Pages you bookmark show here",
             List::History => "Pages you visit show here",
@@ -61,9 +73,48 @@ impl List {
     }
 }
 
+impl Entry {
+    /// What is at its start.
+    pub(crate) fn face(&self, side: f32, tint: Hsla) -> Option<AnyElement> {
+        if let Some(own) = &self.picture {
+            let own = smooth(own, side, px(side / 5.0));
+            return Some(own.into_any_element());
+        }
+        Some(icon(self.icon?, px(side), tint).into_any_element())
+    }
+}
+
 impl Browser {
-    pub(crate) fn open_list(&mut self, list: List, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_picture();
+    /// Shows a list, which a computer has in the current tab. One that was left
+    /// there is as it was.
+    pub(crate) fn show_list(&mut self, list: List, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_list_by();
+        let id = self.current;
+        let left = |listed: &Listed| listed.tab == id && listed.list == list;
+        let listed = match self.lists.iter().position(left) {
+            Some(at) => self.lists.remove(at),
+            None => self.new_list(list, cx),
+        };
+        let text = listed.text.clone();
+        self.listed = Some(listed);
+        window.focus(&self.focus_handle, cx);
+        self.go(View::List, cx);
+        if let Some(engine) = &self.engine {
+            engine.list(Some(list), &text);
+        }
+    }
+
+    /// Keeps the list on screen for its tab, which is left.
+    pub(crate) fn put_list_by(&mut self) {
+        if let Some(listed) = self.listed.take()
+            && self.has_screen_tabs()
+            && listed.is_of(&self.tabs)
+        {
+            self.lists.push(listed);
+        }
+    }
+
+    fn new_list(&self, list: List, cx: &mut Context<Self>) -> Listed {
         let search = cx.new(|cx| TextInput::new(say(list.hint()), &self.look, 1, cx));
         let observed = cx.observe(&search, |this, search, cx| {
             let text = search.read(cx).text().to_owned();
@@ -95,7 +146,8 @@ impl Browser {
                 });
             }
         });
-        self.listed = Some(Listed {
+        Listed {
+            tab: self.current,
             list,
             search,
             rows: None,
@@ -103,11 +155,6 @@ impl Browser {
             state: list_state(0),
             filter: Task::ready(()),
             _search: observed,
-        });
-        window.focus(&self.focus_handle, cx);
-        self.go(View::List, cx);
-        if let Some(engine) = &self.engine {
-            engine.list(Some(list), "");
         }
     }
 
@@ -208,7 +255,7 @@ impl Browser {
             .map(|row| self.hovers(row))
             .active(move |style| style.bg(pressed))
             .on_click(cx.listener(move |this, _, _, _| tap(this, false)))
-            .children(row.icon.map(|glyph| icon(glyph, px(ICON), secondary)))
+            .children(row.face(ICON, secondary))
             .child(
                 div()
                     .flex_1()
@@ -217,8 +264,8 @@ impl Browser {
                     .flex_col()
                     .gap(px(2.))
                     .child(div().truncate().child(row.title.clone()))
-                    .children((!row.detail.is_empty()).then(|| self.detail(&row.detail)))
-                    .children(row.progress.map(|at| self.progress(at))),
+                    .children((!row.detail.is_empty()).then(|| detail(&self.look, &row.detail)))
+                    .children(row.progress.map(|at| Progress::new(self.look.clone(), at))),
             )
             .children(row.end.map(|glyph| {
                 self.press(("end", id as usize), cx, move |this, _, _| tap(this, true))
@@ -226,27 +273,13 @@ impl Browser {
             }));
         Item::row(segment, Some(PAD + ICON + GAP), element)
     }
+}
 
-    fn detail(&self, text: &SharedString) -> Div {
-        div()
-            .truncate()
-            .text_size(px(12.))
-            .text_color(solid(self.look.palette.secondary))
-            .child(say(text.clone()))
-    }
-
-    fn progress(&self, at: f32) -> Div {
-        div()
-            .mt(px(4.))
-            .h(px(4.))
-            .rounded_full()
-            .bg(control_fill(&self.look))
-            .child(
-                div()
-                    .h_full()
-                    .w(gpui::relative(at.clamp(0.0, 1.0)))
-                    .rounded_full()
-                    .bg(solid(self.look.accent)),
-            )
-    }
+/// What a row says under its title.
+pub(crate) fn detail(look: &Look, text: &SharedString) -> Div {
+    div()
+        .truncate()
+        .text_size(px(12.))
+        .text_color(solid(look.palette.secondary))
+        .child(say(text.clone()))
 }

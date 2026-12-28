@@ -12,7 +12,9 @@
  * Out: {event: "found", tab, at, of}
  */
 
+/* import-globals-from ext-popup.js */
 /* import-globals-from lists.js */
+/* import-globals-from pip.js */
 /* import-globals-from window.js */
 
 "use strict";
@@ -60,25 +62,7 @@ function setDesktop(browser, on) {
   browser.browsingContext.forceDesktopViewport = on;
 }
 
-let toolHooksInstalled = false;
 let contentAreaUtilsLoaded = false;
-
-/** Installs the context menu hook after the control socket connects. */
-function installToolHooks() {
-  if (toolHooksInstalled) {
-    return;
-  }
-  toolHooksInstalled = true;
-  const { ContextMenuParent } = ChromeUtils.importESModule(
-    "resource:///actors/ContextMenuParent.sys.mjs"
-  );
-  ContextMenuParent.prototype.receiveMessage = function ({ data }) {
-    const browser = this.browsingContext.top.embedderElement;
-    if (gBrowser.selectedBrowser == browser) {
-      held(browser, this.manager, data).catch(console.error);
-    }
-  };
-}
 
 function loadSaveURL() {
   if (!contentAreaUtilsLoaded) {
@@ -178,8 +162,16 @@ async function held(browser, page, { context, ...data }) {
       ]);
     }
   }
+  if (context.onVideo && pipEnabled()) {
+    choices.push([
+      "Watch in Picture-in-Picture",
+      "pip",
+      () => togglePipForVideo(page, context.targetIdentifier),
+    ]);
+  }
   // Pictures and films a script put together are the page's alone.
-  if ((onImage || video) && /^(https?|data):/.test(mediaURL)) {
+  const hasMediaUrl = (onImage || video) && /^(https?|data):/.test(mediaURL);
+  if (hasMediaUrl) {
     const what = onImage ? "image" : "media";
     choices.push(
       [`Open ${what} in new tab`, "image", () => openPage(mediaURL, "new")],
@@ -194,26 +186,23 @@ async function held(browser, page, { context, ...data }) {
     const said = data.selectionInfo?.fullText?.trim();
     await offer(browser, {}, plainChoices(browser, context, said));
   } else if (choices.length) {
-    const address = onLink ? linkURL : mediaURL;
-    await offer(
-      browser,
-      {
-        title:
-          (onLink && linkTextStr.trim()) ||
-          nameInside(address) ||
-          hostOf(address),
-        text: address.startsWith("data:") ? "" : shortAddress(address).slice(0, 300),
-      },
-      choices
-    );
+    const address = onLink ? linkURL : hasMediaUrl ? mediaURL : "";
+    const header = address
+      ? {
+          title:
+            (onLink && linkTextStr.trim()) ||
+            nameInside(address) ||
+            hostOf(address),
+          text: address.startsWith("data:")
+            ? ""
+            : shortAddress(address).slice(0, 300),
+        }
+      : {};
+    await offer(browser, header, choices);
   }
 }
 
 // Links for other apps, such as a telephone number.
-
-const { nsContentDispatchChooser } = ChromeUtils.importESModule(
-  "resource://gre/modules/ContentDispatchChooser.sys.mjs"
-);
 
 /** Firefox says nothing of links it knows no app for: have it know these. */
 function knowAndroidLinks() {
@@ -253,13 +242,7 @@ function insteadOf(uri) {
   return page || (scheme && `${scheme}:${address}`);
 }
 
-nsContentDispatchChooser.prototype.handleURI = async function (
-  handler,
-  uri,
-  principal,
-  browsingContext
-) {
-  const browser = browsingContext?.top.embedderElement ?? gBrowser.selectedBrowser;
+async function openOutside(browser, uri, principal) {
   const instead = insteadOf(uri);
   if (instead) {
     uri = Services.io.newURI(instead);
@@ -280,7 +263,7 @@ nsContentDispatchChooser.prototype.handleURI = async function (
   if ((await answer)?.button === 0) {
     launch(uri.spec);
   }
-};
+}
 
 function opensOutside(scheme) {
   return Cc["@mozilla.org/uriloader/external-protocol-service;1"]

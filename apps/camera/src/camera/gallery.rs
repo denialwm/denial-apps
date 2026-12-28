@@ -116,7 +116,7 @@ struct Pan {
 #[derive(Default)]
 pub(super) struct Viewer {
     pub(super) index: usize,
-    from_grid: bool,
+    pub(super) from_grid: bool,
     /// The bars are hidden; a tap on the photo brings them back.
     bare: bool,
     bars: Option<Tween>,
@@ -137,6 +137,14 @@ pub(super) struct Viewer {
 }
 
 impl Viewer {
+    pub(super) fn at(index: usize, from_grid: bool) -> Self {
+        Self {
+            index,
+            from_grid,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn animating(&self, now: Instant) -> bool {
         self.bars.is_some_and(|bars| bars.running(now))
             || self.settle.is_some_and(|(_, settle)| settle.running(now))
@@ -191,11 +199,7 @@ impl Camera {
         if index >= self.photos.len() {
             return;
         }
-        self.viewer = Viewer {
-            index,
-            from_grid,
-            ..Viewer::default()
-        };
+        self.viewer = Viewer::at(index, from_grid);
         self.go(Screen::Viewer, cx);
         self.keep_screens(window);
     }
@@ -239,7 +243,7 @@ impl Camera {
 
     /// Lets go of the screen-sized photos no longer wanted and asks for the
     /// wanted ones, the shown one first.
-    fn keep_screens(&mut self, window: &mut Window) {
+    pub(super) fn keep_screens(&mut self, window: &mut Window) {
         let mut wanted = self.wanted_screens();
         let gone: Vec<PathBuf> = self.screens.keys().filter(|path| !wanted.contains(path)).cloned().collect();
         for path in gone {

@@ -32,6 +32,27 @@ pub const COLORS: &[u32] = &[
     0xa03cff, 0xff3ca0, 0xff1a1a, 0xff7a00, 0xffd000, 0x2bd94a, 0x00d5e0, 0x2a5cff, 0xffffff,
 ];
 
+/// Whether the device has a flashlight, as Denial looks for one.
+pub fn flashlight() -> bool {
+    flashlight_in(Path::new(LEDS))
+}
+
+fn flashlight_in(leds: &Path) -> bool {
+    let is_one = |name: &str, led: &Path| {
+        let function = name.rsplit(':').next().unwrap_or(name).to_lowercase();
+        !led.join("multi_intensity").exists()
+            && led.join("brightness").exists()
+            && (led.join("flash_strobe").exists()
+                || function.starts_with("flash")
+                || function.starts_with("torch"))
+    };
+    fs::read_dir(leds).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| is_one(&entry.file_name().to_string_lossy(), &entry.path()))
+    })
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Light {
     /// The LED's name, `color:function`, which the document keys by.
@@ -134,6 +155,9 @@ mod tests {
             fs::write(root.join(name).join("multi_intensity"), "0 0 0").unwrap();
         }
         fs::create_dir_all(root.join("white:flash")).unwrap();
+        assert!(!flashlight_in(&root));
+        fs::write(root.join("white:flash/brightness"), "0").unwrap();
+        assert!(flashlight_in(&root));
         fs::create_dir_all(root.join("input3::capslock")).unwrap();
         let lights = lights_in(&root);
         let names: Vec<_> = lights.iter().map(|light| light.name.as_str()).collect();

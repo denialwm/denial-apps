@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Phone
+Comment=Calls, messages and contacts for Denial phones
+Exec=/home/logix/.local/bin/phone
+Icon=org.denialwm.Calls
+Terminal=false
+Categories=Network;Telephony;ContactManagement;

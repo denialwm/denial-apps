@@ -1,4 +1,7 @@
-//! Shared timerfd helpers for `denial-clockd` and `denial-clock-wake`.
+//! Shared timerfd helpers for `denial-clockd` and `denial-clock-wake`, and the
+//! daemon's sound.
+
+pub mod playback;
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};

@@ -11,6 +11,8 @@
  */
 
 /* import-globals-from asks.js */
+/* import-globals-from ext-popup.js */
+/* import-globals-from pip.js */
 /* import-globals-from window.js */
 
 "use strict";
@@ -54,6 +56,10 @@ window.gBrowser = new (class extends EventTarget {
     return tab.linkedBrowser;
   }
 
+  shouldActivateDocShell(browser) {
+    return tabOf(browser) === shown && !document.hidden;
+  }
+
   getTabDialogBox(browser) {
     return new DialogBox(browser);
   }
@@ -69,14 +75,8 @@ window.gBrowser = new (class extends EventTarget {
   }
 
   /** The popup of an extension's button, over the tab it is for. */
-  openPopup(url) {
-    const popupOf = this.selectedTab;
-    const browser = openTab(popupOf?.number ?? null, { popupOf });
-    browser.fixupAndLoadURIString(url, {
-      triggeringPrincipal:
-        Services.scriptSecurityManager.getSystemPrincipal(),
-    });
-    this.selectedTab = browser.denialTab;
+  openPopup(url, options = {}) {
+    return openExtensionPopup(options.extension ?? null, url, options);
   }
 
   removeTab({ number }) {
@@ -167,6 +167,10 @@ async function sendIcon(tab, url) {
 }
 
 class DenialTab extends MozXULElement {
+  static get observedAttributes() {
+    return ["pictureinpicture"];
+  }
+
   // Extensions ask for these of every tab.
   attention = false;
   hidden = false;
@@ -177,6 +181,12 @@ class DenialTab extends MozXULElement {
   soundPlaying = false;
   undiscardable = false;
   lastAccessed = Date.now();
+
+  attributeChangedCallback(name) {
+    if (name == "pictureinpicture" && this.linkedBrowser) {
+      onPipAttributeChanged(this.linkedBrowser);
+    }
+  }
 
   get index() {
     return gBrowser.tabs.indexOf(this);

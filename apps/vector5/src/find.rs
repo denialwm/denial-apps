@@ -21,6 +21,7 @@ pub struct Find {
 
 impl Browser {
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_extension_popup();
         self.move_bar(false, cx);
         let field = cx.new(|cx| TextInput::new(say("Find in page"), &self.look, 1, cx));
         let subscriptions = [
@@ -47,6 +48,7 @@ impl Browser {
             found: None,
             _subscriptions: subscriptions,
         });
+        self.bar_turns(1.0);
         cx.notify();
     }
 
@@ -57,6 +59,7 @@ impl Browser {
         if let Some(engine) = &self.engine {
             engine.find(find.tab, "", false);
         }
+        self.bar_turns(-1.0);
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }

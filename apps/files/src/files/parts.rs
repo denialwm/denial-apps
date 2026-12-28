@@ -204,8 +204,8 @@ impl Files {
             if let Some(thumb) = self.thumbnails.get(&entry.path) {
                 return frame.child(
                     img(thumb.clone())
-                        .absolute()
-                        .inset_0()
+                        .size(px(side))
+                        .aspect_square()
                         .rounded(radius)
                         .object_fit(ObjectFit::Cover)
                         .opacity(self.thumb_opacity(&entry.path, now)),

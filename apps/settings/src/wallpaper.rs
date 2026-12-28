@@ -1,67 +1,19 @@
-//! The wallpaper, as Denial's shell keeps it: `$XDG_STATE_HOME/denial/wallpaper`,
-//! JSON naming the picture for every screen, which the shell watches and
-//! shows as soon as it changes. The pictures offered are Denial's own and
-//! the ones in the wallpaper folder, as the shell's picker offers them.
-//!
-//! The lock screen sets its clock behind what stands in front, from a depth
-//! mask of the wallpaper that `wallpaper-depth` makes; when it is installed,
-//! a new wallpaper gets its mask here, as the shell's picker does.
+//! The pictures and videos the wallpaper screens offer, and small copies of
+//! them. The pictures are Denial's own and the ones in the wallpaper folder,
+//! as the shell's picker offers them; the videos are the ones there and in
+//! `~/Videos`. What shows where, and setting it, is `denial-wallpaper`'s.
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
+pub use denial_wallpaper::{DENIAL, name, resource};
 use image::imageops::FilterType;
-use serde_json::{Value, json};
-
-/// Denial's own wallpaper, as the shell names it.
-pub const DENIAL: &str =
-    "asset:packages/denial_flutter_sdk/assets/wallpapers/trails-h-accent-9-dark.png";
 
 /// Thumbnails keep the picture's shape, their shorter side this long in
 /// pixels, so a tile of either screen's shape crops one to cover it.
 const THUMB_SIDE: u32 = 585;
-/// The placement preview's picture, uncropped: its longer side, in pixels.
+/// The previews' picture, uncropped: its longer side, in pixels.
 const PREVIEW_SIDE: u32 = 900;
-
-/// The largest zoom the shell takes.
-pub const MAX_ZOOM: f32 = 4.0;
-
-/// Where the wallpaper sits on the screen, as the shell draws it: scaled to
-/// cover the screen, enlarged `zoom` times about the point that `x` and `y`
-/// name, each from the leading edge at -1 to the trailing edge at 1.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Placement {
-    pub x: f32,
-    pub y: f32,
-    pub zoom: f32,
-}
-
-impl Default for Placement {
-    fn default() -> Self {
-        Placement {
-            x: 0.0,
-            y: 0.0,
-            zoom: 1.0,
-        }
-    }
-}
-
-impl Placement {
-    /// The picture's place in a `width` by `height` screen when it is
-    /// `picture` pixels: its left and top edges and its size.
-    pub fn frame(&self, (width, height): (f32, f32), picture: (u32, u32)) -> [f32; 4] {
-        let (w, h) = (picture.0.max(1) as f32, picture.1.max(1) as f32);
-        let scale = f32::max(width / w, height / h) * self.zoom;
-        let (shown_w, shown_h) = (w * scale, h * scale);
-        [
-            (width - shown_w) * (self.x + 1.0) / 2.0,
-            (height - shown_h) * (self.y + 1.0) / 2.0,
-            shown_w,
-            shown_h,
-        ]
-    }
-}
 
 /// A wallpaper to pick: how the shell names it, and a picture of it.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,67 +29,11 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-fn state_file() -> Option<PathBuf> {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| home().map(|home| home.join(".local/state")))
-        .map(|dir| dir.join("denial/wallpaper"))
-}
-
 fn cache() -> Option<PathBuf> {
     std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| home().map(|home| home.join(".cache")))
         .map(|dir| dir.join("denial/settings/wallpapers"))
-}
-
-fn read_state() -> Option<Value> {
-    serde_json::from_slice(&std::fs::read(state_file()?).ok()?).ok()
-}
-
-/// The wallpaper the phone shows, or the monitor named `output`, as the
-/// shell names it.
-pub fn current(output: Option<&str>) -> Option<String> {
-    let state = read_state()?;
-    output
-        .and_then(|name| state["outputs"][name].as_str())
-        .or_else(|| state["all"].as_str())
-        .map(str::to_owned)
-}
-
-/// Where the wallpaper sits on the phone, or on the monitor named
-/// `output`, as the shell's file says.
-pub fn placement(output: Option<&str>) -> Placement {
-    let Some(state) = read_state() else {
-        return Placement::default();
-    };
-    let number = |value: &Value| value.as_f64().filter(|n| n.is_finite()).map(|n| n as f32);
-    let own = |key: &str| output.map_or(&Value::Null, |name| &state[key][name]);
-    Placement {
-        x: number(&own("outputAlignments")["x"])
-            .or_else(|| number(&state["alignmentX"]))
-            .unwrap_or(0.0)
-            .clamp(-1.0, 1.0),
-        y: number(&own("outputAlignments")["y"])
-            .or_else(|| number(&state["alignmentY"]))
-            .unwrap_or(0.0)
-            .clamp(-1.0, 1.0),
-        zoom: number(own("outputZooms"))
-            .or_else(|| number(&state["zoom"]))
-            .unwrap_or(1.0)
-            .clamp(1.0, MAX_ZOOM),
-    }
-}
-
-/// What a resource is called in a row: its file's name, or Denial.
-pub fn name(resource: &str) -> String {
-    match resource.strip_prefix("file:") {
-        Some(path) => Path::new(path).file_stem().map_or_else(
-            || path.to_owned(),
-            |stem| stem.to_string_lossy().into_owned(),
-        ),
-        None => "Denial".to_owned(),
-    }
 }
 
 /// The wallpaper folder, as the shell finds it: `$DENIAL_WALLPAPER_DIR`,
@@ -176,7 +72,7 @@ pub fn choices() -> Vec<Choice> {
     };
     std::iter::once(denial)
         .chain(files.into_iter().map(|file| {
-            let resource = format!("file:{}", file.display());
+            let resource = resource(&file);
             Choice {
                 name: name(&resource),
                 resource,
@@ -186,9 +82,48 @@ pub fn choices() -> Vec<Choice> {
         .collect()
 }
 
+/// The videos in the wallpaper folder and in `~/Videos`, by name, with
+/// `playing` first when it is in neither.
+pub fn videos(playing: Option<&Path>) -> Vec<PathBuf> {
+    let folders = [folder(), home().map(|home| home.join("Videos"))];
+    videos_in(folders.iter().flatten().map(PathBuf::as_path), playing)
+}
+
+fn videos_in<'a>(folders: impl Iterator<Item = &'a Path>, playing: Option<&Path>) -> Vec<PathBuf> {
+    let mut videos: Vec<PathBuf> = folders
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|file| denial_wallpaper::video::is_video(file) && file.is_file())
+        .collect();
+    videos.sort_by_cached_key(|file| {
+        let name = file
+            .file_name()
+            .map(|name| name.to_string_lossy().to_lowercase());
+        (name, file.clone())
+    });
+    videos.dedup();
+    if let Some(playing) = playing
+        && playing.is_file()
+        && !videos.iter().any(|video| video == playing)
+    {
+        videos.insert(0, playing.to_path_buf());
+    }
+    videos
+}
+
 /// Denial's own wallpaper in the shell's bundle.
 pub fn denial_file() -> Option<PathBuf> {
     shell_asset(DENIAL.strip_prefix("asset:")?)
+}
+
+/// The file of the picture the shell names `resource`.
+pub fn file(resource: &str) -> Option<PathBuf> {
+    match resource.strip_prefix("file:") {
+        Some(file) => Some(file.into()),
+        None => shell_asset(resource.strip_prefix("asset:")?),
+    }
 }
 
 /// A file of the shell's bundle. A package puts the bundle in
@@ -211,130 +146,13 @@ pub fn shell_asset(asset: &str) -> Option<PathBuf> {
         .find(|file| file.is_file())
 }
 
-/// Makes the phone show `choice`, or the monitor named `output`, placed
-/// afresh: the shell's file is rewritten beside itself and renamed over,
-/// keeping its version and dimming. The phone's picture goes on every
-/// screen without one of its own; monitors keep theirs.
-pub fn set(choice: &Choice, output: Option<&str>) -> std::io::Result<()> {
-    let path = state_file().ok_or(std::io::ErrorKind::NotFound)?;
-    let mut state = read_file(&path).unwrap_or_else(|| json!({"version": 5}));
-    match output {
-        Some(name) => {
-            entry(&mut state, "outputs", name, json!(choice.resource));
-            write_own_placement(&mut state, name, Placement::default());
-        }
-        None => {
-            state["all"] = json!(choice.resource);
-            forget_built_in(&mut state, "outputs");
-            write_placement(&mut state, Placement::default());
-        }
-    }
-    write_state(&path, &state)
-}
-
-/// Places the wallpaper on the phone, or on the monitor named `output`.
-pub fn place(placement: Placement, output: Option<&str>) -> std::io::Result<()> {
-    let path = state_file().ok_or(std::io::ErrorKind::NotFound)?;
-    let mut state = read_file(&path).unwrap_or_else(|| json!({"version": 5, "all": DENIAL}));
-    match output {
-        Some(name) => write_own_placement(&mut state, name, placement),
-        None => write_placement(&mut state, placement),
-    }
-    write_state(&path, &state)
-}
-
-fn read_file(path: &Path) -> Option<Value> {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .filter(Value::is_object)
-}
-
-/// Sets `name`'s entry in the map at `key`, making the map when missing.
-fn entry(state: &mut Value, key: &str, name: &str, value: Value) {
-    if !state[key].is_object() {
-        state[key] = json!({});
-    }
-    state[key][name] = value;
-}
-
-/// Drops the built-in screens' entries from the map at `key`: the phone's
-/// own picture and placement follow the phone's settings.
-fn forget_built_in(state: &mut Value, key: &str) {
-    if let Some(map) = state[key].as_object_mut() {
-        map.retain(|name, _| !crate::denial::internal(name));
-    }
-}
-
-fn write_placement(state: &mut Value, placement: Placement) {
-    // The anchors older shells read, as the shell names them.
-    let anchor = |at: f32, names: [&'static str; 3]| match at {
-        at if at < -0.5 => names[0],
-        at if at > 0.5 => names[2],
-        _ => names[1],
-    };
-    state["alignmentX"] = json!(placement.x);
-    state["alignmentY"] = json!(placement.y);
-    state["horizontalAlignment"] = json!(anchor(placement.x, ["left", "center", "right"]));
-    state["verticalAlignment"] = json!(anchor(placement.y, ["top", "center", "bottom"]));
-    state["zoom"] = json!(placement.zoom);
-    forget_built_in(state, "outputAlignments");
-    forget_built_in(state, "outputZooms");
-}
-
-/// A monitor's own placement, apart from the phone's.
-fn write_own_placement(state: &mut Value, name: &str, placement: Placement) {
-    entry(
-        state,
-        "outputAlignments",
-        name,
-        json!({"x": placement.x, "y": placement.y}),
-    );
-    entry(state, "outputZooms", name, json!(placement.zoom));
-}
-
-/// Writes the shell's file beside itself and renames it over.
-fn write_state(path: &Path, state: &Value) -> std::io::Result<()> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let temporary = path.with_extension("tmp");
-    std::fs::write(&temporary, serde_json::to_vec(state)?)?;
-    std::fs::rename(&temporary, path)
-}
-
-/// Starts the lock screen's depth mask of `file`, when `wallpaper-depth` is
-/// installed, at the lowest priority; it runs on after Settings closes.
-pub fn make_depth(file: &Path) {
-    let started = Command::new("nice")
-        .args(["-n", "19", "wallpaper-depth", "mask"])
-        .arg(file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    match started {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-        Err(error) => eprintln!("settings: starting wallpaper-depth: {error}"),
-    }
-}
-
-/// Whether `wallpaper-depth` is installed, so the lock screen has depth.
-pub fn depth_installed() -> bool {
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|folder| folder.join("wallpaper-depth").is_file())
-    })
-}
-
-/// Where the cache keeps `kind` of picture of `file`, under the file's
-/// name, size and time, so a changed file gets a new one.
+/// Where the cache keeps `kind` of picture of `file`, its ending included,
+/// under the file's name, size and time, so a changed file gets a new one.
 fn cached(file: &Path, kind: &str) -> Option<PathBuf> {
     let metadata = std::fs::metadata(file).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (file, metadata.len(), metadata.modified().ok()).hash(&mut hasher);
-    Some(cache()?.join(format!("{:016x}{kind}.jpg", hasher.finish())))
+    Some(cache()?.join(format!("{:016x}{kind}", hasher.finish())))
 }
 
 fn decode(file: &Path) -> Option<image::DynamicImage> {
@@ -362,7 +180,7 @@ fn save(picture: &image::RgbImage, to: &Path) -> Option<()> {
 /// `file` whole and smaller, for the placement preview, with its size:
 /// made once and kept in the cache.
 pub fn preview(file: &Path) -> Option<(PathBuf, (u32, u32))> {
-    let preview = cached(file, "-whole")?;
+    let preview = cached(file, "-whole.jpg")?;
     if preview.is_file() {
         return Some((preview.clone(), image::image_dimensions(&preview).ok()?));
     }
@@ -375,7 +193,7 @@ pub fn preview(file: &Path) -> Option<(PathBuf, (u32, u32))> {
 
 /// A small picture of `file`, whole, made once and kept in the cache.
 pub fn thumbnail(file: &Path) -> Option<PathBuf> {
-    let thumb = cached(file, "-whole-small")?;
+    let thumb = cached(file, "-whole-small.jpg")?;
     if thumb.is_file() {
         return Some(thumb);
     }
@@ -397,64 +215,52 @@ pub fn thumbnail(file: &Path) -> Option<PathBuf> {
     Some(thumb)
 }
 
+/// A small picture of the video `file`, from one there is already: its still
+/// or Gallery's thumbnail.
+pub fn video_thumbnail(file: &Path) -> Option<PathBuf> {
+    thumbnail(&denial_wallpaper::video::picture(file)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn placement_covers_then_zooms() {
-        // A square on a 100 by 200 screen covers it 200 wide.
-        let centred = Placement::default();
-        assert_eq!(
-            centred.frame((100.0, 200.0), (50, 50)),
-            [-50.0, 0.0, 200.0, 200.0]
-        );
-        let left = Placement { x: -1.0, ..centred };
-        assert_eq!(
-            left.frame((100.0, 200.0), (50, 50)),
-            [0.0, 0.0, 200.0, 200.0]
-        );
-        let zoomed = Placement {
-            zoom: 2.0,
-            y: 1.0,
-            ..centred
+    fn videos_are_listed_once_and_the_one_playing_first() {
+        let root = std::env::temp_dir().join(format!("settings-videos-{}", std::process::id()));
+        let folders = [root.join("Wallpapers"), root.join("Videos")];
+        for folder in &folders {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for file in [
+            "Wallpapers/rain.MP4",
+            "Wallpapers/dunes.jpg",
+            "Videos/Aurora.mov",
+        ] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        std::fs::create_dir_all(root.join("Videos/folder.mp4")).unwrap();
+        let elsewhere = root.join("elsewhere.mp4");
+        std::fs::write(&elsewhere, "").unwrap();
+        let listed = |playing: Option<&Path>| {
+            videos_in(folders.iter().map(PathBuf::as_path), playing)
+                .iter()
+                .map(|file| file.file_name().unwrap().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
         };
+        assert_eq!(listed(None), ["Aurora.mov", "rain.MP4"]);
         assert_eq!(
-            zoomed.frame((100.0, 200.0), (50, 50)),
-            [-150.0, -200.0, 400.0, 400.0]
+            listed(Some(&root.join("Wallpapers/rain.MP4"))),
+            ["Aurora.mov", "rain.MP4"]
         );
-    }
-
-    #[test]
-    fn the_phone_keeps_the_monitors_own() {
-        let mut state = json!({
-            "all": "a",
-            "outputs": {"DSI-1": "b", "DP-1": "c"},
-            "outputAlignments": {"DSI-1": {"x": 1, "y": 0}, "DP-1": {"x": -1, "y": 0}},
-        });
-        forget_built_in(&mut state, "outputs");
-        write_placement(&mut state, Placement::default());
-        assert_eq!(state["outputs"], json!({"DP-1": "c"}));
         assert_eq!(
-            state["outputAlignments"],
-            json!({"DP-1": {"x": -1, "y": 0}})
+            listed(Some(&elsewhere)),
+            ["elsewhere.mp4", "Aurora.mov", "rain.MP4"]
         );
-        write_own_placement(
-            &mut state,
-            "DP-1",
-            Placement {
-                x: 0.5,
-                y: 0.0,
-                zoom: 2.0,
-            },
+        assert_eq!(
+            listed(Some(&root.join("gone.mp4"))),
+            ["Aurora.mov", "rain.MP4"]
         );
-        assert_eq!(state["outputZooms"]["DP-1"], json!(2.0));
-        assert_eq!(state["alignmentX"], json!(0.0));
-    }
-
-    #[test]
-    fn names_come_from_files() {
-        assert_eq!(name("file:/home/a/Pictures/Wallpapers/dunes.jpg"), "dunes");
-        assert_eq!(name(DENIAL), "Denial");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -17,6 +17,7 @@ path = "src/bin/denial-clock-wake.rs"
 async-channel = "2.5"
 async-io = "2.6"
 denial-clock = { path = "../../libraries/denial-clock" }
+denial-sounds = { path = "../../../phonewave/services/audio/sounds" }
 futures-lite = "2.6"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
