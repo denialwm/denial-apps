@@ -21,6 +21,8 @@ const SOCKET: &str = "/run/droidloom/control.sock";
 const SPEC: &str = "/etc/droidloom/cell.json";
 const CONTROL: &str = "droidloomctl";
 const RELEASE: &str = "/usr/lib/droidloom/last-update.json";
+/// Google's uncertified-device registration page.
+pub const GOOGLE_UNCERTIFIED_URL: &str = "https://www.google.com/android/uncertified";
 /// droidloomd answers one request at a time, and opening an app may wait
 /// for Android to start.
 const ANSWER: Duration = Duration::from_secs(150);
@@ -327,6 +329,18 @@ pub struct Isolation {
     pub pending: bool,
 }
 
+/// Google Play uncertified-device registration state for the running Android.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum GoogleRegistration {
+    /// Google apps are active and Google assigned this check-in ID.
+    Ready(String),
+    /// Google apps are installed, waiting for Play services to check in.
+    Waiting,
+    /// Bare AOSP, microG, or an older Droidloom: registration does not apply.
+    #[default]
+    NotApplicable,
+}
+
 /// The isolation chosen; None where Droidloom has no such choice. Blocks.
 pub fn isolation() -> Option<Isolation> {
     let output = std::process::Command::new(CONTROL)
@@ -406,6 +420,29 @@ pub fn act(package: &str, action: Action) -> Result<(), String> {
         "action": action.wire(),
     }))
     .map(drop)
+}
+
+/// Reads Google's uncertified-device registration ID from the running Android.
+pub fn google_id() -> GoogleRegistration {
+    google_id_of(ask(json!({"command": "google_id"})))
+}
+
+fn google_id_of(answer: Result<Value, String>) -> GoogleRegistration {
+    match answer {
+        Ok(answer) => match answer["google_id"].as_str().filter(|id| !id.is_empty()) {
+            Some(id) => GoogleRegistration::Ready(id.to_owned()),
+            None => GoogleRegistration::NotApplicable,
+        },
+        Err(why) if why.contains("not given this Android an ID yet") => GoogleRegistration::Waiting,
+        Err(_) => GoogleRegistration::NotApplicable,
+    }
+}
+
+/// Clears only Google Play Store and Google Play services storage so they pick
+/// up a new registration on the next start.
+pub fn clear_google_play_data() -> Result<(), String> {
+    act("com.android.vending", Action::ClearData)?;
+    act("com.google.android.gms", Action::ClearData)
 }
 
 /// Opens an Android app in its window.
@@ -723,5 +760,38 @@ mod tests {
         assert_eq!(std::fs::read_link(&link).unwrap(), target);
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn google_registration_distinguishes_ready_waiting_and_absent() {
+        assert_eq!(
+            google_id_of(Ok(json!({
+                "ok": true,
+                "google_id": "1234567890123456789"
+            }))),
+            GoogleRegistration::Ready("1234567890123456789".into())
+        );
+        assert_eq!(
+            google_id_of(Err(
+                "Google has not given this Android an ID yet. Open the Play Store".into()
+            )),
+            GoogleRegistration::Waiting
+        );
+        assert_eq!(
+            google_id_of(Err(
+                "microG is active in Android; Google uncertified-device registration is only needed with droidloom-gapps".into()
+            )),
+            GoogleRegistration::NotApplicable
+        );
+        assert_eq!(
+            google_id_of(Err(
+                "Google Play services is not installed in Android".into()
+            )),
+            GoogleRegistration::NotApplicable
+        );
+        assert_eq!(
+            google_id_of(Err("unknown variant `google_id`".into())),
+            GoogleRegistration::NotApplicable
+        );
     }
 }

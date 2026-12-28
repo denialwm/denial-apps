@@ -229,7 +229,11 @@ scale for every screen in Droidloom's `$XDG_CONFIG_HOME/droidloom/density-v1.jso
 draws them at Default. Isolate Android makes Android's root an ordinary user of
 the device: `droidloomctl isolation on|off`, whose setup asks for the password
 through polkit, then an offer to restart Android, which it takes. A Droidloom
-without that command has no such row. The apps are the
+without that command has no such row. When `droidloom-gapps` is active, Google
+Play certification fetches the device's uncertified-device registration ID from
+droidloomd (`google_id`) once Android is ready, copies it to the clipboard and
+opens Google's registration page without showing the raw ID, and clears only
+Google Play Store and Play services storage before restarting Android. The apps are the
 launcher entries Droidloom exports (`X-Droidloom-Package`). An app's screen
 opens and stops it, shows its version, dates and storage, clears its cache or
 its storage, opens Android's App info for permissions and notifications, and
