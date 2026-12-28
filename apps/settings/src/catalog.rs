@@ -1704,6 +1704,17 @@ pub static DISPLAY_SETTINGS: &[Section] = &[
             item("display.aod", "Show the clock while locked", Kind::Toggle(true))
                 .detail("The time and date stay on the dark screen")
                 .denial("lockScreen.alwaysOnDisplay"),
+            measured(
+                "display.alwaysOnBrightness",
+                "Brightness",
+                "lockScreen.alwaysOnBrightness",
+                0.5,
+                0.0,
+                1.0,
+                SliderUnit::Percent,
+            )
+            .detail("How bright the dark screen stays")
+            .only("display.aod", &[1]),
             item("display.alwaysOnContent", "What it shows", Kind::Opens)
                 .from(Source::Own)
                 .only("display.aod", &[1]),

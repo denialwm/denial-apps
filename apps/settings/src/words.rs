@@ -2018,6 +2018,7 @@ pub static CHINESE: &[(&str, &str)] = &[
         "文件会被删除，使用这个声音的地方会恢复默认",
     ),
     ("The time and date stay on the dark screen", "时间和日期会保留在暗屏上"),
+    ("How bright the dark screen stays", "暗屏保持的亮度"),
     ("What it shows", "显示内容"),
     ("Clock and wallpaper", "时钟和壁纸"),
     ("The lock screen's picture, its subject cut out of the dark", "锁屏图片，主体从黑暗中浮现"),

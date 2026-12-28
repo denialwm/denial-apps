@@ -91,12 +91,19 @@ impl Settings {
             return 1.0;
         }
         match item.source {
-            Source::Range(path, low, high) => self
-                .kept(path)
-                .and_then(Value::as_f64)
-                .map_or(start, |value| {
+            Source::Range(path, low, high) => {
+                let start = if item.key == "display.alwaysOnBrightness" {
+                    self.denial
+                        .document
+                        .as_ref()
+                        .map_or(start, |document| always_on_brightness_default(document, start))
+                } else {
+                    start
+                };
+                self.kept(path).and_then(Value::as_f64).map_or(start, |value| {
                     ((value as f32 - low) / (high - low)).clamp(0.0, 1.0)
-                }),
+                })
+            }
             Source::Speed(path, fastest, slowest) => self
                 .kept(path)
                 .and_then(Value::as_f64)
@@ -174,6 +181,16 @@ impl Settings {
             item.key,
             "display.alwaysOn" | "display.aod" | "display.alwaysOnContent" | "security.alwaysOn"
         ) && !crate::lock::always_on_display()
+        {
+            return false;
+        }
+        if item.key == "display.alwaysOnBrightness"
+            && !(crate::lock::always_on_display()
+                && self
+                    .denial
+                    .document
+                    .as_ref()
+                    .is_some_and(always_on_brightness_supported))
         {
             return false;
         }
@@ -1254,9 +1271,27 @@ fn speed_scale(level: f32, fastest: f32, slowest: f32) -> f32 {
     slowest * (fastest / slowest).powf(level.clamp(0.0, 1.0))
 }
 
+/// Whether the active display declared an adjustable always-on brightness range
+/// in Denial's settings document metadata.
+fn always_on_brightness_supported(document: &Value) -> bool {
+    denial::at(document, "alwaysOnBrightnessSupported") == &json!(true)
+}
+
+/// Where the always-on brightness slider starts before the user moves it:
+/// Denial maps the panel profile's default `brightness` into `0..=1`.
+fn always_on_brightness_default(document: &Value, fallback: f32) -> f32 {
+    denial::at(document, "alwaysOnBrightnessDefault")
+        .as_f64()
+        .filter(|value| value.is_finite())
+        .map_or(fallback, |value| (value as f32).clamp(0.0, 1.0))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{json, reset, speed_level, speed_scale};
+    use super::{
+        always_on_brightness_default, always_on_brightness_supported, json, reset, speed_level,
+        speed_scale,
+    };
 
     #[test]
     fn a_reset_keeps_what_is_not_its_own() {
@@ -1287,5 +1322,37 @@ mod tests {
             let back = speed_level(speed_scale(level, 0.5, 2.0), 0.5, 2.0).unwrap();
             assert!((back - level).abs() < 1e-4, "{level}");
         }
+    }
+
+    #[test]
+    fn always_on_brightness_follows_compositor_capability_and_default() {
+        assert!(!always_on_brightness_supported(&json!({})));
+        assert!(!always_on_brightness_supported(
+            &json!({"alwaysOnBrightnessSupported": false})
+        ));
+        assert!(!always_on_brightness_supported(
+            &json!({"alwaysOnBrightnessSupported": "yes"})
+        ));
+        assert!(always_on_brightness_supported(
+            &json!({"alwaysOnBrightnessSupported": true})
+        ));
+
+        assert_eq!(always_on_brightness_default(&json!({}), 0.5), 0.5);
+        assert_eq!(
+            always_on_brightness_default(&json!({"alwaysOnBrightnessDefault": 0.1618}), 0.5),
+            0.1618
+        );
+        assert_eq!(
+            always_on_brightness_default(&json!({"alwaysOnBrightnessDefault": -0.2}), 0.5),
+            0.0
+        );
+        assert_eq!(
+            always_on_brightness_default(&json!({"alwaysOnBrightnessDefault": 1.8}), 0.5),
+            1.0
+        );
+        assert_eq!(
+            always_on_brightness_default(&json!({"alwaysOnBrightnessDefault": "bad"}), 0.5),
+            0.5
+        );
     }
 }
