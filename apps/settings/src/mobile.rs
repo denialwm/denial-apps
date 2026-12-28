@@ -91,7 +91,8 @@ pub struct State {
     pub last_reject: (String, i64),
     /// VoLTE: off, registering or registered; empty from a dmail without it.
     pub ims: String,
-    /// Preferred network mode: "5g", "4g", or "4g-only"; empty when unsupported.
+    /// Preferred network mode: "5g", "4g", or "4g-only"; empty while the modem
+    /// starts and on one without the choice.
     pub preferred_mode: String,
     /// Whether mobile data is on, and where its session is.
     pub data_enabled: bool,

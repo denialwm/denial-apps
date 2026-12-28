@@ -66,11 +66,8 @@ const SEPARATOR: f32 = ROW_PAD + TILE + ROW_GAP;
 const SLOTS: [&str; 2] = ["SIM 1", "SIM 2"];
 
 /// Preferred cellular network modes supported by dmail's `SetPreferredMode`.
-const NETWORK_MODES: [(&str, &str); 3] = [
-    ("5g", "5G (Auto)"),
-    ("4g", "4G"),
-    ("4g-only", "4G only"),
-];
+const NETWORK_MODES: [(&str, &str); 3] =
+    [("5g", "5G (Auto)"), ("4g", "4G"), ("4g-only", "4G only")];
 
 impl Settings {
     /// The Mobile network page's islands, top to bottom: the network and
@@ -197,9 +194,7 @@ impl Settings {
                     title: "SIM used".into(),
                     options: SLOTS.iter().map(|&slot| slot.into()).collect(),
                     picked: usize::from(slot.clamp(1, 2) - 1),
-                    pick: Rc::new(|this, option, _, cx| {
-                        this.set_sim_slot(option as u8 + 1, cx)
-                    }),
+                    pick: Rc::new(|this, option, _, cx| this.set_sim_slot(option as u8 + 1, cx)),
                 },
                 cx,
             )
@@ -212,28 +207,34 @@ impl Settings {
                     "preferred-network",
                     Some(Icon::Network),
                     "Preferred network",
-                    Some("Switch between 5G and 4G".into()),
+                    Some("Which networks the phone may use".into()),
                     (false, true),
                 )
                 .child(self.value(say(NETWORK_MODES[mode_index].1).to_string()))
                 .child(self.chevron());
-            sim_island = sim_island
-                .child(self.separator(SEPARATOR))
-                .child(self.live(mode_row, live, cx, move |this, _, cx| {
+            sim_island = sim_island.child(self.separator(SEPARATOR)).child(self.live(
+                mode_row,
+                live,
+                cx,
+                move |this, _, cx| {
                     this.show(
                         Dialog::Pick {
                             title: "Preferred network".into(),
-                            options: NETWORK_MODES.iter().map(|&(_, label)| label.into()).collect(),
+                            options: NETWORK_MODES
+                                .iter()
+                                .map(|&(_, label)| label.into())
+                                .collect(),
                             picked: mode_index,
                             pick: Rc::new(|this, option, _, cx| {
                                 if let Some(&(value, _)) = NETWORK_MODES.get(option) {
-                                    this.set_preferred_mode(value, cx);
+                                    this.pick_preferred_mode(value, cx);
                                 }
                             }),
                         },
                         cx,
                     )
-                }));
+                },
+            ));
         }
         parts.push(sim_island);
 
@@ -499,6 +500,24 @@ impl Settings {
             }
         })
         .detach();
+    }
+
+    /// Without VoLTE a call needs 2G or 3G: 4G only asks first then.
+    fn pick_preferred_mode(&mut self, mode: &'static str, cx: &mut Context<Self>) {
+        if mode != "4g-only" || self.mobile.state.ims == "registered" {
+            return self.set_preferred_mode(mode, cx);
+        }
+        self.show(
+            Dialog::Confirm {
+                title: "Use 4G only?".into(),
+                consequence: "VoLTE is not working on this phone now. On 4G only \
+                              it cannot make or receive calls."
+                    .into(),
+                action: "Use 4G only",
+                confirm: Rc::new(move |this, _, cx| this.set_preferred_mode(mode, cx)),
+            },
+            cx,
+        );
     }
 
     fn set_preferred_mode(&mut self, mode: &'static str, cx: &mut Context<Self>) {
