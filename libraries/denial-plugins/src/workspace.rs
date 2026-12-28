@@ -452,6 +452,7 @@ impl Planner<'_> {
                 &runner,
                 &graph,
                 &DiscoveryInputs {
+                    runtime: request.runtime,
                     script_identity: &script_identity,
                     sdk_version: &sdk_version,
                     sdk_libraries: &sdk_libraries,
@@ -672,12 +673,29 @@ fn flutter_sdk_root(flutter: &Path) -> Option<PathBuf> {
 }
 
 struct DiscoveryInputs<'a> {
+    runtime: &'a Path,
     script_identity: &'a str,
     sdk_version: &'a str,
     sdk_libraries: &'a str,
     package_digests: &'a Map,
     languages: &'a Map,
     discovery_key: &'a str,
+}
+
+fn prebuilt_discovery_dirs(runtime: &Path) -> Vec<PathBuf> {
+    [
+        runtime
+            .parent()
+            .map(|parent| parent.join("jit-base/discovery-pkg")),
+        Some(runtime.join("jit-base/discovery-pkg")),
+        Some(PathBuf::from(
+            "/usr/lib/denial/plugin-build-kit/jit-base/discovery-pkg",
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|dir| dir.is_dir())
+    .collect()
 }
 
 /// Resolves typed plugin contributions using a per-package cache so toggling,
@@ -690,6 +708,7 @@ fn discover_with_package_cache(
     progress: &dyn Fn(&str),
 ) -> Result<Discovery> {
     let eligible = eligible_packages(graph)?;
+    let seed_dirs = prebuilt_discovery_dirs(inputs.runtime);
     let mut pkg_keys = BTreeMap::new();
     let mut parts: BTreeMap<String, PackageDiscovery> = BTreeMap::new();
     let mut uncached = BTreeSet::new();
@@ -719,7 +738,13 @@ fn discover_with_package_cache(
             .read(&format!("cache/discovery-pkg/{pkg_key}.json"))
             .ok()
             .and_then(|record| record.get("package").cloned())
-            .and_then(|value| PackageDiscovery::from_json(&value).ok());
+            .and_then(|value| PackageDiscovery::from_json(&value).ok())
+            .or_else(|| {
+                seed_dirs.iter().find_map(|dir| {
+                    let record = read_json_map(&dir.join(format!("{pkg_key}.json"))).ok()?;
+                    PackageDiscovery::from_json(record.get("package")?).ok()
+                })
+            });
         pkg_keys.insert(name.clone(), pkg_key);
         match hit {
             Some(part) => {

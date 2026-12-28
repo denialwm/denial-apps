@@ -3,6 +3,7 @@
 //! engine and writes only into its own candidate. A bundle carries no
 //! engine: deniald runs every composition on the session's own.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -13,7 +14,7 @@ use crate::object;
 use crate::progress::CompilerProgress;
 use crate::store::{DigestCache, Store, validate_id};
 use crate::util::{
-    self, Map, Result, canonical, content_key, display, fail, file_digest, is_word, obj,
+    self, Error, Map, Result, canonical, content_key, display, fail, file_digest, is_word, obj,
     plain_tree_digest, read_json_map, text,
 };
 
@@ -143,6 +144,9 @@ pub struct BuildRequest<'a> {
     pub platform: &'a str,
     /// Whether the running compositor supports `jit_release` bundles.
     pub jit_release_supported: bool,
+    /// Whether the running compositor and `jit_release` engine support split
+    /// `kernel_blob.list` (`base_shell.dill` + `delta.dill`) bundles.
+    pub jit_split_supported: bool,
 }
 
 fn requested_jit_mode() -> Option<bool> {
@@ -359,6 +363,28 @@ struct SealContext<'a> {
     retained: Option<&'a Path>,
 }
 
+/// Clears write bits across `root` bottom-up without touching files that are
+/// already read-only, so hardlinked `base_shell.dill` inodes keep their ctime.
+fn seal_read_only(root: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::symlink_metadata(root).map_err(|error| Error::file(root, &error))?;
+    if meta.file_type().is_symlink() {
+        return fail(format!("Bundle contains a symlink: {}", root.display()));
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(root).map_err(|error| Error::file(root, &error))? {
+            let entry = entry?;
+            seal_read_only(&entry.path())?;
+        }
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o222 != 0 {
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(mode & !0o222))
+            .map_err(|error| Error::file(root, &error))?;
+    }
+    Ok(())
+}
+
 /// Writes `denial-plugin-bundle.json`, seals `bundle` read-only, and records
 /// the built candidate and cache entry in `store`.
 fn seal_and_record(ctx: &SealContext<'_>) -> Result<Map> {
@@ -370,7 +396,7 @@ fn seal_and_record(ctx: &SealContext<'_>) -> Result<Map> {
         file.sync_all()?;
     }
     // deniald loads only a bundle nothing can write to any more.
-    util::run_args("chmod", &["-R", "a-w", "--", &display(ctx.bundle)], None)?;
+    seal_read_only(ctx.bundle)?;
     let mut record = object! {
         "id" => ctx.id,
         "status" => "built",
@@ -427,10 +453,12 @@ fn build_jit_release(
     progress: &dyn Fn(&str),
 ) -> Result<Map> {
     progress("Preparing the release compiler");
+    let use_split = ctx.request.jit_split_supported;
     let cache_key = match text(ctx.plan, "compositionKey") {
         Some(composition) => Some(content_key(&Value::Object(object! {
-            "format" => 5,
+            "format" => 6,
             "mode" => "jit_release",
+            "split" => use_split,
             "composition" => composition,
             "compiler" => jit_builder::jit_compiler_fingerprint(ctx.tools, digests)?,
             "platform" => ctx.request.platform,
@@ -439,23 +467,30 @@ fn build_jit_release(
     };
     let retained = cache_key.as_deref().and_then(|key| lookup(ctx.store, key));
     let bundle = ctx.candidate.join("bundle");
-    let (kernel_sha256, engine_sha256) = if let Some(retained) = &retained {
+    let (kernel, engine_sha256) = if let Some(retained) = &retained {
         progress("Reusing a verified desktop bundle");
+        let dst_assets = bundle.join("data/flutter_assets");
         std::fs::create_dir_all(bundle.join("data"))?;
-        util::run_args(
-            "cp",
-            &[
-                "-a",
-                "--",
-                &display(&retained.join("data/flutter_assets")),
-                &display(&bundle.join("data/flutter_assets")),
-            ],
-            None,
+        jit_builder::copy_assets_preserving_base_link(
+            &retained.join("data/flutter_assets"),
+            &dst_assets,
         )?;
-        let kernel_sha = file_digest(&bundle.join("data/flutter_assets/kernel_blob.bin"))?;
+        let retained_manifest = read_json_map(&retained.join("denial-plugin-bundle.json"))?;
+        let kernel = if let Some(base_sha) = text(&retained_manifest, "base_kernel_sha256")
+            && dst_assets.join(jit_builder::SPLIT_KERNEL_LIST).is_file()
+        {
+            jit_builder::CompiledKernel::Split {
+                base_kernel_sha256: base_sha.to_owned(),
+                delta_kernel_sha256: file_digest(&dst_assets.join("delta.dill"))?,
+            }
+        } else {
+            jit_builder::CompiledKernel::Single {
+                kernel_sha256: file_digest(&dst_assets.join("kernel_blob.bin"))?,
+            }
+        };
         let engine_sha = digests.digest(&ctx.tools.jit_engine)?;
         digests.save()?;
-        (kernel_sha, engine_sha)
+        (kernel, engine_sha)
     } else {
         jit_builder::compile_jit_release(
             &jit_builder::JitCompileContext {
@@ -465,25 +500,40 @@ fn build_jit_release(
                 app: ctx.app,
                 output: ctx.output,
                 bundle: &bundle,
+                split_kernel: use_split,
             },
             digests,
             progress,
         )?
     };
     progress("Validating and sealing the new bundle");
-    let manifest = object! {
+    let is_split = matches!(kernel, jit_builder::CompiledKernel::Split { .. });
+    let mut manifest = object! {
         "schema" => 1,
         "flutter_generation" => ctx.plan.get("flutterGeneration").cloned().unwrap_or(Value::Null),
         "id" => ctx.id,
         "mode" => "jit_release",
         "platform" => ctx.request.platform,
         "engine_sha256" => engine_sha256,
-        "kernel_sha256" => kernel_sha256,
-        "assets_sha256" => jit_builder::jit_assets_digest(&bundle.join("data/flutter_assets"))?,
+    };
+    match kernel {
+        jit_builder::CompiledKernel::Single { kernel_sha256 } => {
+            manifest.insert("kernel_sha256".into(), kernel_sha256.into());
+        }
+        jit_builder::CompiledKernel::Split {
+            base_kernel_sha256,
+            delta_kernel_sha256,
+        } => {
+            manifest.insert("base_kernel_sha256".into(), base_kernel_sha256.into());
+            manifest.insert("delta_kernel_sha256".into(), delta_kernel_sha256.into());
+        }
+    }
+    manifest.extend(object! {
+        "assets_sha256" => jit_builder::jit_assets_digest(&bundle.join("data/flutter_assets"), is_split)?,
         "framework_revision" => obj(ctx.plan.get("flutterVersion").unwrap_or(&Value::Null)).get("frameworkRevision").cloned().unwrap_or(Value::Null),
         "source_identity" => ctx.plan.get("sourceIdentity").cloned().unwrap_or(Value::Null),
         "pub_lock_sha256" => file_digest(&ctx.app.join("pubspec.lock"))?,
-    };
+    });
     seal_and_record(&SealContext {
         store: ctx.store,
         id: ctx.id,
@@ -493,4 +543,163 @@ fn build_jit_release(
         cache_key: cache_key.as_deref(),
         retained: retained.as_deref(),
     })
+}
+
+/// Removes old candidate directories outside `protected_ids` beyond the
+/// `keep_recent` newest built candidates, and drops dangling `cache/builds/`
+/// pointers. Best-effort: never fails an activation.
+pub fn prune_candidates(store: &Store, protected_ids: &BTreeSet<String>, keep_recent: usize) {
+    let root = store.root.join("candidates");
+    let Ok(listing) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let mut ids: Vec<String> = listing
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| util::name_of(&entry.path()))
+        .filter(|id| is_word(id))
+        .collect();
+    // Candidate IDs begin with a microsecond timestamp: descending sort puts newest first.
+    ids.sort_by(|a, b| b.cmp(a));
+
+    let mut kept: BTreeSet<String> = protected_ids.clone();
+    let mut recent_kept = 0usize;
+    for id in &ids {
+        if kept.contains(id) {
+            continue;
+        }
+        let is_built = store
+            .read(&format!("candidates/{id}/build.json"))
+            .ok()
+            .and_then(|record| text(&record, "status").map(str::to_owned))
+            .as_deref()
+            == Some("built");
+        if is_built && recent_kept < keep_recent {
+            kept.insert(id.clone());
+            recent_kept += 1;
+        }
+    }
+
+    let mut pruned_any = false;
+    for id in &ids {
+        if !kept.contains(id) {
+            util::remove_tree(&root.join(id));
+            pruned_any = true;
+        }
+    }
+
+    if pruned_any && let Ok(cache_entries) = std::fs::read_dir(store.file("cache/builds")) {
+        for entry in cache_entries.flatten() {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let valid = read_json_map(&path)
+                .ok()
+                .and_then(|record| text(&record, "id").map(str::to_owned))
+                .is_some_and(|id| root.join(&id).is_dir());
+            if !valid {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_candidates_preserves_protected_and_recent_built_and_cleans_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("state"));
+        for id in ["100-1", "200-1", "300-1", "400-1", "500-1", "600-1"] {
+            store
+                .write(
+                    &format!("candidates/{id}/build.json"),
+                    object! {"id" => id, "status" => "built"},
+                )
+                .unwrap();
+            store
+                .write(&format!("cache/builds/key-{id}.json"), object! {"id" => id})
+                .unwrap();
+        }
+        // Failed / unbuilt candidate older than newest should be pruned.
+        store
+            .write(
+                "candidates/150-1/plan.json",
+                object! {"status" => "planned"},
+            )
+            .unwrap();
+
+        let protected = BTreeSet::from(["100-1".to_owned(), "200-1".to_owned()]);
+        prune_candidates(&store, &protected, 2);
+
+        // Kept: protected (100-1, 200-1) + 2 newest built (600-1, 500-1).
+        for kept in ["100-1", "200-1", "500-1", "600-1"] {
+            assert!(
+                store.root.join("candidates").join(kept).is_dir(),
+                "expected {kept} kept"
+            );
+            assert!(
+                store
+                    .file(&format!("cache/builds/key-{kept}.json"))
+                    .is_file()
+            );
+        }
+        // Pruned: 150-1, 300-1, 400-1.
+        for gone in ["150-1", "300-1", "400-1"] {
+            assert!(
+                !store.root.join("candidates").join(gone).exists(),
+                "expected {gone} pruned"
+            );
+        }
+        assert!(!store.file("cache/builds/key-300-1.json").exists());
+        assert!(!store.file("cache/builds/key-400-1.json").exists());
+    }
+
+    #[test]
+    fn pruning_sealed_split_candidate_keeps_shared_base_dill_sealed() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("state"));
+        let shared_base = store.file("cache/jit-base/k1/base_shell.dill");
+        std::fs::create_dir_all(shared_base.parent().unwrap()).unwrap();
+        std::fs::write(&shared_base, b"BASE-KERNEL").unwrap();
+        std::fs::set_permissions(&shared_base, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        for id in ["100-1", "200-1"] {
+            let assets = store
+                .root
+                .join("candidates")
+                .join(id)
+                .join("bundle/data/flutter_assets");
+            std::fs::create_dir_all(&assets).unwrap();
+            std::fs::hard_link(&shared_base, assets.join("base_shell.dill")).unwrap();
+            std::fs::write(assets.join("delta.dill"), b"DELTA").unwrap();
+            seal_read_only(&store.root.join("candidates").join(id).join("bundle")).unwrap();
+            store
+                .write(
+                    &format!("candidates/{id}/build.json"),
+                    object! {"id" => id, "status" => "built"},
+                )
+                .unwrap();
+        }
+        let before = std::fs::metadata(&shared_base).unwrap();
+        assert_eq!(before.permissions().mode() & 0o222, 0);
+
+        let protected = BTreeSet::from(["200-1".to_owned()]);
+        prune_candidates(&store, &protected, 0);
+
+        assert!(!store.root.join("candidates/100-1").exists());
+        let kept_base = store
+            .root
+            .join("candidates/200-1/bundle/data/flutter_assets/base_shell.dill");
+        let after = std::fs::metadata(&kept_base).unwrap();
+        assert_eq!(after.ino(), before.ino());
+        assert_eq!(after.permissions().mode() & 0o222, 0);
+        assert_eq!(after.mtime(), before.mtime());
+        assert_eq!(after.mtime_nsec(), before.mtime_nsec());
+    }
 }

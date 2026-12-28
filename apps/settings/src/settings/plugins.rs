@@ -15,7 +15,7 @@ use super::{Dialog, Layer, Settings};
 use crate::plugins::{self, Entry, Line, Listing, Plugin, Summary, Work};
 
 /// How often the manager is read: while it works, and otherwise.
-const WORKING: Duration = Duration::from_millis(600);
+const WORKING: Duration = Duration::from_millis(250);
 const IDLE: Duration = Duration::from_secs(5);
 /// The lines of a failed request's log the page shows: its end.
 const LOG_LINES: usize = 60;

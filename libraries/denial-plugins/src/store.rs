@@ -368,13 +368,28 @@ impl DigestCache {
         let ephemeral = util::is_within(&self.candidates_root, &canonical);
         let stamp = |path: &Path| -> Result<String> {
             let stat = std::fs::metadata(path).map_err(|error| Error::file(path, &error))?;
-            Ok(format!(
-                "{}:{}:{}:{}",
-                stat.size(),
-                stat.mtime() * 1_000_000 + stat.mtime_nsec() / 1000,
-                stat.ctime() * 1_000_000 + stat.ctime_nsec() / 1000,
-                stat.mode()
-            ))
+            let mtime_us = stat.mtime() * 1_000_000 + stat.mtime_nsec() / 1000;
+            // Read-only cached files (such as hardlinked base_shell.dill) see
+            // ctime bumps on every link(2)/unlink(2) without changing bytes;
+            // key them on (dev, ino, size, mtime, mode) instead.
+            if stat.mode() & 0o222 == 0 {
+                Ok(format!(
+                    "ro:{}:{}:{}:{}:{}",
+                    stat.dev(),
+                    stat.ino(),
+                    stat.size(),
+                    mtime_us,
+                    stat.mode()
+                ))
+            } else {
+                Ok(format!(
+                    "{}:{}:{}:{}",
+                    stat.size(),
+                    mtime_us,
+                    stat.ctime() * 1_000_000 + stat.ctime_nsec() / 1000,
+                    stat.mode()
+                ))
+            }
         };
         let before = stamp(&canonical)?;
         let key = canonical.display().to_string();
