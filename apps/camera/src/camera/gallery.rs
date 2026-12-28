@@ -1656,7 +1656,34 @@ fn open_in_gallery_bg(path: &Path, activation_token: Option<&str>) -> std::io::R
     {
         return Ok(());
     }
+    if let Some(sibling) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("gallery")))
+        .filter(|candidate| candidate.is_file())
+        && spawn_detached(
+            &sibling.to_string_lossy(),
+            std::slice::from_ref(&path_str),
+            token,
+        )
+        .is_ok()
+    {
+        return Ok(());
+    }
+    let system_gallery = Path::new("/usr/lib/denial-apps/gallery");
+    if system_gallery.is_file()
+        && spawn_detached(
+            "/usr/lib/denial-apps/gallery",
+            std::slice::from_ref(&path_str),
+            token,
+        )
+        .is_ok()
+    {
+        return Ok(());
+    }
     if spawn_detached("gallery", std::slice::from_ref(&path_str), token).is_ok() {
+        return Ok(());
+    }
+    if spawn_detached("gio", &["open".to_owned(), path_str.clone()], token).is_ok() {
         return Ok(());
     }
     spawn_detached("xdg-open", std::slice::from_ref(&path_str), token)
