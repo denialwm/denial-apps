@@ -560,12 +560,6 @@ impl Render for Notice {
             face = face
                 .shadow(Vec::new())
                 .bg(crate::browser::glass_fill(&look));
-            if look.appearance == Appearance::Dark {
-                face = face.border_color(color(
-                    look.palette.foreground,
-                    (look.palette.edge_alpha + 0.04).min(1.0),
-                ));
-            }
         } else {
             face = face.bg(sheet_fill(&look));
         }

@@ -41,23 +41,13 @@ function setGlass(name, pane) {
   const blur = `blur(${own(pane.blur)})`;
   style.backdropFilter =
     pane.dark === true
-      ? `${blur} saturate(2.0) brightness(0.28)`
+      ? `${blur} saturate(1.9) brightness(0.55)`
       : pane.dark === false
         ? `${blur} saturate(1.5) brightness(1.06)`
         : blur;
-  if (pane.shadow) {
-    const ambientAlpha = Math.min(1, pane.shadow * (pane.dark ? 2.2 : 1.6));
-    const keyAlpha = Math.min(1, pane.shadow * (pane.dark ? 1.25 : 0.9));
-    const ambientY = own(pane.shadowY * (pane.dark ? 2.5 : 1.8));
-    const ambientBlur = own(pane.shadowBlur * (pane.dark ? 1.65 : 1.3));
-    const keyY = own(pane.shadowY * 0.5);
-    const keyBlur = own(pane.shadowBlur * 0.45);
-    style.boxShadow =
-      `0 ${ambientY} ${ambientBlur} rgba(0, 0, 0, ${ambientAlpha}), ` +
-      `0 ${keyY} ${keyBlur} rgba(0, 0, 0, ${keyAlpha})`;
-  } else {
-    style.boxShadow = "";
-  }
+  style.boxShadow = pane.shadow
+    ? `0 ${own(pane.shadowY)} ${own(pane.shadowBlur)} rgba(0, 0, 0, ${Math.min(1, pane.shadow * 1.3)})`
+    : "";
   style.opacity = pane.shown;
 }
 

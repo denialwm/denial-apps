@@ -23,7 +23,7 @@ use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
 use denial_look::motion as look_motion;
 use denial_look::{
     Appearance, HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Spring, Tween, decelerate,
-    lerp, lerp_rgb, springs,
+    lerp, springs,
 };
 use denial_look_gpui::input::{self, Submitted, TextInput, press_anywhere};
 use denial_look_gpui::{
@@ -2593,12 +2593,6 @@ impl Browser {
                 }
                 fill
             };
-            if dark {
-                face = face.border_color(color(
-                    palette.foreground,
-                    (palette.edge_alpha + 0.04).min(1.0),
-                ));
-            }
             return face.bg(fill).child(pane.absolute().inset_0());
         }
         // Over our own screens (Home, Settings, Lists) the window backing is
@@ -4163,13 +4157,12 @@ impl Browser {
 }
 
 /// Translucent frosted glass tint for menus, popups and notices over Firefox's
-/// blurred backdrop (`glass.js` applies saturation and luminance attenuation).
-/// Lifts the dark floor to match `modal_island` over dark pages while keeping
-/// text crisp over bright pages.
+/// blurred backdrop (`glass.js` applies saturation and gentle highlight
+/// attenuation so blurred colors show through while white pages stay readable).
 pub(crate) fn glass_fill(look: &Look) -> gpui::Hsla {
     let palette = &look.palette;
     if palette.pane_lift > 0.0 {
-        color(lerp_rgb(palette.raised, palette.foreground, 0.26), 0.46)
+        color(palette.control, 0.44)
     } else {
         color(palette.glass, palette.island_floor)
     }
