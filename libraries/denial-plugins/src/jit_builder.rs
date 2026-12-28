@@ -33,6 +33,7 @@ pub fn jit_release_engine_path(engine_root: &Path, engine_target: &str) -> Optio
     for candidate in [
         output.join("libflutter_engine_jit_release.so"),
         engine_root.join("out/denial_host_jit_release/libflutter_engine.so"),
+        PathBuf::from("/usr/lib/denial/flutter/lib/libflutter_engine_jit_release.so"),
         PathBuf::from("/usr/lib/denial/lib/libflutter_engine_jit_release.so"),
         PathBuf::from("/usr/lib/denial/plugin-build-kit/libflutter_engine_jit_release.so"),
     ] {
@@ -89,6 +90,7 @@ pub fn locate_tools(
         Some(runtime_root.join(format!(
             "dart_shell/build/linux/{arch}/release/bundle/data/flutter_assets"
         ))),
+        Some(PathBuf::from("/usr/lib/denial/flutter/data/flutter_assets")),
         Some(PathBuf::from("/usr/lib/denial/data/flutter_assets")),
     ]
     .into_iter()
@@ -98,6 +100,9 @@ pub fn locate_tools(
     let full_material_icons = [
         flutter_sdk.join("bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"),
         runtime_root.join("jit-base/MaterialIcons-Regular.otf"),
+        PathBuf::from(
+            "/usr/lib/denial/plugin-build-kit/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf",
+        ),
     ]
     .into_iter()
     .find(|path| path.is_file());
