@@ -337,7 +337,10 @@ impl DigestCache {
         let mut entries = HashMap::new();
         let path = store.file(DIGEST_CACHE_FILE);
         if let Ok(file) = File::open(&path) {
-            for line in BufReader::new(file).lines().map_while(std::result::Result::ok) {
+            for line in BufReader::new(file)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
                 let mut parts = line.splitn(3, '\t');
                 if let (Some(digest), Some(stamp), Some(key)) =
                     (parts.next(), parts.next(), parts.next())
@@ -412,14 +415,16 @@ impl DigestCache {
         }
         let temporary = PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
         {
-            let file =
-                File::create(&temporary).map_err(|error| Error::file(&temporary, &error))?;
+            let file = File::create(&temporary).map_err(|error| Error::file(&temporary, &error))?;
             let mut writer = BufWriter::new(file);
             for (key, (stamp, digest)) in &self.entries {
                 writeln!(writer, "{digest}\t{stamp}\t{key}")?;
             }
             writer.flush()?;
-            writer.into_inner().map_err(|error| error.into_error())?.sync_all()?;
+            writer
+                .into_inner()
+                .map_err(|error| error.into_error())?
+                .sync_all()?;
         }
         std::fs::rename(&temporary, &path).map_err(|error| Error::file(&path, &error))?;
         self.dirty = false;

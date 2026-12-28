@@ -451,12 +451,14 @@ impl Planner<'_> {
                 store,
                 &runner,
                 &graph,
-                &script_identity,
-                &sdk_version,
-                &sdk_libraries,
-                &package_digests,
-                &languages,
-                &discovery_key,
+                &DiscoveryInputs {
+                    script_identity: &script_identity,
+                    sdk_version: &sdk_version,
+                    sdk_libraries: &sdk_libraries,
+                    package_digests: &package_digests,
+                    languages: &languages,
+                    discovery_key: &discovery_key,
+                },
                 progress,
             )?,
         };
@@ -513,8 +515,7 @@ impl Planner<'_> {
         let lock = request
             .runtime
             .join("prebuilt/flutter-engine/SOURCE_LOCK.json");
-        let flutter_version =
-            read_flutter_version(request.flutter, request.flutter_arguments)?;
+        let flutter_version = read_flutter_version(request.flutter, request.flutter_arguments)?;
         let unchanged = base
             .as_ref()
             .is_none_or(|base| same_composition(&selection, base));
@@ -656,8 +657,13 @@ fn read_flutter_version(flutter: &Path, flutter_arguments: &[String]) -> Result<
     let mut version_arguments = flutter_arguments.to_vec();
     version_arguments.push("--version".into());
     version_arguments.push("--machine".into());
-    serde_json::from_str(&util::run(&display(flutter), &version_arguments, None, None)?)
-        .map_err(|error| Error::new(format!("Flutter did not say its version: {error}")))
+    serde_json::from_str(&util::run(
+        &display(flutter),
+        &version_arguments,
+        None,
+        None,
+    )?)
+    .map_err(|error| Error::new(format!("Flutter did not say its version: {error}")))
 }
 
 fn flutter_sdk_root(flutter: &Path) -> Option<PathBuf> {
@@ -665,41 +671,22 @@ fn flutter_sdk_root(flutter: &Path) -> Option<PathBuf> {
     Some(real.parent()?.parent()?.to_path_buf())
 }
 
-/// All packages transitively reachable from `root` in `graph` (including `root`).
-fn dependency_closure(graph: &Graph, root: &str) -> BTreeSet<String> {
-    let mut visited = BTreeSet::new();
-    let mut queue = vec![root.to_owned()];
-    let mut index = 0;
-    while index < queue.len() {
-        let name = queue[index].clone();
-        index += 1;
-        if !visited.insert(name.clone()) {
-            continue;
-        }
-        if let Some(package) = graph.package(&name) {
-            for dep in package.dependencies() {
-                if !visited.contains(&dep) {
-                    queue.push(dep);
-                }
-            }
-        }
-    }
-    visited
+struct DiscoveryInputs<'a> {
+    script_identity: &'a str,
+    sdk_version: &'a str,
+    sdk_libraries: &'a str,
+    package_digests: &'a Map,
+    languages: &'a Map,
+    discovery_key: &'a str,
 }
 
 /// Resolves typed plugin contributions using a per-package cache so toggling,
 /// removing, or reusing unchanged plugins avoids re-running Dart's analyzer.
-#[allow(clippy::too_many_arguments)]
 fn discover_with_package_cache(
     store: &Store,
     runner: &Runner,
     graph: &Graph,
-    script_identity: &str,
-    sdk_version: &str,
-    sdk_libraries: &str,
-    package_digests: &Map,
-    languages: &Map,
-    discovery_key: &str,
+    inputs: &DiscoveryInputs<'_>,
     progress: &dyn Fn(&str),
 ) -> Result<Discovery> {
     let eligible = eligible_packages(graph)?;
@@ -708,23 +695,23 @@ fn discover_with_package_cache(
     let mut uncached = BTreeSet::new();
 
     for name in &eligible {
-        let closure = dependency_closure(graph, name);
+        let closure = graph.dependency_closure([name.clone()]);
         let mut closure_digests = Map::new();
         let mut closure_languages = Map::new();
         for dep in &closure {
-            if let Some(digest) = package_digests.get(dep) {
+            if let Some(digest) = inputs.package_digests.get(dep) {
                 closure_digests.insert(dep.clone(), digest.clone());
             }
-            if let Some(language) = languages.get(dep) {
+            if let Some(language) = inputs.languages.get(dep) {
                 closure_languages.insert(dep.clone(), language.clone());
             }
         }
         let pkg_key = content_key(&Value::Object(object! {
             "format" => 1,
             "package" => name.clone(),
-            "script" => script_identity,
-            "sdkVersion" => sdk_version,
-            "sdkLibraries" => sdk_libraries,
+            "script" => inputs.script_identity,
+            "sdkVersion" => inputs.sdk_version,
+            "sdkLibraries" => inputs.sdk_libraries,
             "packages" => closure_digests,
             "languages" => closure_languages,
         }));
@@ -768,7 +755,7 @@ fn discover_with_package_cache(
         }
     };
     store.write(
-        &format!("cache/discovery/{discovery_key}.json"),
+        &format!("cache/discovery/{}.json", inputs.discovery_key),
         object! {"discovery" => discovery.to_json()},
     )?;
     Ok(discovery)

@@ -220,7 +220,20 @@ pub fn build(
     };
 
     if let Some(tools) = jit_tools {
-        return build_jit_release(store, id, request, &plan, &candidate, &app, &output, &tools, &mut digests, progress);
+        return build_jit_release(
+            &JitBuildContext {
+                store,
+                id,
+                request,
+                plan: &plan,
+                candidate: &candidate,
+                app: &app,
+                output: &output,
+                tools: &tools,
+            },
+            &mut digests,
+            progress,
+        );
     }
 
     progress("Preparing the release compiler");
@@ -325,25 +338,49 @@ pub fn build(
         "source_identity" => plan.get("sourceIdentity").cloned().unwrap_or(Value::Null),
         "pub_lock_sha256" => file_digest(&app.join("pubspec.lock"))?,
     });
+    seal_and_record(&SealContext {
+        store,
+        id,
+        plan: &plan,
+        bundle: &bundle,
+        manifest,
+        cache_key: cache_key.as_deref(),
+        retained: retained.as_deref(),
+    })
+}
+
+struct SealContext<'a> {
+    store: &'a Store,
+    id: &'a str,
+    plan: &'a Map,
+    bundle: &'a Path,
+    manifest: Map,
+    cache_key: Option<&'a str>,
+    retained: Option<&'a Path>,
+}
+
+/// Writes `denial-plugin-bundle.json`, seals `bundle` read-only, and records
+/// the built candidate and cache entry in `store`.
+fn seal_and_record(ctx: &SealContext<'_>) -> Result<Map> {
     {
         use std::io::Write;
-        let path = bundle.join("denial-plugin-bundle.json");
+        let path = ctx.bundle.join("denial-plugin-bundle.json");
         let mut file = std::fs::File::create(&path)?;
-        file.write_all(util::pretty(&Value::Object(manifest.clone())).as_bytes())?;
+        file.write_all(util::pretty(&Value::Object(ctx.manifest.clone())).as_bytes())?;
         file.sync_all()?;
     }
     // deniald loads only a bundle nothing can write to any more.
-    util::run_args("chmod", &["-R", "a-w", "--", &display(&bundle)], None)?;
+    util::run_args("chmod", &["-R", "a-w", "--", &display(ctx.bundle)], None)?;
     let mut record = object! {
-        "id" => id,
+        "id" => ctx.id,
         "status" => "built",
-        "bundle" => display(&bundle),
-        "manifest" => manifest.clone(),
+        "bundle" => display(ctx.bundle),
+        "manifest" => ctx.manifest.clone(),
     };
-    if let Some(key) = &cache_key {
-        record.insert("cacheKey".into(), key.clone().into());
+    if let Some(key) = ctx.cache_key {
+        record.insert("cacheKey".into(), key.into());
     }
-    if let Some(retained) = &retained {
+    if let Some(retained) = ctx.retained {
         record.insert(
             "reusedFrom".into(),
             retained
@@ -353,47 +390,55 @@ pub fn build(
                 .into(),
         );
     }
-    store.write(&format!("candidates/{id}/build.json"), record)?;
-    let mut built = plan.clone();
+    ctx.store
+        .write(&format!("candidates/{}/build.json", ctx.id), record)?;
+    let mut built = ctx.plan.clone();
     built.insert("status".into(), "built".into());
-    store.write(&format!("candidates/{id}/plan.json"), built)?;
-    if let Some(key) = &cache_key {
-        store.write(&format!("cache/builds/{key}.json"), object! {"id" => id})?;
+    ctx.store
+        .write(&format!("candidates/{}/plan.json", ctx.id), built)?;
+    if let Some(key) = ctx.cache_key {
+        ctx.store.write(
+            &format!("cache/builds/{key}.json"),
+            object! {"id" => ctx.id},
+        )?;
     }
     Ok(object! {
-        "id" => id,
-        "bundle" => display(&bundle),
-        "manifest" => manifest,
-        "reused" => retained.is_some(),
+        "id" => ctx.id,
+        "bundle" => display(ctx.bundle),
+        "manifest" => ctx.manifest.clone(),
+        "reused" => ctx.retained.is_some(),
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+struct JitBuildContext<'a> {
+    store: &'a Store,
+    id: &'a str,
+    request: &'a BuildRequest<'a>,
+    plan: &'a Map,
+    candidate: &'a Path,
+    app: &'a Path,
+    output: &'a Path,
+    tools: &'a jit_builder::JitTools,
+}
+
 fn build_jit_release(
-    store: &Store,
-    id: &str,
-    request: &BuildRequest,
-    plan: &Map,
-    candidate: &Path,
-    app: &Path,
-    output: &Path,
-    tools: &jit_builder::JitTools,
+    ctx: &JitBuildContext<'_>,
     digests: &mut DigestCache,
     progress: &dyn Fn(&str),
 ) -> Result<Map> {
     progress("Preparing the release compiler");
-    let cache_key = match text(plan, "compositionKey") {
+    let cache_key = match text(ctx.plan, "compositionKey") {
         Some(composition) => Some(content_key(&Value::Object(object! {
             "format" => 5,
             "mode" => "jit_release",
             "composition" => composition,
-            "compiler" => jit_builder::jit_compiler_fingerprint(tools, digests)?,
-            "platform" => request.platform,
+            "compiler" => jit_builder::jit_compiler_fingerprint(ctx.tools, digests)?,
+            "platform" => ctx.request.platform,
         }))),
         None => None,
     };
-    let retained = cache_key.as_deref().and_then(|key| lookup(store, key));
-    let bundle = candidate.join("bundle");
+    let retained = cache_key.as_deref().and_then(|key| lookup(ctx.store, key));
+    let bundle = ctx.candidate.join("bundle");
     let (kernel_sha256, engine_sha256) = if let Some(retained) = &retained {
         progress("Reusing a verified desktop bundle");
         std::fs::create_dir_all(bundle.join("data"))?;
@@ -408,67 +453,44 @@ fn build_jit_release(
             None,
         )?;
         let kernel_sha = file_digest(&bundle.join("data/flutter_assets/kernel_blob.bin"))?;
-        let engine_sha = digests.digest(&tools.jit_engine)?;
+        let engine_sha = digests.digest(&ctx.tools.jit_engine)?;
         digests.save()?;
         (kernel_sha, engine_sha)
     } else {
         jit_builder::compile_jit_release(
-            store, tools, plan, app, output, &bundle, digests, progress,
+            &jit_builder::JitCompileContext {
+                store: ctx.store,
+                tools: ctx.tools,
+                plan: ctx.plan,
+                app: ctx.app,
+                output: ctx.output,
+                bundle: &bundle,
+            },
+            digests,
+            progress,
         )?
     };
     progress("Validating and sealing the new bundle");
     let manifest = object! {
         "schema" => 1,
-        "flutter_generation" => plan.get("flutterGeneration").cloned().unwrap_or(Value::Null),
-        "id" => id,
+        "flutter_generation" => ctx.plan.get("flutterGeneration").cloned().unwrap_or(Value::Null),
+        "id" => ctx.id,
         "mode" => "jit_release",
-        "platform" => request.platform,
+        "platform" => ctx.request.platform,
         "engine_sha256" => engine_sha256,
         "kernel_sha256" => kernel_sha256,
         "assets_sha256" => jit_builder::jit_assets_digest(&bundle.join("data/flutter_assets"))?,
-        "framework_revision" => obj(plan.get("flutterVersion").unwrap_or(&Value::Null)).get("frameworkRevision").cloned().unwrap_or(Value::Null),
-        "source_identity" => plan.get("sourceIdentity").cloned().unwrap_or(Value::Null),
-        "pub_lock_sha256" => file_digest(&app.join("pubspec.lock"))?,
+        "framework_revision" => obj(ctx.plan.get("flutterVersion").unwrap_or(&Value::Null)).get("frameworkRevision").cloned().unwrap_or(Value::Null),
+        "source_identity" => ctx.plan.get("sourceIdentity").cloned().unwrap_or(Value::Null),
+        "pub_lock_sha256" => file_digest(&ctx.app.join("pubspec.lock"))?,
     };
-    {
-        use std::io::Write;
-        let path = bundle.join("denial-plugin-bundle.json");
-        let mut file = std::fs::File::create(&path)?;
-        file.write_all(util::pretty(&Value::Object(manifest.clone())).as_bytes())?;
-        file.sync_all()?;
-    }
-    // deniald loads only a bundle nothing can write to any more.
-    util::run_args("chmod", &["-R", "a-w", "--", &display(&bundle)], None)?;
-    let mut record = object! {
-        "id" => id,
-        "status" => "built",
-        "bundle" => display(&bundle),
-        "manifest" => manifest.clone(),
-    };
-    if let Some(key) = &cache_key {
-        record.insert("cacheKey".into(), key.clone().into());
-    }
-    if let Some(retained) = &retained {
-        record.insert(
-            "reusedFrom".into(),
-            retained
-                .parent()
-                .map(util::name_of)
-                .unwrap_or_default()
-                .into(),
-        );
-    }
-    store.write(&format!("candidates/{id}/build.json"), record)?;
-    let mut built = plan.clone();
-    built.insert("status".into(), "built".into());
-    store.write(&format!("candidates/{id}/plan.json"), built)?;
-    if let Some(key) = &cache_key {
-        store.write(&format!("cache/builds/{key}.json"), object! {"id" => id})?;
-    }
-    Ok(object! {
-        "id" => id,
-        "bundle" => display(&bundle),
-        "manifest" => manifest,
-        "reused" => retained.is_some(),
+    seal_and_record(&SealContext {
+        store: ctx.store,
+        id: ctx.id,
+        plan: ctx.plan,
+        bundle: &bundle,
+        manifest,
+        cache_key: cache_key.as_deref(),
+        retained: retained.as_deref(),
     })
 }

@@ -101,7 +101,6 @@ pub fn job_progress(operation: &str, message: &str) -> Option<Map> {
         (building(2, 0), "Preparing your desktop build")
     } else if [
         "Compiling Dart sources",
-        "Compiling your plugins",
         "Optimizing and generating native code",
         "Preparing assets",
     ]

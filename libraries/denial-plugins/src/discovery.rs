@@ -211,7 +211,9 @@ impl PackageDiscovery {
         let is_plugin = map
             .get("isPlugin")
             .and_then(Value::as_bool)
-            .ok_or_else(|| util::Error::new("Invalid cached package discovery: missing isPlugin"))?;
+            .ok_or_else(|| {
+                util::Error::new("Invalid cached package discovery: missing isPlugin")
+            })?;
         let discovery = Discovery::from_json(value)?;
         Ok(Self {
             is_plugin,

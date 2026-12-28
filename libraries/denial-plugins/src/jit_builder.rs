@@ -31,18 +31,15 @@ pub fn jit_release_engine_path(engine_root: &Path, engine_target: &str) -> Optio
         return Some(configured);
     }
     let output = engine_root.join("out").join(engine_target);
-    for candidate in [
+    [
         output.join("libflutter_engine_jit_release.so"),
         engine_root.join("out/denial_host_jit_release/libflutter_engine.so"),
         PathBuf::from("/usr/lib/denial/flutter/lib/libflutter_engine_jit_release.so"),
         PathBuf::from("/usr/lib/denial/lib/libflutter_engine_jit_release.so"),
         PathBuf::from("/usr/lib/denial/plugin-build-kit/libflutter_engine_jit_release.so"),
-    ] {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())
 }
 
 /// Compiler artifacts needed for a `jit_release` kernel build.
@@ -175,25 +172,17 @@ fn base_entry_seeds(graph: &Graph, plan: &Map) -> BTreeSet<String> {
 /// Computes the set of base packages (SDKs, Flutter, builtins, and all their
 /// transitive runtime dependencies) that belong in `base_shell.dill`.
 pub fn base_package_closure(graph: &Graph, plan: &Map) -> BTreeSet<String> {
-    let seeds = base_entry_seeds(graph, plan);
-    let mut closure = BTreeSet::new();
-    let mut queue: Vec<String> = seeds.into_iter().collect();
-    let mut index = 0;
-    while index < queue.len() {
-        let name = queue[index].clone();
-        index += 1;
-        if !closure.insert(name.clone()) {
-            continue;
-        }
-        if let Some(package) = graph.package(&name) {
-            for dep in package.dependencies() {
-                if !closure.contains(&dep) {
-                    queue.push(dep);
-                }
-            }
-        }
-    }
-    closure
+    graph.dependency_closure(base_entry_seeds(graph, plan))
+}
+
+/// Inputs for compiling a candidate workspace into a `jit_release` bundle.
+pub struct JitCompileContext<'a> {
+    pub store: &'a Store,
+    pub tools: &'a JitTools,
+    pub plan: &'a Map,
+    pub app: &'a Path,
+    pub output: &'a Path,
+    pub bundle: &'a Path,
 }
 
 /// Fingerprints only the inputs that affect a `jit_release` kernel build.
@@ -221,15 +210,13 @@ pub fn jit_compiler_fingerprint(tools: &JitTools, digests: &mut DigestCache) -> 
 /// Ensures a cached `base_shell.dill` exists for the base package closure of
 /// `graph` and returns its path plus the set of packages baked into it.
 fn ensure_base_dill(
-    store: &Store,
-    tools: &JitTools,
+    ctx: &JitCompileContext<'_>,
     graph: &Graph,
-    plan: &Map,
     base_closure: &BTreeSet<String>,
-    app: &Path,
     digests: &mut DigestCache,
     progress: &dyn Fn(&str),
 ) -> Result<(PathBuf, BTreeSet<String>)> {
+    let (store, tools, plan, app) = (ctx.store, ctx.tools, ctx.plan, ctx.app);
     // Allow a prebuilt release-kit base_shell.dill to bypass even the first-run
     // base compilation when its recorded package digests match.
     if let Some(prebuilt) = std::env::var_os("DENIAL_JIT_BASE_DILL")
@@ -290,7 +277,9 @@ fn ensure_base_dill(
     let base_entry = cache_dir.join("base_entry.dart");
     let mut source = String::from("// Generated base shell kernel root.\n");
     for (index, uri) in imports.iter().enumerate() {
-        source.push_str(&format!("import '{uri}' as _b{index}; // ignore: unused_import\n"));
+        source.push_str(&format!(
+            "import '{uri}' as _b{index}; // ignore: unused_import\n"
+        ));
     }
     source.push_str("\nvoid main() {}\n");
     std::fs::write(&base_entry, source).map_err(|error| Error::file(&base_entry, &error))?;
@@ -338,19 +327,15 @@ fn ensure_base_dill(
 /// Builds a sealed `jit_release` bundle using `kernel_worker` + `.dill`
 /// concatenation. Returns `(kernel_sha256, engine_sha256)` on success.
 pub fn compile_jit_release(
-    store: &Store,
-    tools: &JitTools,
-    plan: &Map,
-    app: &Path,
-    output: &Path,
-    bundle: &Path,
+    ctx: &JitCompileContext<'_>,
     digests: &mut DigestCache,
     progress: &dyn Fn(&str),
 ) -> Result<(String, String)> {
+    let (tools, plan, app, output, bundle) = (ctx.tools, ctx.plan, ctx.app, ctx.output, ctx.bundle);
     let graph = Graph::read(app)?;
     let base_closure = base_package_closure(&graph, plan);
     let (base_dill, baked_packages) =
-        ensure_base_dill(store, tools, &graph, plan, &base_closure, app, digests, progress)?;
+        ensure_base_dill(ctx, &graph, &base_closure, digests, progress)?;
 
     progress("Compiling your plugins");
     std::fs::create_dir_all(output).map_err(|error| Error::file(output, &error))?;
@@ -428,7 +413,12 @@ pub fn compile_jit_release(
             "--output".into(),
             display(&full_dill),
         ];
-        util::run(&display(&tools.dartaotruntime), &fallback_args, Some(app), None)?;
+        util::run(
+            &display(&tools.dartaotruntime),
+            &fallback_args,
+            Some(app),
+            None,
+        )?;
     }
 
     progress("Preparing assets");
@@ -498,7 +488,10 @@ fn copy_directory_clean(source: &Path, destination: &Path) -> Result<()> {
         let kind = entry.file_type()?;
         let target = destination.join(util::name_of(&path));
         if kind.is_symlink() {
-            return fail(format!("Asset directory contains a symlink: {}", path.display()));
+            return fail(format!(
+                "Asset directory contains a symlink: {}",
+                path.display()
+            ));
         } else if kind.is_dir() {
             copy_directory_clean(&path, &target)?;
         } else if kind.is_file() {
@@ -640,11 +633,10 @@ pub fn is_part_file(path: &Path) -> bool {
         let rest = &content[i..];
         if let Some(after_part) = rest.strip_prefix("part") {
             let trimmed = after_part.trim_start();
-            if let Some(after_of) = trimmed.strip_prefix("of") {
-                if after_of.starts_with(|c: char| c.is_ascii_whitespace() || c == '\'' || c == '"')
-                {
-                    return true;
-                }
+            if let Some(after_of) = trimmed.strip_prefix("of")
+                && after_of.starts_with(|c: char| c.is_ascii_whitespace() || c == '\'' || c == '"')
+            {
+                return true;
             }
         }
         return false;
@@ -661,9 +653,11 @@ pub fn jit_assets_digest(assets_dir: &Path) -> Result<String> {
 /// Verifies a cached `jit_release` bundle's kernel and asset digests.
 pub fn valid_jit_bundle(bundle: &Path, manifest: &Map) -> Result<bool> {
     let kernel = bundle.join("data/flutter_assets/kernel_blob.bin");
-    Ok(text(manifest, "kernel_sha256") == Some(file_digest(&kernel)?.as_str())
-        && text(manifest, "assets_sha256")
-            == Some(jit_assets_digest(&bundle.join("data/flutter_assets"))?.as_str()))
+    Ok(
+        text(manifest, "kernel_sha256") == Some(file_digest(&kernel)?.as_str())
+            && text(manifest, "assets_sha256")
+                == Some(jit_assets_digest(&bundle.join("data/flutter_assets"))?.as_str()),
+    )
 }
 
 #[cfg(test)]
