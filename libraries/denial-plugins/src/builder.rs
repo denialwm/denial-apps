@@ -384,7 +384,7 @@ fn build_jit_release(
     progress("Preparing the release compiler");
     let cache_key = match text(plan, "compositionKey") {
         Some(composition) => Some(content_key(&Value::Object(object! {
-            "format" => 4,
+            "format" => 5,
             "mode" => "jit_release",
             "composition" => composition,
             "compiler" => jit_builder::jit_compiler_fingerprint(tools, digests)?,
@@ -425,7 +425,7 @@ fn build_jit_release(
         "platform" => request.platform,
         "engine_sha256" => engine_sha256,
         "kernel_sha256" => kernel_sha256,
-        "assets_sha256" => plain_tree_digest(&bundle.join("data/flutter_assets"))?,
+        "assets_sha256" => jit_builder::jit_assets_digest(&bundle.join("data/flutter_assets"))?,
         "framework_revision" => obj(plan.get("flutterVersion").unwrap_or(&Value::Null)).get("frameworkRevision").cloned().unwrap_or(Value::Null),
         "source_identity" => plan.get("sourceIdentity").cloned().unwrap_or(Value::Null),
         "pub_lock_sha256" => file_digest(&app.join("pubspec.lock"))?,

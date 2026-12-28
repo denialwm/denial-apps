@@ -414,6 +414,17 @@ pub fn run(
     directory: Option<&Path>,
     output: Option<&mut dyn FnMut(&str)>,
 ) -> Result<String> {
+    run_env(program, arguments, directory, &[], output)
+}
+
+/// [`run`] with extra environment variables for the child process.
+pub fn run_env(
+    program: &str,
+    arguments: &[String],
+    directory: Option<&Path>,
+    environment: &[(&str, &str)],
+    output: Option<&mut dyn FnMut(&str)>,
+) -> Result<String> {
     let mut command = Command::new(program);
     command
         .args(arguments)
@@ -421,6 +432,9 @@ pub fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (key, value) in environment {
+        command.env(key, value);
+    }
     if let Some(directory) = directory {
         command.current_dir(directory);
     }

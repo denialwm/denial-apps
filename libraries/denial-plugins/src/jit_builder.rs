@@ -8,17 +8,18 @@
 //! `delta.dill + base_shell.dill` into `data/flutter_assets/kernel_blob.bin`.
 
 use std::collections::BTreeSet;
-use std::io::{self, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::graph::{Graph, Package};
 use crate::object;
 use crate::store::{DigestCache, Store};
 use crate::util::{
-    self, Error, Map, Result, canonical, content_key, display, fail, file_digest, normalize, obj,
-    plain_tree_digest, read_json_map, text,
+    self, Error, Map, Result, canonical, content_key, display, fail, file_digest, hex, normalize,
+    obj, read_json_map, text, tree_digest,
 };
 
 /// Resolves the optional `jit_release` Flutter engine shared library.
@@ -447,34 +448,44 @@ pub fn compile_jit_release(
     }
 
     // Concatenate delta.dill FIRST so the Dart VM enters generated main(),
-    // followed by base_shell.dill carrying Flutter, SDKs, and builtins.
+    // followed by base_shell.dill carrying Flutter, SDKs, and builtins, while
+    // computing kernel_sha256 in the same streaming pass.
     let kernel_blob = bundle_assets.join("kernel_blob.bin");
     let _ = std::fs::remove_file(&kernel_blob);
-    if fast_ok {
-        concat_files(&[&delta_dill, &base_dill], &kernel_blob)?;
+    let kernel_sha256 = if fast_ok {
+        concat_files_and_digest(&[&delta_dill, &base_dill], &kernel_blob)?
     } else {
-        std::fs::copy(&full_dill, &kernel_blob)
-            .map_err(|error| Error::file(&kernel_blob, &error))?;
-    }
-
-    let kernel_sha256 = file_digest(&kernel_blob)?;
+        concat_files_and_digest(&[&full_dill], &kernel_blob)?
+    };
     let engine_sha256 = digests.digest(&tools.jit_engine)?;
     digests.save()?;
     Ok((kernel_sha256, engine_sha256))
 }
 
-fn concat_files(inputs: &[&Path], destination: &Path) -> Result<()> {
+fn concat_files_and_digest(inputs: &[&Path], destination: &Path) -> Result<String> {
     let mut out =
         std::fs::File::create(destination).map_err(|error| Error::file(destination, &error))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 16];
     for path in inputs {
         let mut input = std::fs::File::open(path).map_err(|error| Error::file(path, &error))?;
-        io::copy(&mut input, &mut out).map_err(|error| Error::file(destination, &error))?;
+        loop {
+            let read = input
+                .read(&mut buffer)
+                .map_err(|error| Error::file(path, &error))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            out.write_all(&buffer[..read])
+                .map_err(|error| Error::file(destination, &error))?;
+        }
     }
     out.flush()
         .map_err(|error| Error::file(destination, &error))?;
     out.sync_all()
         .map_err(|error| Error::file(destination, &error))?;
-    Ok(())
+    Ok(hex(&hasher.finalize()))
 }
 
 /// Copies a directory tree into `destination` with writable user permissions,
@@ -641,12 +652,18 @@ pub fn is_part_file(path: &Path) -> bool {
     false
 }
 
+/// Digests `data/flutter_assets` for a `jit_release` bundle, excluding
+/// `kernel_blob.bin` because it is already verified separately by `kernel_sha256`.
+pub fn jit_assets_digest(assets_dir: &Path) -> Result<String> {
+    tree_digest(assets_dir, &["kernel_blob.bin"], &mut file_digest)
+}
+
 /// Verifies a cached `jit_release` bundle's kernel and asset digests.
 pub fn valid_jit_bundle(bundle: &Path, manifest: &Map) -> Result<bool> {
     let kernel = bundle.join("data/flutter_assets/kernel_blob.bin");
     Ok(text(manifest, "kernel_sha256") == Some(file_digest(&kernel)?.as_str())
         && text(manifest, "assets_sha256")
-            == Some(plain_tree_digest(&bundle.join("data/flutter_assets"))?.as_str()))
+            == Some(jit_assets_digest(&bundle.join("data/flutter_assets"))?.as_str()))
 }
 
 #[cfg(test)]
@@ -670,14 +687,15 @@ mod tests {
     }
 
     #[test]
-    fn concat_preserves_order_and_bytes() {
+    fn concat_preserves_order_bytes_and_sha256() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a.bin");
         let b = dir.path().join("b.bin");
         let out = dir.path().join("out.bin");
         std::fs::write(&a, b"DELTA").unwrap();
         std::fs::write(&b, b"BASE").unwrap();
-        concat_files(&[&a, &b], &out).unwrap();
+        let digest = concat_files_and_digest(&[&a, &b], &out).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), b"DELTABASE");
+        assert_eq!(digest, file_digest(&out).unwrap());
     }
 }
