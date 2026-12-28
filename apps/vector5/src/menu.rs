@@ -417,7 +417,7 @@ impl Render for Menu {
                 face.absolute()
                     .top(px(top))
                     .map(|menu| match self.left {
-                        Some(left) => menu.left(px(left)).min_w(px(196.)),
+                        Some(left) => menu.left(px(left.round())).min_w(px(196.)),
                         None => menu.right(px(self.right)).min_w(px(if self.desk {
                             272.
                         } else {

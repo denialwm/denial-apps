@@ -30,7 +30,7 @@ const ROW: f32 = TOUCH;
 /// A menu's.
 const MENU_ROW: f32 = 34.0;
 const SEPARATOR_ROW: f32 = 9.0;
-const MENU: f32 = 248.0;
+const MENU: f32 = 224.0;
 /// One in the middle.
 const DIALOG: f32 = 440.0;
 
@@ -128,10 +128,17 @@ impl Sheet {
         let menu = ask.buttons.is_empty() && ask.fields.is_empty() && ask.pick.is_none();
         self.place = if menu {
             self.motion = look.tween(menu::APPEAR);
-            Place::At(pointed)
+            Place::At(gpui::point(
+                px(f32::from(pointed.x).round()),
+                px(f32::from(pointed.y).round()),
+            ))
         } else {
             Place::Middle
         };
+    }
+
+    pub fn is_menu(&self) -> bool {
+        matches!(self.place, Place::At(_))
     }
 
     /// How high an option is: a pointer needs less of it than a finger.
@@ -341,16 +348,24 @@ impl Browser {
                 .iter()
                 .map(|option| sheet.option_height(option))
                 .sum();
-            div()
-                .h(px(tall.min(height * HEIGHT - 2.0 * TOUCH)))
-                .when(!is_menu, |el| el.px(px(PAD - 8.0)))
-                .child(
-                    list(
-                        sheet.options.clone(),
-                        cx.processor(|this, at, _, cx| this.option(at, cx)),
+            let max_h = height * HEIGHT - 2.0 * TOUCH;
+            if is_menu && tall <= max_h {
+                div()
+                    .flex()
+                    .flex_col()
+                    .children((0..ask.options.len()).map(|at| self.option(at, cx)))
+            } else {
+                div()
+                    .h(px(tall.min(max_h)))
+                    .when(!is_menu, |el| el.px(px(PAD - 8.0)))
+                    .child(
+                        list(
+                            sheet.options.clone(),
+                            cx.processor(|this, at, _, cx| this.option(at, cx)),
+                        )
+                        .size_full(),
                     )
-                    .size_full(),
-                )
+            }
         });
         let check = ask.check.as_ref().map(|(label, _)| {
             let mark = div()
@@ -528,7 +543,7 @@ impl Browser {
             .child(say(label))
     }
 
-    fn option(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn option(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(sheet) = &self.sheet else {
             return div().into_any_element();
         };

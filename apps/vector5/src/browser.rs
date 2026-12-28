@@ -189,6 +189,8 @@ pub struct Browser {
     pub(crate) picture_height: f32,
     /// How wide the window is.
     pub(crate) across: f32,
+    /// Last seen viewport size, to detect actual window resizes.
+    viewport: gpui::Size<gpui::Pixels>,
     /// The current tab's card comes into sight with the next frame.
     reveal: bool,
     menu: Option<Entity<Menu>>,
@@ -416,7 +418,17 @@ impl Browser {
                     cx.notify();
                 }
             }),
-            cx.observe_window_bounds(window, |_, _, cx| cx.notify()),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                let size = window.viewport_size();
+                if this.viewport != size {
+                    this.viewport = size;
+                    if this.sheet.as_ref().is_some_and(Sheet::is_menu) {
+                        this.answer(None, None, window, cx);
+                        this.sheet = None;
+                    }
+                }
+                cx.notify();
+            }),
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
                     Windows::used(cx.entity_id(), cx);
@@ -534,6 +546,7 @@ impl Browser {
             columns,
             picture_height: 0.0,
             across: 0.0,
+            viewport: window.viewport_size(),
             reveal: false,
             menu: None,
             zoom_said: None,
@@ -2538,13 +2551,17 @@ impl Browser {
             return face.shadow(Vec::new()).bg(self.sheet_fill());
         }
         if let Some(page) = self.under {
-            face.style().backdrop_blur = None;
+            let over_menu = name == "sheet" && self.menu.is_some();
+            if !over_menu {
+                face.style().backdrop_blur = None;
+            }
             // Firefox's glass element paints the outer shadow cleanly outside
             // the rounded box so GPUI's shadow does not darken the glass rim.
             face = face.shadow(Vec::new());
             let browser = self.me.clone();
             let radius = self.look.group_radius();
             let shadow = palette.shadow_alpha;
+            let dark = self.look.appearance == Appearance::Dark;
             let pane = canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| {
@@ -2556,8 +2573,9 @@ impl Browser {
                         width: f32::from(bounds.size.width) * zoom,
                         height: f32::from(bounds.size.height) * zoom,
                         radius: radius * zoom,
-                        // That of our own is two standard deviations.
-                        blur: floating::BACKDROP_BLUR / 2.0 * zoom,
+                        // Match GPUI's soft multi-level backdrop blur over crisp pages.
+                        blur: floating::BACKDROP_BLUR * 0.9 * zoom,
+                        dark,
                         shadow,
                         shadow_y: floating::SHADOW_OFFSET_Y * zoom,
                         shadow_blur: floating::SHADOW_BLUR * zoom,
@@ -2567,19 +2585,20 @@ impl Browser {
                 },
             );
             let mut fill = glass_fill(&self.look);
-            if name == "sheet" && self.menu.is_some() {
-                fill.a = fill.a.max(0.90);
+            if over_menu {
+                fill.a = fill.a.max(0.84);
+            }
+            if dark {
+                face = face.border_color(color(
+                    palette.foreground,
+                    (palette.edge_alpha + 0.04).min(1.0),
+                ));
             }
             return face.bg(fill).child(pane.absolute().inset_0());
         }
-        match self.look.appearance {
-            // Match `modal_island` over dark windows while keeping text clear
-            // over bright home tiles.
-            Appearance::Dark => face
-                .backdrop_blur(px(floating::BACKDROP_BLUR))
-                .bg(glass_fill(&self.look)),
-            Appearance::Light => face,
-        }
+        // Over our own screens (Home, Settings, Lists) the window backing is
+        // already present, so `modal_island` matches Files directly.
+        face
     }
 
     pub(crate) fn page_place(&self) -> Option<Bounds<gpui::Pixels>> {
@@ -3307,7 +3326,14 @@ impl Browser {
         };
         let top = (top * zoom).round() as i32;
         let room = if self.grown { BAR } else { 0.0 };
-        let bottom = f32::from(size.height) + room - self.keyboard.over_page();
+        // The keyboard that comes up for a sheet or tray leaves the page height
+        // as it is, while real window resizes still apply immediately.
+        let keyboard = if self.sheet.is_none() && self.tray.is_none() {
+            self.keyboard.over_page()
+        } else {
+            0.0
+        };
+        let bottom = f32::from(size.height) + room - keyboard;
         Rect {
             x: 0,
             y: top,
@@ -4131,13 +4157,14 @@ impl Browser {
     }
 }
 
-/// Frosted glass fill for menus, popups and notices over a blurred surface:
-/// matches `modal_island` in dark mode (warm raised charcoal instead of pure
-/// black) and light mode (white glass).
+/// Translucent frosted glass tint for menus, popups and notices over Firefox's
+/// blurred backdrop (`glass.js` applies saturation and luminance attenuation).
+/// Keeps text contrast at `modal_island`'s floor over white pages while letting
+/// blurred color and light show clearly through in dark mode.
 pub(crate) fn glass_fill(look: &Look) -> gpui::Hsla {
     let palette = &look.palette;
     if palette.pane_lift > 0.0 {
-        color(palette.raised, palette.island_floor.max(0.76))
+        color(palette.raised, 0.44)
     } else {
         color(palette.glass, palette.island_floor)
     }
@@ -4222,11 +4249,7 @@ impl Render for Browser {
             motion::drive(window, true);
         }
         let rect = self.page_rect(window);
-        // The keyboard that comes up for a sheet leaves the page as it is.
-        if self.sheet.is_none()
-            && self.tray.is_none()
-            && let Some(page) = &mut self.page
-        {
+        if let Some(page) = &mut self.page {
             page.place(rect);
         }
         // Where the page is under the window, it shows through it.

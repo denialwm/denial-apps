@@ -7,7 +7,8 @@
  * Denial's window, whose blur does not reach this one: the page is blurred
  * here, right under it, as it is drawn, so that what moves goes on moving.
  *
- * In: {cmd: "glass", name, pane: {x, y, width, height, radius, blur, shown}},
+ * In: {cmd: "glass", name, pane: {x, y, width, height, radius, blur, dark,
+ *     shadow, shadowY, shadowBlur, shown}},
  *     without a pane once it is gone; {cmd: "press", x, y} (a right click there
  *     that Denial's window got). All in the screen's pixels: Firefox rounds
  *     how many of them one of its own is, such as 1.1 to 1.09.
@@ -37,10 +38,26 @@ function setGlass(name, pane) {
   style.width = own(pane.width);
   style.height = own(pane.height);
   style.borderRadius = own(pane.radius);
-  style.backdropFilter = `blur(${own(pane.blur)})`;
-  style.boxShadow = pane.shadow
-    ? `0 ${own(pane.shadowY)} ${own(pane.shadowBlur)} rgba(0, 0, 0, ${pane.shadow})`
-    : "";
+  const blur = `blur(${own(pane.blur)})`;
+  style.backdropFilter =
+    pane.dark === true
+      ? `${blur} saturate(1.9) brightness(0.38)`
+      : pane.dark === false
+        ? `${blur} saturate(1.5) brightness(1.06)`
+        : blur;
+  if (pane.shadow) {
+    const ambientAlpha = Math.min(1, pane.shadow * (pane.dark ? 2.2 : 1.6));
+    const keyAlpha = Math.min(1, pane.shadow * (pane.dark ? 1.25 : 0.9));
+    const ambientY = own(pane.shadowY * (pane.dark ? 2.5 : 1.8));
+    const ambientBlur = own(pane.shadowBlur * (pane.dark ? 1.65 : 1.3));
+    const keyY = own(pane.shadowY * 0.5);
+    const keyBlur = own(pane.shadowBlur * 0.45);
+    style.boxShadow =
+      `0 ${ambientY} ${ambientBlur} rgba(0, 0, 0, ${ambientAlpha}), ` +
+      `0 ${keyY} ${keyBlur} rgba(0, 0, 0, ${keyAlpha})`;
+  } else {
+    style.boxShadow = "";
+  }
   style.opacity = pane.shown;
 }
 

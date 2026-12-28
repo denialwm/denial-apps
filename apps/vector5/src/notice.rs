@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT, TOUCH};
-use denial_look::{INSET, Look, PRESSED_FILL, Spring, SpringParams, floating};
+use denial_look::{Appearance, INSET, Look, PRESSED_FILL, Spring, SpringParams, floating};
 use denial_look_gpui::{color, control_radius, island, modal_island, motion, say, shadow, solid};
 use gpui::{
     AnyWindowHandle, Bounds, Context, Div, Entity, Font, FontWeight, MouseButton, Pixels,
@@ -499,6 +499,7 @@ impl Render for Notice {
         let layout = self.layout;
         let radius = look.group_radius();
         let shadow = look.palette.shadow_alpha;
+        let dark = look.appearance == Appearance::Dark;
         let frosted = look.window_alpha < 1.0;
         let track = canvas(
             |_, _, _| {},
@@ -529,7 +530,7 @@ impl Render for Notice {
                     let pane_w = f32::from(bounds.size.width) * scale;
                     let pane_h = f32::from(bounds.size.height) * scale;
                     let pane_radius = radius * scale;
-                    let blur = floating::BACKDROP_BLUR / 2.0 * scale;
+                    let blur = floating::BACKDROP_BLUR * 0.9 * scale;
                     let _ = browser.update(cx, |browser, _| {
                         if let Some(page) = browser.page_place() {
                             let pane = Pane {
@@ -539,6 +540,7 @@ impl Render for Notice {
                                 height: pane_h,
                                 radius: pane_radius,
                                 blur,
+                                dark,
                                 shadow,
                                 shadow_y: floating::SHADOW_OFFSET_Y * scale,
                                 shadow_blur: floating::SHADOW_BLUR * scale,
@@ -558,6 +560,12 @@ impl Render for Notice {
             face = face
                 .shadow(Vec::new())
                 .bg(crate::browser::glass_fill(&look));
+            if look.appearance == Appearance::Dark {
+                face = face.border_color(color(
+                    look.palette.foreground,
+                    (look.palette.edge_alpha + 0.04).min(1.0),
+                ));
+            }
         } else {
             face = face.bg(sheet_fill(&look));
         }
