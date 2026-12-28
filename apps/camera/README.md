@@ -12,7 +12,9 @@ It keeps to Denial's mobile materials
 on its picture, so it is always dark, on black, whatever the appearance, with
 raised islands for its controls and glass only over its own picture. The
 preview is centred in the camera's upright aspect. Above it, a pill holds the
-timer (off, 3 s, 10 s; the shutter shows a stop while it counts) and the
+timer (off, 3 s, 10 s; the shutter shows a stop while it counts), the
+flash (off, flash, torch; hidden when there is no writable flash LED or
+the front camera is open) and the
 rule-of-thirds grid. On the preview, the lenses facing that way, by the
 main camera's zoom each shows: the way's own camera at 1x and 2x, where 2x
 crops the middle of the frame in the preview, its metering and the photo,
