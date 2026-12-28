@@ -38,6 +38,9 @@ function setGlass(name, pane) {
   style.height = own(pane.height);
   style.borderRadius = own(pane.radius);
   style.backdropFilter = `blur(${own(pane.blur)})`;
+  style.boxShadow = pane.shadow
+    ? `0 ${own(pane.shadowY)} ${own(pane.shadowBlur)} rgba(0, 0, 0, ${pane.shadow})`
+    : "";
   style.opacity = pane.shown;
 }
 

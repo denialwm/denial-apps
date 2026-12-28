@@ -170,8 +170,10 @@ async function held(browser, page, { context, ...data }) {
       ]);
     }
   }
+  const hasLinkChoices = choices.length > 0;
+  const mediaChoices = [];
   if (context.onVideo && pipEnabled()) {
-    choices.push([
+    mediaChoices.push([
       "Watch in Picture-in-Picture",
       "pip",
       () => togglePipForVideo(page, context.targetIdentifier),
@@ -182,34 +184,40 @@ async function held(browser, page, { context, ...data }) {
   const hasMediaUrl = (onImage || video) && /^(https?|data):/.test(mediaURL);
   const what = onImage ? "image" : "media";
   if (hasMediaUrl) {
-    choices.push(
+    mediaChoices.push(
       [`Open ${what} in new tab`, "image", () => openPage(mediaURL, "new")],
       [`Save ${what}`, "save", save(mediaURL, data.referrerInfo)]
     );
   }
   if (context.onLoadedImage) {
-    choices.push(["Copy image", "copy", () => copyImage(page)]);
+    mediaChoices.push(["Copy image", "copy", () => copyImage(page)]);
   }
   if (hasMediaUrl && !mediaURL.startsWith("data:")) {
-    choices.push([`Copy ${what} link`, "copy", () => copy(mediaURL)]);
+    mediaChoices.push([`Copy ${what} link`, "copy", () => copy(mediaURL)]);
   }
+  if (hasLinkChoices && mediaChoices.length) {
+    choices.push("-");
+  }
+  choices.push(...mediaChoices);
   const { MOZ_SOURCE_MOUSE } = MouseEvent;
-  if (!choices.length && context.inputSource == MOZ_SOURCE_MOUSE) {
+  const fromMouse = context.inputSource == MOZ_SOURCE_MOUSE;
+  if (!choices.length && fromMouse) {
     const said = data.selectionInfo?.fullText?.trim();
     await offer(browser, {}, plainChoices(browser, context, said));
   } else if (choices.length) {
     const address = onLink ? linkURL : hasMediaUrl ? mediaURL : "";
-    const header = address
-      ? {
-          title:
-            (onLink && linkTextStr.trim()) ||
-            nameInside(address) ||
-            hostOf(address),
-          text: address.startsWith("data:")
-            ? ""
-            : shortAddress(address).slice(0, 300),
-        }
-      : {};
+    const header =
+      !fromMouse && address
+        ? {
+            title:
+              (onLink && linkTextStr.trim()) ||
+              nameInside(address) ||
+              hostOf(address),
+            text: address.startsWith("data:")
+              ? ""
+              : shortAddress(address).slice(0, 300),
+          }
+        : {};
     await offer(browser, header, choices);
   }
 }

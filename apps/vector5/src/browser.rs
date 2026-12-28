@@ -95,8 +95,6 @@ const GROWS_WITHIN: Duration = Duration::from_millis(120);
 /// How opaque a sheet over the page is while there is nothing blurred to show
 /// through it, and how long that takes to come.
 pub(crate) const UNFROSTED: f32 = 0.97;
-/// The same of a menu or a dialog over what is in our own window.
-const SMOKE: f32 = 0.5;
 const FROST: u64 = 140;
 
 /// How many rows of a list its button shows.
@@ -1052,26 +1050,34 @@ impl Browser {
             Event::WebApp { name, url, png } => {
                 return self.take_web_app(name, url, png, window, cx);
             }
-            Event::Open { url, how } => match how {
-                How::Here => {
-                    let tab = self.current_tab();
-                    if tab.is_some_and(|tab| tab.private) {
-                        self.add_tab();
+            Event::Open { url, how } => {
+                self.close_menu(cx);
+                match how {
+                    How::Here => {
+                        let tab = self.current_tab();
+                        if tab.is_some_and(|tab| tab.private) {
+                            self.add_tab();
+                        }
+                        self.open(&url, window, cx);
                     }
-                    self.open(&url, window, cx);
+                    How::NewTab | How::Private => self.open_beside(&url, how == How::Private, cx),
                 }
-                How::NewTab | How::Private => self.open_beside(&url, how == How::Private, cx),
-            },
+            }
             Event::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.say_notice(say("Copied"), None, window, cx);
             }
             Event::Launch(what) => {
+                self.close_menu(cx);
                 if what.starts_with('/') {
                     cx.open_with_system(&PathBuf::from(what));
                 } else {
                     cx.open_url(&what);
                 }
+            }
+            Event::Reveal(path) => {
+                self.close_menu(cx);
+                self.reveal_file(PathBuf::from(path), window, cx);
             }
             Event::Starred { tab, on } => {
                 if let Some(tab) = self.told_of(tab) {
@@ -2527,16 +2533,18 @@ impl Browser {
     /// the face's `name` for that, and `shown`, how much of it is there.
     pub(crate) fn glass(&self, mut face: Div, name: &'static str, shown: f32) -> Div {
         let palette = &self.look.palette;
-        // It would darken the glass's rim, and the page beside it.
-        face = face.shadow(Vec::new());
         if self.look.window_alpha >= 1.0 {
             face.style().backdrop_blur = None;
-            return face.bg(self.sheet_fill());
+            return face.shadow(Vec::new()).bg(self.sheet_fill());
         }
         if let Some(page) = self.under {
             face.style().backdrop_blur = None;
+            // Firefox's glass element paints the outer shadow cleanly outside
+            // the rounded box so GPUI's shadow does not darken the glass rim.
+            face = face.shadow(Vec::new());
             let browser = self.me.clone();
             let radius = self.look.group_radius();
+            let shadow = palette.shadow_alpha;
             let pane = canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| {
@@ -2550,21 +2558,26 @@ impl Browser {
                         radius: radius * zoom,
                         // That of our own is two standard deviations.
                         blur: floating::BACKDROP_BLUR / 2.0 * zoom,
+                        shadow,
+                        shadow_y: floating::SHADOW_OFFSET_Y * zoom,
+                        shadow_blur: floating::SHADOW_BLUR * zoom,
                         shown,
                     };
                     let _ = browser.update(cx, |view, _| view.set_pane(name, Some(pane)));
                 },
             );
-            return face
-                .bg(color(palette.glass, palette.island_floor))
-                .child(pane.absolute().inset_0());
+            let mut fill = glass_fill(&self.look);
+            if name == "sheet" && self.menu.is_some() {
+                fill.a = fill.a.max(0.90);
+            }
+            return face.bg(fill).child(pane.absolute().inset_0());
         }
         match self.look.appearance {
-            // The home's white tiles may be under it: they are spread wide and
-            // darkened for the text to be read over them.
+            // Match `modal_island` over dark windows while keeping text clear
+            // over bright home tiles.
             Appearance::Dark => face
-                .backdrop_blur(px(2.0 * floating::BACKDROP_BLUR))
-                .bg(self.sheet_fill().alpha(SMOKE)),
+                .backdrop_blur(px(floating::BACKDROP_BLUR))
+                .bg(glass_fill(&self.look)),
             Appearance::Light => face,
         }
     }
@@ -2612,14 +2625,20 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_brief();
-        self.menu = None;
-        self.answer(None, None, window, cx);
-        self.sheet = None;
+        let sub_over_menu = self.sheet.is_some() && self.menu_up(cx);
+        if sub_over_menu {
+            self.answer(None, None, window, cx);
+            self.sheet = None;
+        } else {
+            self.leave_brief();
+            self.menu = None;
+            self.answer(None, None, window, cx);
+            self.sheet = None;
+        }
         cx.notify();
         let zoom = gpui::app_zoom();
         let place = at.map(|along| along * zoom);
-        if self.under.is_some_and(|page| at.y >= page.origin.y) {
+        if !sub_over_menu && self.under.is_some_and(|page| at.y >= page.origin.y) {
             if let (Some(page), Some(engine)) = (&self.page, &self.engine) {
                 let (x, y) = page.point_at(place.x.into(), place.y.into());
                 let scale = window.scale_factor() / zoom;
@@ -2850,14 +2869,14 @@ impl Browser {
     /// settings or the tabs; the page before; the tab that opened this one;
     /// the tab's home; then the window closes.
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.as_ref().is_some_and(|sheet| !sheet.leaving()) {
+            return self.answer(None, None, window, cx);
+        }
         if self.menu_up(cx) {
             return self.close_menu(cx);
         }
         if self.tray.as_ref().is_some_and(|tray| !tray.leaving()) {
             return self.close_tray(cx);
-        }
-        if self.sheet.as_ref().is_some_and(|sheet| !sheet.leaving()) {
-            return self.answer(None, None, window, cx);
         }
         if self.find.is_some() {
             return self.close_find(window, cx);
@@ -4075,6 +4094,107 @@ impl Browser {
     pub(crate) fn sheet_fill(&self) -> gpui::Hsla {
         home::sheet_fill(&self.look)
     }
+
+    /// Opens the default file manager with `path` focused via
+    /// `org.freedesktop.FileManager1.ShowItems`, falling back to the OpenURI
+    /// portal (`OpenDirectory`) and finally opening the parent directory.
+    fn reveal_file(&self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let token_rx = window.request_activation_token();
+        cx.spawn(async move |_, cx| {
+            let token = match token_rx {
+                Some(rx) => futures_lite::future::or(
+                    async move { rx.await.ok() },
+                    async {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(150))
+                            .await;
+                        None
+                    },
+                )
+                .await,
+                None => None,
+            };
+            let fallback = cx
+                .background_spawn(async move {
+                    if reveal_in_file_manager(&path, token.as_deref()).is_ok() {
+                        None
+                    } else {
+                        path.parent().map(PathBuf::from).or(Some(path))
+                    }
+                })
+                .await;
+            if let Some(dir) = fallback {
+                let _ = cx.update(|cx| cx.open_with_system(&dir));
+            }
+        })
+        .detach();
+    }
+}
+
+/// Frosted glass fill for menus, popups and notices over a blurred surface:
+/// matches `modal_island` in dark mode (warm raised charcoal instead of pure
+/// black) and light mode (white glass).
+pub(crate) fn glass_fill(look: &Look) -> gpui::Hsla {
+    let palette = &look.palette;
+    if palette.pane_lift > 0.0 {
+        color(palette.raised, palette.island_floor.max(0.76))
+    } else {
+        color(palette.glass, palette.island_floor)
+    }
+}
+
+fn file_uri(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~');
+        if safe {
+            uri.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut uri, "%{byte:02X}");
+        }
+    }
+    uri
+}
+
+fn reveal_in_file_manager(path: &std::path::Path, token: Option<&str>) -> Result<(), String> {
+    use std::os::fd::AsFd;
+    let token = token.unwrap_or_default();
+    let bus = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
+    let uri = file_uri(path);
+    if bus
+        .call_method(
+            Some("org.freedesktop.FileManager1"),
+            "/org/freedesktop/FileManager1",
+            Some("org.freedesktop.FileManager1"),
+            "ShowItems",
+            &(vec![uri.as_str()], token),
+        )
+        .is_ok()
+    {
+        return Ok(());
+    }
+    if let Ok(file) = std::fs::File::open(path) {
+        let fd = zbus::zvariant::Fd::from(file.as_fd());
+        let mut options: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+        if !token.is_empty() {
+            options.insert("activation_token", zbus::zvariant::Value::from(token));
+        }
+        if bus
+            .call_method(
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                Some("org.freedesktop.portal.OpenURI"),
+                "OpenDirectory",
+                &("", fd, options),
+            )
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    Err("no file manager service available".to_owned())
 }
 
 impl Render for Browser {
@@ -4379,7 +4499,9 @@ impl Render for ContentScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::is_phone_from;
+    use std::path::Path;
+
+    use super::{file_uri, is_phone_from};
 
     #[test]
     fn phone_mode_follows_shell_profile_and_chassis_type() {
@@ -4390,5 +4512,13 @@ mod tests {
         assert!(!is_phone_from(None, None));
         assert!(!is_phone_from(None, Some("desktop")));
         assert!(!is_phone_from(Some(b"laptop\0"), Some("desktop")));
+    }
+
+    #[test]
+    fn file_uri_encodes_spaces_and_special_characters() {
+        assert_eq!(
+            file_uri(Path::new("/home/logix/Downloads/my file #1 (2).png")),
+            "file:///home/logix/Downloads/my%20file%20%231%20%282%29.png"
+        );
     }
 }

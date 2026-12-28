@@ -123,6 +123,7 @@ pub static CHINESE: &[(&str, &str)] = &[
         "其他应用中的链接会在这里打开",
     ),
     ("Open", "打开"),
+    ("Show in File Manager", "在文件管理器中显示"),
     ("Show", "查看"),
     ("Try again", "重试"),
     ("Open in new tab", "在新标签页中打开"),

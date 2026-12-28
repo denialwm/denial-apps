@@ -51,23 +51,32 @@ function hostOf(url) {
 
 /**
  * Lets the person choose what to do: `choices` are [label, icon, what it
- * does, what is said at its end].
+ * does, what is said at its end, danger], or "-" for a section divider.
  */
 async function offer(browser, question, choices) {
   const answer = await ask(browser, {
     ...question,
-    options: choices.map(([label, icon, , detail], value) => ({
-      label,
-      icon,
-      detail,
-      value,
-    })),
+    options: choices.map((choice, value) =>
+      choice == "-"
+        ? { separator: true, value: -1 }
+        : {
+            label: choice[0],
+            icon: choice[1],
+            detail: choice[3],
+            danger: !!choice[4],
+            value,
+          }
+    ),
   }).answer;
-  await choices[answer?.option]?.[2]();
+  const chosen = choices[answer?.option];
+  if (Array.isArray(chosen)) {
+    await chosen[2]?.();
+  }
 }
 
 const copy = text => control.send({ event: "copy", text });
 const launch = what => control.send({ event: "launch", what });
+const reveal = path => control.send({ event: "reveal", path });
 const openPage = (url, how) => control.send({ event: "open", url, how });
 
 function share(browser, url, title = "") {
@@ -220,9 +229,17 @@ const downloads = {
       await download.finalize?.(true);
     };
     const there = download.succeeded && download.target.exists;
-    await offer(null, { title: this.nameOf(download) }, [
+    const header = settings.has("phone") ? { title: this.nameOf(download) } : {};
+    await offer(null, header, [
       ...(there
-        ? [["Open", "file", () => this.open(download)]]
+        ? [
+            ["Open", "file", () => this.open(download)],
+            [
+              "Show in File Manager",
+              "folder",
+              () => reveal(download.target.path),
+            ],
+          ]
         : [
             [
               "Download again",
@@ -243,10 +260,12 @@ const downloads = {
               },
             ],
           ]),
+      "-",
       ["Copy link", "copy", () => copy(download.source.url)],
       ["Remove from the list", "close", remove],
       ...(there
         ? [
+            "-",
             [
               "Delete the file",
               "delete",
@@ -254,6 +273,8 @@ const downloads = {
                 await IOUtils.remove(download.target.path);
                 await remove();
               },
+              undefined,
+              true,
             ],
           ]
         : []),
@@ -317,10 +338,14 @@ const bookmarks = {
       openPage(url, "here");
       return;
     }
-    await offer(null, { title, text: shortAddress(url) }, [
+    const header = settings.has("phone")
+      ? { title, text: shortAddress(url) }
+      : {};
+    await offer(null, header, [
       ...addressChoices(url, title),
+      "-",
       ["Rename", "rename", () => this.rename(guid, title)],
-      ["Delete", "delete", () => this.remove(guid)],
+      ["Delete", "delete", () => this.remove(guid), undefined, true],
     ]);
   },
 

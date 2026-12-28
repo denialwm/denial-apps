@@ -498,6 +498,7 @@ impl Render for Notice {
         let input_rect = self.input_rect.clone();
         let layout = self.layout;
         let radius = look.group_radius();
+        let shadow = look.palette.shadow_alpha;
         let frosted = look.window_alpha < 1.0;
         let track = canvas(
             |_, _, _| {},
@@ -538,6 +539,9 @@ impl Render for Notice {
                                 height: pane_h,
                                 radius: pane_radius,
                                 blur,
+                                shadow,
+                                shadow_y: floating::SHADOW_OFFSET_Y * scale,
+                                shadow_blur: floating::SHADOW_BLUR * scale,
                                 shown,
                             };
                             browser.set_pane("notice", Some(pane));
@@ -553,7 +557,7 @@ impl Render for Notice {
         if frosted {
             face = face
                 .shadow(Vec::new())
-                .bg(color(look.palette.glass, look.palette.island_floor));
+                .bg(crate::browser::glass_fill(&look));
         } else {
             face = face.bg(sheet_fill(&look));
         }
