@@ -55,7 +55,7 @@ impl Roll {
                 self.photos.push(photo);
             }
         }
-        self.photos.sort_by(|a, b| b.cmp(a));
+        crate::library::sort_media(&mut self.photos);
     }
 
     /// Takes in a photo whose shutter was released at `shot`; false if it is
@@ -128,5 +128,22 @@ mod tests {
         assert_eq!(*roll, [photo("4"), photo("3"), photo("2"), photo("1")]);
         assert!(roll.lock(start + Duration::from_secs(3)));
         assert!(roll.is_empty());
+    }
+
+    #[test]
+    fn unlock_interleaves_photos_and_videos_chronologically() {
+        let start = Instant::now();
+        let mut roll = Roll::new(start);
+        let newer_photo = PathBuf::from("/photos/IMG_20261228_180500.jpg");
+        let mid_video = PathBuf::from("/photos/VID_20261228_180300.mp4");
+        let older_photo = PathBuf::from("/photos/IMG_20261228_180100.jpg");
+        let oldest_video = PathBuf::from("/photos/VID_20261227_090000.mp4");
+        assert!(roll.saved(newer_photo.clone(), start + Duration::from_secs(1)));
+        roll.unlock(vec![
+            mid_video.clone(),
+            older_photo.clone(),
+            oldest_video.clone(),
+        ]);
+        assert_eq!(*roll, [newer_photo, mid_video, older_photo, oldest_video]);
     }
 }

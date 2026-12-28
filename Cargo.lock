@@ -697,6 +697,7 @@ name = "camera"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "async-io",
  "braun",
  "denial-look",
  "denial-look-gpui",
@@ -705,6 +706,8 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "serde",
+ "serde_json",
  "zbus 5.19.0",
 ]
 
