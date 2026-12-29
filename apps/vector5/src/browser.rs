@@ -23,7 +23,7 @@ use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, TOUCH};
 use denial_look::motion as look_motion;
 use denial_look::{
     Appearance, HOVER_FILL, INSET, Look, PRESSED_FILL, SettingsWatch, Spring, Tween, decelerate,
-    lerp, springs,
+    lerp, lerp_rgb, springs,
 };
 use denial_look_gpui::input::{self, Submitted, TextInput, press_anywhere};
 use denial_look_gpui::{
@@ -96,6 +96,9 @@ const GROWS_WITHIN: Duration = Duration::from_millis(120);
 /// through it, and how long that takes to come.
 pub(crate) const UNFROSTED: f32 = 0.97;
 const FROST: u64 = 140;
+/// How much of the foreground's light is in a dark menu's glass, so that it
+/// stands off a black page.
+const GLASS_LIGHT: f32 = 0.12;
 
 /// How many rows of a list its button shows.
 const DOWNLOADS: usize = 6;
@@ -2550,18 +2553,24 @@ impl Browser {
             face.style().backdrop_blur = None;
             return face.shadow(Vec::new()).bg(self.sheet_fill());
         }
+        let dark = self.look.appearance == Appearance::Dark;
+        let over_menu = name == "sheet" && self.menu.is_some();
+        // As deep over our own screens as over a page: the bar and the names in
+        // it are too bright for a pane that is only lit.
+        face = face.bg(if over_menu && dark {
+            color(palette.raised, 0.86)
+        } else {
+            glass_fill(&self.look)
+        });
         if let Some(page) = self.under {
-            let over_menu = name == "sheet" && self.menu.is_some();
-            if !over_menu {
-                face.style().backdrop_blur = None;
-            }
+            // The face's own blur stays: it may reach over the bar, which is
+            // this window's. Over the page there is nothing for it to blur.
             // Firefox's glass element paints the outer shadow cleanly outside
             // the rounded box so GPUI's shadow does not darken the glass rim.
             face = face.shadow(Vec::new());
             let browser = self.me.clone();
             let radius = self.look.group_radius();
             let shadow = palette.shadow_alpha;
-            let dark = self.look.appearance == Appearance::Dark;
             let pane = canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| {
@@ -2584,19 +2593,8 @@ impl Browser {
                     let _ = browser.update(cx, |view, _| view.set_pane(name, Some(pane)));
                 },
             );
-            let fill = if over_menu && dark {
-                color(palette.raised, 0.86)
-            } else {
-                let mut fill = glass_fill(&self.look);
-                if over_menu {
-                    fill.a = fill.a.max(0.86);
-                }
-                fill
-            };
-            return face.bg(fill).child(pane.absolute().inset_0());
+            face = face.child(pane.absolute().inset_0());
         }
-        // Over our own screens (Home, Settings, Lists) the window backing is
-        // already present, so `modal_island` matches Files directly.
         face
     }
 
@@ -4161,13 +4159,16 @@ impl Browser {
     }
 }
 
-/// Translucent frosted glass tint for menus, popups and notices over Firefox's
-/// blurred backdrop (`glass.js` applies saturation and gentle highlight
-/// attenuation so blurred colors show through while white pages stay readable).
+/// The tint of menus, popups and notices over what is blurred under them,
+/// Firefox's page (`glass.js`) or our own screens. In the dark appearance it is
+/// the backing of a window with the light of a pane on it, as a menu of Files
+/// is: deep enough that a white page does not turn it gray, and of no color of
+/// its own.
 pub(crate) fn glass_fill(look: &Look) -> gpui::Hsla {
     let palette = &look.palette;
     if palette.pane_lift > 0.0 {
-        color(palette.control, 0.44)
+        let (glass, depth) = look.backing();
+        color(lerp_rgb(glass, palette.foreground, GLASS_LIGHT), depth)
     } else {
         color(palette.glass, palette.island_floor)
     }

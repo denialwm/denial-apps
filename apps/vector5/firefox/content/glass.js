@@ -41,7 +41,7 @@ function setGlass(name, pane) {
   const blur = `blur(${own(pane.blur)})`;
   style.backdropFilter =
     pane.dark === true
-      ? `${blur} saturate(1.9) brightness(0.55)`
+      ? `${blur} saturate(1.9) brightness(0.6)`
       : pane.dark === false
         ? `${blur} saturate(1.5) brightness(1.06)`
         : blur;
