@@ -12,8 +12,7 @@ use denial_look_gpui::{
     motion as gpui_motion, solid,
 };
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontWeight, SharedString, Stateful, div, list, prelude::*,
-    px,
+    AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, list, prelude::*, px,
 };
 
 use super::parts::{Face, Fill, ICON, Pieces, place};
@@ -318,36 +317,6 @@ impl Messages {
             self.look.palette.separator,
             self.look.palette.separator_alpha,
         ))
-    }
-
-    fn toggle(&self, id: impl Into<ElementId>, on: bool) -> AnyElement {
-        let track_off = control_fill(&self.look);
-        let accent = self.look.accent;
-        let on_accent = self.look.on_accent;
-        let off_knob = self.look.palette.secondary;
-        gpui_motion::eased(id, &self.look, on, move |t| {
-            let track = if t > 0.01 {
-                track_off.blend(color(accent, t))
-            } else {
-                track_off
-            };
-            let knob = lerp_rgb(off_knob, on_accent, t);
-            div()
-                .w(px(45.))
-                .h(px(26.))
-                .relative()
-                .rounded_full()
-                .bg(track)
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(3.))
-                        .left(px(3.0 + 19.0 * t))
-                        .size(px(20.))
-                        .rounded_full()
-                        .bg(solid(knob)),
-                )
-        })
     }
 
     /// SIM 1 or SIM 2, as dmail has it; none until dmail says.

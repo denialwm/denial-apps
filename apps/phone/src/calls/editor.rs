@@ -82,6 +82,8 @@ pub(super) struct ContactEditor {
     pub(super) note: Entity<TextInput>,
     photo_bytes: Option<Vec<u8>>,
     photo_preview: Option<ImageSource>,
+    /// Kept from Android apps.
+    private: bool,
     pub(super) busy: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -194,6 +196,7 @@ impl Calls {
             note,
             photo_bytes: None,
             photo_preview: None,
+            private: false,
             busy: false,
             _subscriptions: subscriptions,
         });
@@ -374,6 +377,7 @@ impl Calls {
             note,
             photo_bytes,
             photo_preview,
+            private: contact.private,
             busy: false,
             _subscriptions: subscriptions,
         }
@@ -567,6 +571,7 @@ impl Calls {
             organization,
             birthday,
             note,
+            private: editor.private,
             photo: editor.photo_bytes.clone(),
             source: editor.existing.as_ref().and_then(|c| c.source.clone()),
             sim: editor.existing.as_ref().and_then(|c| c.sim),
@@ -1250,9 +1255,36 @@ impl Calls {
                         .child(self.multiline_field("field-note", &editor.note, live, cx)),
                 );
             parts.push(details);
+
+            // 5. Whether Android apps see it, where there are any.
+            if self.android {
+                let private = editor.private;
+                let mut row = div()
+                    .id("hide-from-android")
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .p(px(ROW_PAD))
+                    .cursor_pointer()
+                    .child(self.row_text(
+                        tr("Hide from Android apps"),
+                        None,
+                        tr("Keeps this contact out of Droidloom"),
+                    ))
+                    .child(self.toggle("private-toggle", private));
+                if live {
+                    row = row.on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(editor) = this.editor.as_mut() {
+                            editor.private = !private;
+                            cx.notify();
+                        }
+                    }));
+                }
+                parts.push(island(&self.look).child(row));
+            }
         }
 
-        // 5. Delete contact island when editing an existing contact.
+        // 6. Delete contact island when editing an existing contact.
         if let Some(old_key) = editor.old_key.clone() {
             let contact_name = editor
                 .existing

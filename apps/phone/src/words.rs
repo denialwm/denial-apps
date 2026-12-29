@@ -159,6 +159,11 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Could not open file picker", "无法打开文件选择器"),
     ("Could not read photo", "无法读取照片"),
     ("Import contacts", "导入联系人"),
+    ("Hide from Android apps", "对 Android 应用隐藏"),
+    (
+        "Keeps this contact out of Droidloom",
+        "不让此联系人进入 Droidloom",
+    ),
     ("Import", "导入"),
     ("Import {count} contacts?", "导入 {count} 个联系人？"),
     (

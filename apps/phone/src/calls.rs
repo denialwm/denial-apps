@@ -15,7 +15,7 @@ mod recents;
 
 use denial_look::words::tr;
 use futures_lite::StreamExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -323,6 +323,8 @@ pub struct Calls {
     picker_search: Entity<TextInput>,
     /// Active state of the New / Edit contact screen.
     editor: Option<ContactEditor>,
+    /// Droidloom is installed, which can give Android apps the contacts.
+    android: bool,
     /// The search bar and the menu button leave as Recents or Contacts
     /// scroll on, and come back as they scroll back.
     top_away: ScrollAway,
@@ -521,6 +523,7 @@ impl Calls {
             search,
             picker_search,
             editor: None,
+            android: Path::new("/usr/bin/droidloomctl").exists(),
             top_away: ScrollAway::default(),
             status_top,
             typed,

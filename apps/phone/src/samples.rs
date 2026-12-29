@@ -160,6 +160,7 @@ pub fn contacts() -> Vec<Contact> {
             organization: None,
             birthday: None,
             note: None,
+            private: false,
             photo: None,
             source: None,
             sim: None,

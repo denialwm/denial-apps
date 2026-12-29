@@ -50,6 +50,9 @@ pub struct Contact {
     /// Date from BDAY, normalized to `YYYY-MM-DD` or `--MM-DD` when ISO.
     pub birthday: Option<String>,
     pub note: Option<String>,
+    /// Marked private or confidential (`CLASS`): Droidloom keeps the card
+    /// from Android apps.
+    pub private: bool,
     /// The picture's file as stored: a JPEG or PNG, usually. Read from the
     /// card, or from the file its URI names.
     pub photo: Option<Vec<u8>>,
@@ -692,6 +695,7 @@ mod tests {
                 organization: Some("Studio Rinaldi; Design".into()),
                 birthday: Some("19920514".into()),
                 note: Some("Line 1\nLine 2; with, escapes\\done".into()),
+                private: false,
                 photo: Some(b"\x89PNG\r\n\x1a\npicture".to_vec()),
                 source: None,
                 sim: None,
@@ -801,8 +805,9 @@ mod tests {
         assert_eq!((contact.name.as_str(), contact.phones.len()), ("", 1));
 
         contact.name = "Ada Lovelace".into();
-        let saved = Contacts::save_from(&folder, &contact, &cards[0]).unwrap();
-        let written = std::fs::read_to_string(&saved.source.unwrap().path).unwrap();
+        contact.private = true;
+        let mut saved = Contacts::save_from(&folder, &contact, &cards[0]).unwrap();
+        let written = std::fs::read_to_string(&saved.source.as_ref().unwrap().path).unwrap();
         assert!(written.contains("FN:Ada Lovelace\r\n"), "{written}");
         assert!(written.contains("N:;Ada Lovelace;;;\r\n"), "{written}");
         assert!(
@@ -810,6 +815,13 @@ mod tests {
             "{written}"
         );
         assert!(written.contains("UID:"), "{written}");
+        assert!(written.contains("CLASS:PRIVATE\r\n"), "{written}");
+        assert!(vcard::parse(&written)[0].private);
+
+        saved.private = false;
+        let saved = Contacts::save(&folder, &saved).unwrap();
+        let written = std::fs::read_to_string(&saved.source.unwrap().path).unwrap();
+        assert!(!written.contains("CLASS"), "{written}");
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

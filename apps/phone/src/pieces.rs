@@ -15,8 +15,8 @@ use denial_look_gpui::{
     island_fill, lifted, modal_layer, modal_sheet, solid,
 };
 use gpui::{
-    AnyElement, Context, Div, FontWeight, HitboxBehavior, LongPressEvent, MouseButton, ObjectFit,
-    SharedString, Stateful, TouchPhase, Window, canvas, div, img, prelude::*, px,
+    AnyElement, Context, Div, ElementId, FontWeight, HitboxBehavior, LongPressEvent, MouseButton,
+    ObjectFit, SharedString, Stateful, TouchPhase, Window, canvas, div, img, prelude::*, px,
 };
 
 use crate::data::{self, Direction};
@@ -468,7 +468,38 @@ pub trait Pieces: Sized + 'static {
             .child(text.into())
     }
 
-    /// What asks before something that cannot be undone: the question, what
+    /// A switch, sliding to where it is.
+    fn toggle(&self, id: impl Into<ElementId>, on: bool) -> AnyElement {
+        let track_off = control_fill(self.look());
+        let accent = self.look().accent;
+        let on_accent = self.look().on_accent;
+        let off_knob = self.look().palette.secondary;
+        denial_look_gpui::motion::eased(id, self.look(), on, move |t| {
+            let track = if t > 0.01 {
+                track_off.blend(color(accent, t))
+            } else {
+                track_off
+            };
+            let knob = lerp_rgb(off_knob, on_accent, t);
+            div()
+                .w(px(45.))
+                .h(px(26.))
+                .relative()
+                .rounded_full()
+                .bg(track)
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .left(px(3.0 + 19.0 * t))
+                        .size(px(20.))
+                        .rounded_full()
+                        .bg(solid(knob)),
+                )
+        })
+    }
+
+    /// What asks before something that cannot be undone, or adds a lot: the question, what
     /// follows from it, Cancel, and the button that does it.
     fn question(
         &self,
@@ -477,6 +508,10 @@ pub trait Pieces: Sized + 'static {
         cx: &mut Context<Self>,
         confirmed: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Div {
+        let fill = match glyph {
+            Icon::Plus => Fill::Accent,
+            _ => Fill::Destructive,
+        };
         // Where it was on its own island, a gutter in from the sheet's sides.
         div()
             .flex()
@@ -513,7 +548,7 @@ pub trait Pieces: Sized + 'static {
                     .child(self.button(
                         "confirm",
                         Face::Both(glyph, action),
-                        Fill::Destructive,
+                        fill,
                         true,
                         cx,
                         confirmed,
