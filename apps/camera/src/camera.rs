@@ -1171,6 +1171,10 @@ impl Camera {
             mirror_photo: self.facing == Facing::Front && self.prefs.mirror_selfie,
             flash: to_braun_flash(self.prefs.flash, self.facing),
             gps,
+            brighten_low_light: self
+                .prefs
+                .low_light_brighten
+                .active_for(self.prefs.capture_mode),
         }
     }
 
@@ -1227,6 +1231,10 @@ impl Camera {
             }
             SettingChange::CaptureMode(mode) => {
                 self.prefs.capture_mode = mode;
+                self.send_capture();
+            }
+            SettingChange::LowLightBrighten(choice) => {
+                self.prefs.low_light_brighten = choice;
                 self.send_capture();
             }
             SettingChange::BracketStops(stops) => {
@@ -2476,8 +2484,11 @@ impl Camera {
                 .ceil()
                 .max(1.0) as u32;
             area = area.child(
-                layer().flex().items_center().justify_center().child(
-                    rotated_label(
+                layer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(rotated_label(
                         format!("{left_sec}"),
                         self.font.clone(),
                         120.0,
@@ -2486,8 +2497,7 @@ impl Camera {
                         angle_rad,
                         160.0,
                         160.0,
-                    ),
-                ),
+                    )),
             );
         }
 
@@ -2787,7 +2797,13 @@ impl Camera {
             )
     }
 
-    fn mode_strip(&self, left: f32, right: f32, top: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn mode_strip(
+        &self,
+        left: f32,
+        right: f32,
+        top: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let look = &self.look;
         let modes = [
             (CameraMode::Photo, tr("Photo")),
@@ -3048,12 +3064,7 @@ impl Camera {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(rotated_icon(
-                            mic_icon,
-                            px(11.),
-                            solid(mic_tint),
-                            angle_rad,
-                        )),
+                        .child(rotated_icon(mic_icon, px(11.), solid(mic_tint), angle_rad)),
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.snapshot_video(cx)))
         } else {
@@ -3129,6 +3140,13 @@ impl Camera {
     /// A chip a gutter under the preview: active bracket/repeat progress,
     /// what was just done, or that photos are developing.
     fn notice(&self, left: f32, right: f32, top: f32, now: Instant) -> Option<impl IntoElement> {
+        let long_capture = self.capturing
+            && (self.prefs.capture_mode == CaptureModeChoice::Night
+                || (self
+                    .prefs
+                    .low_light_brighten
+                    .active_for(self.prefs.capture_mode)
+                    && self.telemetry.is_some_and(|t| t.low_light)));
         let text: SharedString = if let Some(bracket) = &self.bracket {
             fill(
                 "Bracket {index} of {total}",
@@ -3138,6 +3156,8 @@ impl Camera {
                 ],
             )
             .into()
+        } else if long_capture {
+            tr("Hold still...").into()
         } else if let Some(repeat) = &self.repeat {
             let current = (repeat.done + 1).min(repeat.total);
             fill(
@@ -3299,7 +3319,11 @@ fn compute_layout(
         let bottom_pad = INSET;
         let mode_top = (height - bottom_pad - MODE_STRIP_HEIGHT).max(top_pad);
         let pro_top = (mode_top - PRO_DRAWER_HEIGHT - 6.0).max(top_pad);
-        let center_bottom = if is_pro { pro_top - 6.0 } else { mode_top - 6.0 };
+        let center_bottom = if is_pro {
+            pro_top - 6.0
+        } else {
+            mode_top - 6.0
+        };
         let avail_h = (center_bottom - top_pad).max(1.0);
 
         let mut preview_h = avail_h;
@@ -3403,10 +3427,7 @@ fn rotated_label(
                         None,
                     );
                     let center = bounds.center();
-                    let origin = point(
-                        center.x - shaped.width / 2.0,
-                        center.y - line_height / 2.0,
-                    );
+                    let origin = point(center.x - shaped.width / 2.0, center.y - line_height / 2.0);
                     let transform = if angle_rad.abs() < 1e-4 {
                         Transformation::default()
                     } else {
@@ -3532,7 +3553,10 @@ mod layout_tests {
     fn cramped_landscape_viewport_switches_to_side_rails_and_preserves_preview() {
         for is_pro in [false, true] {
             let layout = compute_layout(915.0, 412.0, 32.0, 4.0 / 3.0, is_pro);
-            assert!(layout.landscape, "expected landscape fallback (pro={is_pro})");
+            assert!(
+                layout.landscape,
+                "expected landscape fallback (pro={is_pro})"
+            );
             let (px, py, pw, ph) = layout.preview;
             assert!(pw >= 140.0, "preview width collapsed: {pw} (pro={is_pro})");
             assert!(ph >= 180.0, "preview height collapsed: {ph} (pro={is_pro})");

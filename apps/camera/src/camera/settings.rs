@@ -16,9 +16,9 @@ use gpui::{AnyElement, App, Div, FontWeight, SharedString, Window, div, prelude:
 
 use crate::location::GpsStatus;
 use crate::prefs::{
-    AspectRatio, BRACKET_STOPS, CaptureModeChoice, FlashChoice, GridStyle, JPEG_QUALITIES, Prefs,
-    REPEAT_COUNTS, REPEAT_INTERVALS, ResolutionPreset, TIMERS, VIDEO_FPS_CHOICES, VideoQuality,
-    VolumeAction,
+    AspectRatio, BRACKET_STOPS, CaptureModeChoice, FlashChoice, GridStyle, JPEG_QUALITIES,
+    LowLightBrighten, Prefs, REPEAT_COUNTS, REPEAT_INTERVALS, ResolutionPreset, TIMERS,
+    VIDEO_FPS_CHOICES, VideoQuality, VolumeAction,
 };
 
 const SHEET_DIM: f32 = 0.55;
@@ -38,6 +38,7 @@ pub(super) enum SettingChange {
     Aspect(crate::prefs::AspectRatio),
     Resolution(crate::prefs::ResolutionPreset),
     CaptureMode(crate::prefs::CaptureModeChoice),
+    LowLightBrighten(crate::prefs::LowLightBrighten),
     BracketStops(f32),
     JpegQuality(u8),
     SaveRawDng(bool),
@@ -231,6 +232,24 @@ fn capture_section(
             },
         ));
     }
+
+    let brighten_choices: Vec<(SharedString, LowLightBrighten)> = LowLightBrighten::all()
+        .iter()
+        .copied()
+        .map(|choice| (SharedString::from(tr(choice.label_key())), choice))
+        .collect();
+    rows.push(segmented_row(
+        look,
+        "low-light-brighten",
+        tr("Low-light brighten"),
+        brighten_choices,
+        prefs.low_light_brighten,
+        true,
+        {
+            let cb = on_change.clone();
+            move |choice, window, cx| cb(SettingChange::LowLightBrighten(choice), window, cx)
+        },
+    ));
 
     let flashes: Vec<(SharedString, FlashChoice)> = FlashChoice::all()
         .iter()
