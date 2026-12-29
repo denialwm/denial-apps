@@ -3310,7 +3310,12 @@ impl Browser {
             return self.status_top;
         }
         let gap = if self.wide { 0.0 } else { INSET };
-        self.status_top + self.bar_height() + gap
+        let top = self.status_top + self.bar_height() + gap;
+        if self.wide {
+            surface_aligned_top(top, gpui::app_zoom())
+        } else {
+            top
+        }
     }
 
     /// Where the page goes, under the bar and down to the window's edge, in
@@ -4518,11 +4523,22 @@ impl Render for ContentScreen {
     }
 }
 
+/// Rounds a wide header's height to a whole Wayland surface unit so GPUI's
+/// bottom divider lands on the same physical pixel boundary as Firefox's
+/// subsurface (`page_rect`), avoiding a 1 px seam under fractional scales.
+fn surface_aligned_top(top: f32, zoom: f32) -> f32 {
+    if zoom > 0.0 {
+        (top * zoom).round() / zoom
+    } else {
+        top
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::{file_uri, is_phone_from};
+    use super::{file_uri, is_phone_from, surface_aligned_top};
 
     #[test]
     fn phone_mode_follows_shell_profile_and_chassis_type() {
@@ -4541,5 +4557,22 @@ mod tests {
             file_uri(Path::new("/home/logix/Downloads/my file #1 (2).png")),
             "file:///home/logix/Downloads/my%20file%20%231%20%282%29.png"
         );
+    }
+
+    #[test]
+    fn wide_header_top_aligns_with_page_subsurface_across_scales() {
+        let zoom = 0.9_f32;
+        let aligned = surface_aligned_top(94.0, zoom);
+        let surface_y = (aligned * zoom).round();
+        assert_eq!(surface_y, 85.0);
+        for phys_scale in [1.0_f32, 1.1, 1.15, 1.2, 1.25, 1.5, 2.0, 2.2, 3.0] {
+            let gpui_scale = phys_scale * zoom;
+            let header_bottom_px = (aligned * gpui_scale).round();
+            let subsurface_top_px = (surface_y * phys_scale).round();
+            assert_eq!(
+                header_bottom_px, subsurface_top_px,
+                "scale {phys_scale}: header {header_bottom_px} != subsurface {subsurface_top_px}"
+            );
+        }
     }
 }
