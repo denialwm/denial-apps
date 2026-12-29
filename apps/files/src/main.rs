@@ -5,6 +5,7 @@
 //! it selected, reusing the running window over `org.denialwm.Files` unless
 //! `--new-window` is passed.
 
+mod awake;
 mod extract;
 mod files;
 mod instance;

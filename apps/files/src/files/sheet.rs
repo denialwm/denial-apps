@@ -1567,6 +1567,7 @@ impl Transfer {
         let bar = look.spring(springs::SNAPPY, 0.03);
         let task = cx.spawn(async move |this, cx| {
             let job = cx.background_spawn(async move {
+                let _awake = crate::awake::hold().await;
                 crate::ops::run_transfer(kind, sources, destination, worker_cancel, tx)
             });
             // Drain progress events while the background job runs.
