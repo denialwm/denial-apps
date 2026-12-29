@@ -8,7 +8,7 @@ use denial_look::mobile::TOUCH;
 use denial_look::{INSET, nested_radius};
 use denial_look_gpui::{Icon, control_fill, control_radius, icon, island, say, solid};
 use gpui::{
-    Context, DispatchPhase, Div, ElementId, FontWeight, HitboxBehavior, MouseButton,
+    Axis, Context, DispatchPhase, Div, ElementId, FontWeight, HitboxBehavior, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful, TouchDragEvent,
     TouchPhase, Transformation, canvas, div, prelude::*, px, relative,
 };
@@ -375,8 +375,9 @@ impl Settings {
     }
 
     /// A slider across the row: a bar in the control fill, the accent up
-    /// to the level, and the handle at its end. A touch on it claims the
-    /// drag, so the page does not scroll under the finger.
+    /// to the level, and the handle at its end. A finger that moves along it
+    /// slides it, and the page does not scroll under it; one that goes up or
+    /// down scrolls the page and leaves the level alone.
     fn slider(
         &self,
         key: ElementId,
@@ -455,8 +456,17 @@ impl Settings {
                             return;
                         }
                         let started = event.phase == TouchPhase::Started;
-                        if started && !touch_hitbox.is_hovered(window) {
-                            return;
+                        if started {
+                            if !touch_hitbox.is_hovered(window) {
+                                return;
+                            }
+                            match event.axis() {
+                                Some(Axis::Horizontal) => {}
+                                Some(Axis::Vertical) => return,
+                                // It just landed: which way it goes is not
+                                // known yet. A tap comes as a mouse press.
+                                None => return window.defer_touch_drag(),
+                            }
                         }
                         let done = matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled);
                         let taken = touch_view.update(cx, |this, cx| {
