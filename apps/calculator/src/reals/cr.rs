@@ -124,7 +124,7 @@ impl CR {
     pub fn ln2() -> Self {
         static LN2: OnceLock<CR> = OnceLock::new();
         LN2.get_or_init(|| {
-            // ln(2) = 7*ln(10/9) - 2*ln(25/24) + 3*ln(81/80) — super fast!
+            // ln(2) = 7*ln(10/9) - 2*ln(25/24) + 3*ln(81/80), which is fast.
             let t1 = Self::prescaled_ln_ratio(1, 9).mul(&Self::from_i64(7));
             let t2 = Self::prescaled_ln_ratio(1, 24).mul(&Self::from_i64(2));
             let t3 = Self::prescaled_ln_ratio(1, 80).mul(&Self::from_i64(3));
@@ -358,7 +358,7 @@ impl CR {
         } else {
             // Astronomically large positive or negative exponent.
             if k_shifted.is_negative() {
-                // Underflow way below any displayable precision — still exact via
+                // Underflow way below any displayable precision, still exact via
                 // nested squaring if ever evaluated at insane precision, or
                 // fallback to PrescaledExp on halved steps.
                 let half = self.shift(-1);
