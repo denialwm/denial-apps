@@ -56,6 +56,9 @@ pub struct VideoConfig {
     pub quality: VideoQuality,
     /// Capture microphone audio via PipeWire/PulseAudio when available.
     pub record_audio: bool,
+    /// Clockwise rotation in degrees (`0`, `90`, `180`, `270`) applied to live
+    /// preview frames before encoding.
+    pub rotation_cw: u16,
     pub output_dir: PathBuf,
 }
 
@@ -229,6 +232,7 @@ struct PosterFrame {
 struct RecorderWorker {
     enc_w: u32,
     enc_h: u32,
+    rotation_cw: u16,
     fps: u32,
     quality: VideoQuality,
     encoder: VideoEncoder,
@@ -242,6 +246,7 @@ struct RecorderWorker {
     completed_segments: Vec<PathBuf>,
     next_segment_index: usize,
     poster: Option<PosterFrame>,
+    rot_scratch: Vec<u8>,
     scratch: Vec<u8>,
     fatal_error: Option<VideoError>,
 }
@@ -266,8 +271,14 @@ impl Recorder {
             return Err(VideoError::FfmpegUnavailable);
         }
 
-        let enc_w = config.width & !1;
-        let enc_h = config.height & !1;
+        let rotation_cw = normalize_rotation_cw(config.rotation_cw);
+        let (raw_w, raw_h) = if rotation_cw % 180 == 90 {
+            (config.height, config.width)
+        } else {
+            (config.width, config.height)
+        };
+        let enc_w = raw_w & !1;
+        let enc_h = raw_h & !1;
         if enc_w < 2 || enc_h < 2 {
             return Err(VideoError::InvalidDimensions {
                 width: config.width,
@@ -311,6 +322,7 @@ impl Recorder {
                 let mut worker = RecorderWorker {
                     enc_w,
                     enc_h,
+                    rotation_cw,
                     fps,
                     quality,
                     encoder,
@@ -324,6 +336,7 @@ impl Recorder {
                     completed_segments: Vec::new(),
                     next_segment_index: 0,
                     poster: None,
+                    rot_scratch: Vec::new(),
                     scratch: Vec::new(),
                     fatal_error: None,
                 };
@@ -755,13 +768,30 @@ impl RecorderWorker {
             return;
         }
 
-        let exact_match = frame.width == self.enc_w && frame.height == self.enc_h;
-        let enc_bytes = (self.enc_w as usize) * (self.enc_h as usize) * 4;
-        if !exact_match {
-            fit_bgra_frame(
+        let (src_w, src_h, rotated) = if self.rotation_cw != 0 {
+            let (rw, rh) = rotate_bgra(
                 frame.width,
                 frame.height,
                 &frame.data,
+                self.rotation_cw,
+                &mut self.rot_scratch,
+            );
+            (rw, rh, true)
+        } else {
+            (frame.width, frame.height, false)
+        };
+        let exact_match = src_w == self.enc_w && src_h == self.enc_h;
+        let enc_bytes = (self.enc_w as usize) * (self.enc_h as usize) * 4;
+        if !exact_match {
+            let src_slice: &[u8] = if rotated {
+                &self.rot_scratch
+            } else {
+                &frame.data
+            };
+            fit_bgra_frame(
+                src_w,
+                src_h,
+                src_slice,
                 self.enc_w,
                 self.enc_h,
                 &mut self.scratch,
@@ -771,7 +801,11 @@ impl RecorderWorker {
         let mut first_frame_hw_retry = false;
         {
             let payload: &[u8] = if exact_match {
-                &frame.data[..enc_bytes]
+                if rotated {
+                    &self.rot_scratch[..enc_bytes]
+                } else {
+                    &frame.data[..enc_bytes]
+                }
             } else {
                 &self.scratch[..enc_bytes]
             };
@@ -1349,6 +1383,77 @@ fn sibling_temp_path(dest: &Path, tag: &str) -> PathBuf {
     }
 }
 
+/// Normalizes a clockwise turn to `0`, `90`, `180`, or `270`.
+pub(crate) fn normalize_rotation_cw(rotation_cw: u16) -> u16 {
+    match (rotation_cw % 360) / 90 {
+        1 => 90,
+        2 => 180,
+        3 => 270,
+        _ => 0,
+    }
+}
+
+/// Rotates a packed BGRA image (`src_w x src_h x 4` bytes) clockwise by
+/// `rotation_cw` (`0`, `90`, `180`, or `270` degrees) into `dst`, returning the
+/// rotated `(width, height)`.
+pub(crate) fn rotate_bgra(
+    src_w: u32,
+    src_h: u32,
+    src: &[u8],
+    rotation_cw: u16,
+    dst: &mut Vec<u8>,
+) -> (u32, u32) {
+    let rot = normalize_rotation_cw(rotation_cw);
+    let len = (src_w as usize) * (src_h as usize) * 4;
+    dst.resize(len, 0);
+    if rot == 0 || src_w == 0 || src_h == 0 {
+        dst.copy_from_slice(&src[..len]);
+        return (src_w, src_h);
+    }
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    match rot {
+        90 => {
+            let dw = sh;
+            for y in 0..sh {
+                let s_row = y * sw * 4;
+                let dx = sh - 1 - y;
+                for x in 0..sw {
+                    let s = s_row + x * 4;
+                    let d = (x * dw + dx) * 4;
+                    dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+                }
+            }
+            (src_h, src_w)
+        }
+        180 => {
+            for y in 0..sh {
+                let s_row = y * sw * 4;
+                let d_row = (sh - 1 - y) * sw * 4;
+                for x in 0..sw {
+                    let s = s_row + x * 4;
+                    let d = d_row + (sw - 1 - x) * 4;
+                    dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+                }
+            }
+            (src_w, src_h)
+        }
+        270 => {
+            let dw = sh;
+            for y in 0..sh {
+                let s_row = y * sw * 4;
+                for x in 0..sw {
+                    let s = s_row + x * 4;
+                    let d = ((sw - 1 - x) * dw + y) * 4;
+                    dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+                }
+            }
+            (src_h, src_w)
+        }
+        _ => unreachable!(),
+    }
+}
+
 /// Crops or letterbox-fits an arbitrary BGRA frame into exact `dst_w x dst_h`
 /// dimensions so `ffmpeg` never crashes on odd dimensions or mid-recording
 /// orientation changes.
@@ -1526,6 +1631,7 @@ mod tests {
             fps: 30,
             quality: VideoQuality::High,
             record_audio: false,
+            rotation_cw: 0,
             output_dir: dir.path().to_path_buf(),
         };
         let err = Recorder::start(cfg).err().expect("1x240 should fail");
@@ -1544,6 +1650,7 @@ mod tests {
             fps: 30,
             quality: VideoQuality::High,
             record_audio: false,
+            rotation_cw: 0,
             output_dir: dir.path().to_path_buf(),
         };
         let mut rec = Recorder::start(cfg).expect("start recorder");
@@ -1690,6 +1797,7 @@ mod tests {
             fps: 30,
             quality: VideoQuality::Medium,
             record_audio: true,
+            rotation_cw: 0,
             output_dir: dir.path().to_path_buf(),
         };
         let rec = Recorder::start(cfg.clone()).expect("start for cancel");
@@ -1769,6 +1877,7 @@ mod tests {
             fps: 30,
             quality: VideoQuality::Medium,
             record_audio: true,
+            rotation_cw: 0,
             output_dir: dir.path().to_path_buf(),
         };
         let rec = Recorder::start(cfg).expect("start");
@@ -1794,6 +1903,7 @@ mod tests {
             fps: 30,
             quality: VideoQuality::Medium,
             record_audio: false,
+            rotation_cw: 0,
             output_dir: dir.path().to_path_buf(),
         };
         let mut rec = Recorder::start(cfg.clone()).expect("start case 1");
@@ -1840,5 +1950,82 @@ mod tests {
         assert!(extract_thumbnail(&missing, &dest, 0).is_err());
         assert!(extract_thumbnail(&missing, &dest, 200).is_err());
         assert!(!dest.exists());
+    }
+
+    #[test]
+    fn rotate_bgra_maps_pixels_for_all_cardinals() {
+        // 2x3 image where pixel (x, y) stores [x, y, 100, 255].
+        let mut src = Vec::new();
+        for y in 0..3u8 {
+            for x in 0..2u8 {
+                src.extend_from_slice(&[x, y, 100, 255]);
+            }
+        }
+        let mut dst = Vec::new();
+
+        // 0 deg: unchanged.
+        assert_eq!(rotate_bgra(2, 3, &src, 0, &mut dst), (2, 3));
+        assert_eq!(dst, src);
+
+        // 90 deg CW: 3x2. (0,0) -> (2,0), (1,0) -> (2,1), (0,2) -> (0,0).
+        assert_eq!(rotate_bgra(2, 3, &src, 90, &mut dst), (3, 2));
+        assert_eq!(&dst[0..4], &[0, 2, 100, 255]);
+        assert_eq!(&dst[2 * 4..3 * 4], &[0, 0, 100, 255]);
+        assert_eq!(&dst[(3 + 2) * 4..(3 + 3) * 4], &[1, 0, 100, 255]);
+
+        // 180 deg: 2x3. (0,0) -> (1,2), (1,2) -> (0,0).
+        assert_eq!(rotate_bgra(2, 3, &src, 180, &mut dst), (2, 3));
+        assert_eq!(&dst[0..4], &[1, 2, 100, 255]);
+        assert_eq!(&dst[5 * 4..6 * 4], &[0, 0, 100, 255]);
+
+        // 270 deg CW: 3x2. (1,0) -> (0,0), (0,0) -> (0,1), (0,2) -> (2,1).
+        assert_eq!(rotate_bgra(2, 3, &src, 270, &mut dst), (3, 2));
+        assert_eq!(&dst[0..4], &[1, 0, 100, 255]);
+        assert_eq!(&dst[3 * 4..4 * 4], &[0, 0, 100, 255]);
+        assert_eq!(&dst[(3 + 2) * 4..(3 + 3) * 4], &[0, 2, 100, 255]);
+    }
+
+    #[test]
+    fn record_rotated_90_cw_produces_landscape_mp4() {
+        assert!(is_available());
+        let dir = TempDir::new("rotated-90");
+        let cfg = VideoConfig {
+            width: 120,
+            height: 160,
+            fps: 30,
+            quality: VideoQuality::Medium,
+            record_audio: false,
+            rotation_cw: 90,
+            output_dir: dir.path().to_path_buf(),
+        };
+        let rec = Recorder::start(cfg).expect("start rotated recorder");
+        let frame = solid_bgra_frame(120, 160, 50, 120, 210);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rec.status().frames < 8 && Instant::now() < deadline {
+            rec.push_frame(120, 160, &frame);
+            thread::sleep(Duration::from_millis(35));
+        }
+        let saved = rec.stop().expect("stop rotated recorder");
+        let probe = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "default=noprint_wrappers=1",
+            ])
+            .arg(&saved.path)
+            .output()
+            .expect("ffprobe");
+        assert!(probe.status.success());
+        let out = String::from_utf8_lossy(&probe.stdout);
+        assert!(out.contains("width=160"), "expected 160x120: {out}");
+        assert!(out.contains("height=120"), "expected 160x120: {out}");
+        if let Some(t) = thumbnail_cache_path(&saved.path) {
+            let _ = fs::remove_file(t);
+        }
     }
 }

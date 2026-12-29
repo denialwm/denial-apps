@@ -28,11 +28,12 @@ use denial_look::{
 use denial_look_gpui::{Icon, chip, color, icon, island, solid};
 use futures_lite::StreamExt;
 use gpui::{
-    App, AsyncApp, AsyncWindowContext, ClickEvent, Context, DispatchPhase, Entity, FocusHandle,
-    Focusable, Font, FontWeight, HitboxBehavior, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, RenderImage, SharedString,
-    Stateful, Subscription, Task, TouchDragEvent, TouchPhase, Transformation, WeakEntity, Window,
-    actions, canvas, div, img, prelude::*, px, radians, relative,
+    AnyElement, App, AsyncApp, AsyncWindowContext, ClickEvent, Context, DispatchPhase, Entity,
+    FocusHandle, Focusable, Font, FontWeight, HitboxBehavior, Hsla, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, RenderImage,
+    SharedString, Stateful, Subscription, Task, TextAlign, TextRun, TouchDragEvent, TouchPhase,
+    Transformation, WeakEntity, Window, WindowOrientationLock, actions, canvas, div, img, point,
+    prelude::*, px, radians, relative,
 };
 
 use crate::analysis::{AnalysisConfig, AnalysisTx, FrameAnalysis};
@@ -42,6 +43,7 @@ use crate::inhibit::WakeLock;
 use crate::level::{self, LevelReading};
 use crate::library::{self, Loaded, Request};
 use crate::location::{GpsStatus, LocationController};
+use crate::orientation::{self, DeviceOrientation};
 use crate::prefs::{
     self, CaptureModeChoice, FlashChoice, Prefs, VideoQuality as PrefsVideoQuality, VolumeAction,
 };
@@ -210,6 +212,12 @@ pub struct Camera {
     location: LocationController,
     gps_status: GpsStatus,
     level_active: Arc<AtomicBool>,
+    orientation_active: Arc<AtomicBool>,
+    device_orientation: DeviceOrientation,
+    /// Animated UI counter-rotation in degrees for icons and compact labels.
+    ui_turn_from: f32,
+    ui_turn_to: f32,
+    ui_turn_tween: Option<Tween>,
     analysis_tx: AnalysisTx,
     wake_lock: Option<WakeLock>,
     _wake_lock: Option<Task<()>>,
@@ -278,6 +286,8 @@ pub struct Camera {
     _location_status: Task<()>,
     _level_driver: Task<()>,
     _level_ui: Task<()>,
+    _orientation_driver: Task<()>,
+    _orientation_ui: Task<()>,
     _analysis_ui: Task<()>,
     _video_probe: Task<()>,
     _visibility: Subscription,
@@ -423,6 +433,23 @@ impl Camera {
             }
         });
 
+        let orientation_active = Arc::new(AtomicBool::new(true));
+        let (orientation_tx, orientation_rx) = async_channel::bounded::<DeviceOrientation>(4);
+        let orientation_flag = orientation_active.clone();
+        let _orientation_driver = cx.background_spawn(async move {
+            orientation::follow(orientation_flag, orientation_tx).await;
+        });
+        let _orientation_ui = cx.spawn(async move |this, cx| {
+            while let Ok(orient) = orientation_rx.recv().await {
+                if this
+                    .update(cx, |view, cx| view.set_device_orientation(orient, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+
         analysis_tx.set_config(AnalysisConfig {
             histogram: prefs.show_histogram,
             zebra: prefs.show_zebra,
@@ -489,6 +516,11 @@ impl Camera {
             location,
             gps_status: GpsStatus::Off,
             level_active,
+            orientation_active,
+            device_orientation: DeviceOrientation::Normal,
+            ui_turn_from: 0.0,
+            ui_turn_to: 0.0,
+            ui_turn_tween: None,
             analysis_tx,
             wake_lock: None,
             _wake_lock: None,
@@ -549,6 +581,8 @@ impl Camera {
             _location_status,
             _level_driver,
             _level_ui,
+            _orientation_driver,
+            _orientation_ui,
             _analysis_ui,
             _video_probe,
             // Denial suspends a window no one can see; the camera closes
@@ -559,9 +593,50 @@ impl Camera {
                 this.sync_wake_lock(cx);
             }),
         };
+        camera.sync_orientation_lock(window);
         camera.send_capture();
         camera.sync_wake_lock(cx);
         camera
+    }
+
+    /// Keeps the Wayland surface locked to natural portrait on the viewfinder
+    /// so rotating the phone rotates labels in place without collapsing the
+    /// preview, while letting the in-app Viewer and Grid rotate freely.
+    fn sync_orientation_lock(&self, window: &mut Window) {
+        let lock = match self.screen {
+            Screen::Camera => WindowOrientationLock::Natural,
+            Screen::Viewer | Screen::Grid => WindowOrientationLock::Any,
+        };
+        window.set_orientation_lock(lock);
+    }
+
+    fn set_device_orientation(&mut self, next: DeviceOrientation, cx: &mut Context<Self>) {
+        if self.device_orientation == next {
+            return;
+        }
+        let now = Instant::now();
+        let current = self.ui_angle_deg(now);
+        let target = current + orientation::short_way(next.ui_angle_deg() - current);
+        self.device_orientation = next;
+        self.ui_turn_from = current;
+        self.ui_turn_to = target;
+        self.ui_turn_tween = Some(self.look.tween(motion::SLIDE));
+        let _ = self
+            .commands
+            .try_send(Command::SetDeviceTurn(next.device_turn()));
+        self.hud
+            .update(cx, |hud, cx| hud.set_orientation_angle(current, cx));
+        cx.notify();
+    }
+
+    fn ui_angle_deg(&self, now: Instant) -> f32 {
+        match self.ui_turn_tween {
+            Some(tween) if tween.running(now) => {
+                let t = decelerate(tween.progress(now));
+                self.ui_turn_from + (self.ui_turn_to - self.ui_turn_from) * t
+            }
+            _ => self.ui_turn_to,
+        }
     }
 
     /// Follows whether the phone is locked; what cannot be read is locked.
@@ -656,6 +731,7 @@ impl Camera {
         self.asked_screens.clear();
         self.asked_full = None;
         self.regroup();
+        self.sync_orientation_lock(window);
         self.sync_camera();
         self.sync_wake_lock(cx);
         cx.notify();
@@ -684,11 +760,13 @@ impl Camera {
                     self.screen = Screen::Viewer;
                     self.viewer = Viewer::at(index, place.from_grid);
                 }
+                self.sync_orientation_lock(window);
                 self.sync_camera();
                 self.sync_wake_lock(cx);
             }
             (Screen::Viewer, _) => self.viewer.index = index(shown).unwrap_or(0),
             _ => {
+                self.sync_orientation_lock(window);
                 self.sync_camera();
                 self.sync_wake_lock(cx);
             }
@@ -981,6 +1059,7 @@ impl Camera {
         }
         self.level_active
             .store(on_camera && self.prefs.show_level, Ordering::Relaxed);
+        self.orientation_active.store(on_camera, Ordering::Relaxed);
         // Lock-screen security: GPS is STRICTLY forbidden while locked.
         let allow_gps = on_camera && self.prefs.geotag && !self.photos.locked();
         self.location.set_enabled(allow_gps);
@@ -1101,7 +1180,7 @@ impl Camera {
             .try_send(Command::SetCapture(self.capture_config(false)));
     }
 
-    fn go(&mut self, screen: Screen, cx: &mut Context<Self>) {
+    fn go(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         if screen != Screen::Camera {
             self.cancel_capture_sequence();
             self.settings_open = false;
@@ -1110,6 +1189,7 @@ impl Camera {
         }
         self.screen = screen;
         self.entered = Some(self.look.tween(motion::IN));
+        self.sync_orientation_lock(window);
         self.sync_camera();
         self.sync_wake_lock(cx);
         cx.notify();
@@ -1293,6 +1373,7 @@ impl Camera {
             fps: self.prefs.video_fps,
             quality: to_video_quality(self.prefs.video_quality),
             record_audio: self.prefs.video_audio,
+            rotation_cw: self.device_orientation.device_turn(),
         };
         if self.commands.try_send(cmd).is_ok() {
             self.haptics.record_start();
@@ -1514,11 +1595,15 @@ impl Camera {
         if self.capturing || !matches!(self.state, State::Live) {
             return;
         }
-        let size = self.prefs.aspect.target_size(
-            self.sensor_width,
-            self.sensor_height,
-            self.prefs.resolution,
-        );
+        let (shot_w, shot_h) = if self.device_orientation.is_landscape() {
+            (self.sensor_height, self.sensor_width)
+        } else {
+            (self.sensor_width, self.sensor_height)
+        };
+        let size = self
+            .prefs
+            .aspect
+            .target_size(shot_w, shot_h, self.prefs.resolution);
         let req = ShootRequest {
             size,
             save_dng: self.prefs.save_raw_dng,
@@ -1938,7 +2023,7 @@ impl Camera {
                 }
             }
             Screen::Viewer => self.viewer_back(window, cx),
-            Screen::Grid => self.go(Screen::Camera, cx),
+            Screen::Grid => self.go(Screen::Camera, window, cx),
         }
     }
 
@@ -2002,38 +2087,14 @@ impl Camera {
         }
     }
 
-    /// Bottom reserve height below the preview: gesture inset, shutter row,
-    /// mode strip, notice room, and the Pro drawer when Pro mode is active.
-    fn controls_reserve(&self) -> f32 {
-        let pro_room = if self.mode == CameraMode::Pro {
-            PRO_DRAWER_HEIGHT + INSET
-        } else {
-            0.0
-        };
-        GESTURE_INSET + SHUTTER + 16.0 + MODE_STRIP_HEIGHT + CHIP_ROOM + pro_room
-    }
-
-    /// The preview's place: centred in the window, as wide as the window
-    /// allows, in the chosen aspect ratio, leaving room for the top pill
-    /// above and the controls below.
-    fn preview_bounds(&self, width: f32, height: f32) -> (f32, f32, f32, f32) {
-        let aspect = self.prefs.aspect.preview_aspect(self.aspect);
-        let above = self.status_top + 2.0 * INSET + BAR;
-        let below = self.controls_reserve();
-        let room = (height - above - below).max(0.0);
-        let mut preview_width = (width - 2.0 * INSET).max(1.0);
-        let mut preview_height = preview_width * aspect;
-        if preview_height > room {
-            preview_height = room;
-            preview_width = (preview_height / aspect).max(1.0);
-        }
-        let max_top = (height - below - preview_height).max(above);
-        let top = ((height - preview_height) / 2.0).clamp(above, max_top);
-        (
-            (width - preview_width) / 2.0,
-            top,
-            preview_width,
-            preview_height,
+    fn camera_layout(&self, width: f32, height: f32) -> CameraLayout {
+        let preview_aspect = self.prefs.aspect.preview_aspect(self.aspect);
+        compute_layout(
+            width,
+            height,
+            self.status_top,
+            preview_aspect,
+            self.mode == CameraMode::Pro,
         )
     }
 
@@ -2053,6 +2114,7 @@ impl Camera {
                     running(&self.flash)
                         || running(&self.turn)
                         || running(&self.arrival)
+                        || running(&self.ui_turn_tween)
                         || self.developing > 0
                         || mark_fading
                 }
@@ -2076,7 +2138,13 @@ impl Camera {
             .active(move |control| control.bg(pressed))
     }
 
-    fn top_bar(&self, top: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn top_bar(
+        &self,
+        pos: f32,
+        landscape: bool,
+        angle_rad: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let look = &self.look;
         let tint = |on: bool| {
             solid(if on {
@@ -2087,18 +2155,20 @@ impl Camera {
         };
         let pressed = solid(look.palette.control);
         let button = |id: &'static str| {
-            div()
+            let b = div()
                 .id(id)
-                .h_full()
-                .min_w(px(BAR - 2.0))
-                .px(px(8.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(4.))
+                .gap(px(2.))
                 .rounded_full()
                 .cursor_pointer()
-                .active(move |button| button.bg(pressed))
+                .active(move |button| button.bg(pressed));
+            if landscape {
+                b.w_full().min_h(px(BAR - 2.0)).py(px(4.))
+            } else {
+                b.h_full().min_w(px(BAR - 2.0)).px(px(6.))
+            }
         };
 
         let flash_icon = match self.prefs.flash {
@@ -2115,44 +2185,60 @@ impl Camera {
         };
         let flash_on = self.prefs.flash != FlashChoice::Off;
         let flash = button("flash")
-            .child(icon(flash_icon, px(19.), tint(flash_on)))
+            .child(rotated_icon(flash_icon, px(19.), tint(flash_on), angle_rad))
             .on_click(cx.listener(|this, _, _, cx| this.cycle_flash(cx)));
 
         let timer_on = self.prefs.timer > 0;
         let timer = button("timer")
             .when(self.recording.is_some(), |b| b.opacity(0.4))
-            .child(icon(Icon::Timer, px(19.), tint(timer_on)))
+            .child(rotated_icon(
+                Icon::Timer,
+                px(if timer_on { 17. } else { 19. }),
+                tint(timer_on),
+                angle_rad,
+            ))
             .when(timer_on, |button| {
-                button
-                    .text_color(tint(true))
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(fill(
-                        "{seconds} s",
-                        &[("seconds", &self.prefs.timer.to_string())],
-                    ))
+                button.child(rotated_label(
+                    fill("{seconds} s", &[("seconds", &self.prefs.timer.to_string())]),
+                    self.font.clone(),
+                    12.0,
+                    FontWeight::SEMIBOLD,
+                    tint(true),
+                    angle_rad,
+                    30.0,
+                    30.0,
+                ))
             })
             .on_click(cx.listener(|this, _, _, cx| this.cycle_timer(cx)));
 
         let aspect_non_default = self.prefs.aspect != prefs::AspectRatio::Sensor;
         let aspect = button("aspect")
             .when(self.recording.is_some(), |b| b.opacity(0.4))
-            .text_size(px(13.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(tint(aspect_non_default))
-            .child(self.prefs.aspect.label_key())
+            .child(rotated_label(
+                self.prefs.aspect.label_key(),
+                self.font.clone(),
+                12.5,
+                FontWeight::SEMIBOLD,
+                tint(aspect_non_default),
+                angle_rad,
+                36.0,
+                36.0,
+            ))
             .on_click(cx.listener(|this, _, _, cx| this.cycle_aspect(cx)));
 
         let mode_btn = if self.mode == CameraMode::Video {
             let high_fps = self.prefs.video_fps == 60;
             button("video-fps")
                 .when(self.recording.is_some(), |b| b.opacity(0.4))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tint(high_fps))
-                .child(fill(
-                    "{fps} fps",
-                    &[("fps", &self.prefs.video_fps.to_string())],
+                .child(rotated_label(
+                    fill("{fps} fps", &[("fps", &self.prefs.video_fps.to_string())]),
+                    self.font.clone(),
+                    11.0,
+                    FontWeight::SEMIBOLD,
+                    tint(high_fps),
+                    angle_rad,
+                    38.0,
+                    38.0,
                 ))
                 .on_click(cx.listener(|this, _, _, cx| this.cycle_capture_or_fps(cx)))
         } else {
@@ -2164,20 +2250,30 @@ impl Camera {
                 CaptureModeChoice::ExpoBracket => (None, Some(tr("AEB")), true),
             };
             button("capture-mode")
-                .children(glyph.map(|g| icon(g, px(19.), tint(lit))))
+                .children(glyph.map(|g| rotated_icon(g, px(19.), tint(lit), angle_rad)))
                 .children(text.map(|label| {
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(tint(lit))
-                        .child(label)
+                    rotated_label(
+                        label,
+                        self.font.clone(),
+                        12.0,
+                        FontWeight::SEMIBOLD,
+                        tint(lit),
+                        angle_rad,
+                        36.0,
+                        36.0,
+                    )
                 }))
                 .on_click(cx.listener(|this, _, _, cx| this.cycle_capture_or_fps(cx)))
         };
 
         let settings_btn = button("settings")
             .when(self.recording.is_some(), |b| b.opacity(0.4))
-            .child(icon(Icon::Settings, px(19.), tint(self.settings_open)))
+            .child(rotated_icon(
+                Icon::Settings,
+                px(19.),
+                tint(self.settings_open),
+                angle_rad,
+            ))
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.recording.is_some() {
                     return;
@@ -2188,33 +2284,61 @@ impl Camera {
                 cx.notify();
             }));
 
-        div()
-            .absolute()
-            .top(px(top))
-            .left_0()
-            .right_0()
-            .h(px(BAR))
-            .flex()
-            .justify_center()
-            .child(
-                island(look)
-                    .h_full()
-                    .rounded_full()
-                    .p(px(2.))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(flash)
-                    .child(timer)
-                    .child(aspect)
-                    .child(mode_btn)
-                    .child(settings_btn),
-            )
+        if landscape {
+            div()
+                .absolute()
+                .left(px(pos))
+                .top(px(self.status_top + INSET))
+                .bottom(px(INSET))
+                .w(px(BAR))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .child(
+                    island(look)
+                        .w_full()
+                        .rounded_full()
+                        .p(px(2.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(flash)
+                        .child(timer)
+                        .child(aspect)
+                        .child(mode_btn)
+                        .child(settings_btn),
+                )
+        } else {
+            div()
+                .absolute()
+                .top(px(pos))
+                .left_0()
+                .right_0()
+                .h(px(BAR))
+                .flex()
+                .justify_center()
+                .child(
+                    island(look)
+                        .h_full()
+                        .rounded_full()
+                        .p(px(2.))
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(flash)
+                        .child(timer)
+                        .child(aspect)
+                        .child(mode_btn)
+                        .child(settings_btn),
+                )
+        }
     }
 
     fn preview(
         &self,
         bounds: (f32, f32, f32, f32),
+        angle_rad: f32,
         now: Instant,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -2353,11 +2477,16 @@ impl Camera {
                 .max(1.0) as u32;
             area = area.child(
                 layer().flex().items_center().justify_center().child(
-                    div()
-                        .text_size(px(120.))
-                        .font_weight(FontWeight::LIGHT)
-                        .text_color(solid(0xffffff))
-                        .child(format!("{left_sec}")),
+                    rotated_label(
+                        format!("{left_sec}"),
+                        self.font.clone(),
+                        120.0,
+                        FontWeight::LIGHT,
+                        solid(0xffffff),
+                        angle_rad,
+                        160.0,
+                        160.0,
+                    ),
                 ),
             );
         }
@@ -2386,7 +2515,7 @@ impl Camera {
         if self.zoom_slider_open {
             area = area.child(self.zoom_slider(cx));
         }
-        area.child(self.lens_buttons(cx))
+        area.child(self.lens_buttons(angle_rad, cx))
     }
 
     fn zoom_slider(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2553,7 +2682,7 @@ impl Camera {
     /// The lenses on the preview, on glass over the picture: .6, 1 and 2
     /// with an ultrawide, plus a live readout chip when pinched or slid
     /// between stops. Tapping the active stop toggles the continuous zoom slider.
-    fn lens_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn lens_buttons(&self, angle_rad: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let look = &self.look;
         let lenses = self.lenses();
         let total = self.total_zoom();
@@ -2567,11 +2696,14 @@ impl Camera {
             .map(|(index, (id, crop, zoom))| {
                 let chosen =
                     self.camera.as_deref() == Some(id.as_str()) && (crop - self.zoom).abs() < 0.05;
+                let ink = solid(if chosen {
+                    look.accent
+                } else {
+                    look.palette.foreground
+                });
                 div()
                     .id(("lens", index))
-                    .h(px(ZOOM))
-                    .min_w(px(ZOOM))
-                    .px(px(6.))
+                    .size(px(ZOOM))
                     .rounded_full()
                     .flex()
                     .items_center()
@@ -2580,14 +2712,16 @@ impl Camera {
                     .when(chosen, |button| {
                         button.bg(color(look.palette.glass, ZOOM_TINT + 0.12))
                     })
-                    .text_size(px(if chosen { 13. } else { 12. }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(solid(if chosen {
-                        look.accent
-                    } else {
-                        look.palette.foreground
-                    }))
-                    .child(zoom_label(zoom, chosen))
+                    .child(rotated_label(
+                        zoom_label(zoom, chosen),
+                        self.font.clone(),
+                        if chosen { 13.0 } else { 12.0 },
+                        FontWeight::SEMIBOLD,
+                        ink,
+                        angle_rad,
+                        ZOOM,
+                        ZOOM,
+                    ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         let already = this.camera.as_deref() == Some(id.as_str())
@@ -2606,18 +2740,23 @@ impl Camera {
             div()
                 .id("lens-live-zoom")
                 .h(px(ZOOM))
-                .min_w(px(ZOOM + 8.))
-                .px(px(8.))
+                .min_w(px(ZOOM + 4.))
                 .rounded_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
                 .bg(color(look.palette.glass, ZOOM_TINT + 0.16))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(solid(look.accent))
-                .child(zoom_label(total, true))
+                .child(rotated_label(
+                    zoom_label(total, true),
+                    self.font.clone(),
+                    12.0,
+                    FontWeight::SEMIBOLD,
+                    solid(look.accent),
+                    angle_rad,
+                    ZOOM + 4.0,
+                    ZOOM,
+                ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.zoom_slider_open = !this.zoom_slider_open;
@@ -2648,7 +2787,7 @@ impl Camera {
             )
     }
 
-    fn mode_strip(&self, top: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn mode_strip(&self, left: f32, right: f32, top: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let look = &self.look;
         let modes = [
             (CameraMode::Photo, tr("Photo")),
@@ -2659,8 +2798,8 @@ impl Camera {
         div()
             .absolute()
             .top(px(top))
-            .left_0()
-            .right_0()
+            .left(px(left))
+            .right(px(right))
             .h(px(MODE_STRIP_HEIGHT))
             .flex()
             .items_center()
@@ -2710,8 +2849,16 @@ impl Camera {
     }
 
     /// The last photo / pause button, the shutter / record button, and the
-    /// camera switch / video snapshot button, centred under the mode strip.
-    fn controls(&self, room: (f32, f32), now: Instant, cx: &mut Context<Self>) -> impl IntoElement {
+    /// camera switch / video snapshot button, centred under the mode strip
+    /// (or stacked vertically on the right edge in a cramped landscape window).
+    fn controls(
+        &self,
+        room: (f32, f32),
+        landscape: bool,
+        angle_rad: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let look = &self.look;
         let foreground = look.palette.foreground;
         let ready = matches!(self.state, State::Live) && !self.capturing;
@@ -2726,7 +2873,12 @@ impl Camera {
             };
             Some(
                 self.round("video-pause", SIDE)
-                    .child(icon(pause_icon, px(ICON), solid(foreground)))
+                    .child(rotated_icon(
+                        pause_icon,
+                        px(ICON),
+                        solid(foreground),
+                        angle_rad,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_video_pause(cx))),
             )
         } else {
@@ -2770,7 +2922,12 @@ impl Camera {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .child(icon(Icon::Play, px(18.), solid(0xffffff))),
+                                        .child(rotated_icon(
+                                            Icon::Play,
+                                            px(18.),
+                                            solid(0xffffff),
+                                            angle_rad,
+                                        )),
                                 )
                             })
                             .when(self.developing > 0, |frame| {
@@ -2815,16 +2972,24 @@ impl Camera {
             .then(|| {
                 div()
                     .absolute()
-                    .top(-px(10.))
-                    .right(-px(14.))
-                    .px(px(5.))
-                    .py(px(1.))
+                    .top(-px(8.))
+                    .right(-px(8.))
+                    .size(px(26.))
                     .rounded_full()
                     .bg(solid(look.accent))
-                    .text_size(px(9.5))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(solid(0x000000))
-                    .child(tr("RAW"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(rotated_label(
+                        tr("RAW"),
+                        self.font.clone(),
+                        9.0,
+                        FontWeight::BOLD,
+                        solid(0x000000),
+                        angle_rad,
+                        26.0,
+                        26.0,
+                    ))
             });
 
         let shutter = div()
@@ -2864,7 +3029,12 @@ impl Camera {
             };
             self.round("video-snapshot", SIDE)
                 .relative()
-                .child(icon(Icon::Camera, px(ICON), solid(foreground)))
+                .child(rotated_icon(
+                    Icon::Camera,
+                    px(ICON),
+                    solid(foreground),
+                    angle_rad,
+                ))
                 .child(
                     div()
                         .absolute()
@@ -2878,7 +3048,12 @@ impl Camera {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(mic_icon, px(11.), solid(mic_tint))),
+                        .child(rotated_icon(
+                            mic_icon,
+                            px(11.),
+                            solid(mic_tint),
+                            angle_rad,
+                        )),
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.snapshot_video(cx)))
         } else {
@@ -2886,27 +3061,51 @@ impl Camera {
             self.round("flip", SIDE)
                 .child(
                     icon(Icon::Flip, px(ICON), solid(foreground)).with_transformation(
-                        Transformation::rotate(radians(std::f32::consts::PI * turn)),
+                        Transformation::rotate(radians(std::f32::consts::PI * turn + angle_rad)),
                     ),
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.switch(cx)))
         };
 
-        let (top, bottom) = room;
-        let side = |child: Option<Stateful<gpui::Div>>| {
-            div().flex_1().flex().justify_center().children(child)
-        };
-        div()
-            .absolute()
-            .left(px(INSET))
-            .right(px(INSET))
-            .top(px(top))
-            .h(px((bottom - top).max(SHUTTER)))
-            .flex()
-            .items_center()
-            .child(side(left_control))
-            .child(shutter)
-            .child(side(Some(right_control)))
+        if landscape {
+            let (left, right) = room;
+            let side = |child: Option<Stateful<gpui::Div>>| {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(child)
+            };
+            div()
+                .absolute()
+                .left(px(left))
+                .w(px((right - left).max(SHUTTER)))
+                .top(px(self.status_top + INSET))
+                .bottom(px(INSET))
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(side(Some(right_control)))
+                .child(shutter)
+                .child(side(left_control))
+        } else {
+            let (top, bottom) = room;
+            let side = |child: Option<Stateful<gpui::Div>>| {
+                div().flex_1().flex().justify_center().children(child)
+            };
+            div()
+                .absolute()
+                .left(px(INSET))
+                .right(px(INSET))
+                .top(px(top))
+                .h(px((bottom - top).max(SHUTTER)))
+                .flex()
+                .items_center()
+                .child(side(left_control))
+                .child(shutter)
+                .child(side(Some(right_control)))
+        }
     }
 
     /// A turning arc over the last photo while photos are developed.
@@ -2929,7 +3128,7 @@ impl Camera {
 
     /// A chip a gutter under the preview: active bracket/repeat progress,
     /// what was just done, or that photos are developing.
-    fn notice(&self, top: f32, now: Instant) -> Option<impl IntoElement> {
+    fn notice(&self, left: f32, right: f32, top: f32, now: Instant) -> Option<impl IntoElement> {
         let text: SharedString = if let Some(bracket) = &self.bracket {
             fill(
                 "Bracket {index} of {total}",
@@ -2964,9 +3163,9 @@ impl Camera {
         Some(
             div()
                 .absolute()
-                .top(px(top + 3.0))
-                .left_0()
-                .right_0()
+                .top(px(top))
+                .left(px(left))
+                .right(px(right))
                 .flex()
                 .justify_center()
                 .child(
@@ -2984,25 +3183,39 @@ impl Camera {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let size = window.viewport_size();
-        let height = f32::from(size.height);
-        let bounds = self.preview_bounds(f32::from(size.width), height);
-        let below = bounds.1 + bounds.3;
-        let bar_top = ((bounds.1 - self.status_top - BAR) / 2.0 + self.status_top)
-            .max(self.status_top + INSET);
+        let layout = self.camera_layout(f32::from(size.width), f32::from(size.height));
+        // When the window itself is already landscape (e.g. desktop, split
+        // screen, or older compositor), keep labels upright relative to the
+        // window rather than double-rotating them.
+        let angle_rad = if layout.landscape {
+            0.0
+        } else {
+            self.ui_angle_deg(now).to_radians()
+        };
 
-        let bottom_edge = height - GESTURE_INSET;
-        let shutter_top = (bottom_edge - SHUTTER - 12.0).max(below);
-        let mode_top = (shutter_top - MODE_STRIP_HEIGHT - 6.0).max(below);
-        let pro_top = (mode_top - PRO_DRAWER_HEIGHT - INSET).max(below + 4.0);
-
-        let top_bar = self.top_bar(bar_top, cx).into_any_element();
-        let preview = self.preview(bounds, now, cx).into_any_element();
-        let notice = self.notice(below, now).map(IntoElement::into_any_element);
-        let pro_drawer =
-            (self.mode == CameraMode::Pro).then(|| self.pro_drawer(pro_top, cx).into_any_element());
-        let mode_strip = self.mode_strip(mode_top, cx).into_any_element();
+        let top_bar = self
+            .top_bar(layout.top_bar_pos, layout.landscape, angle_rad, cx)
+            .into_any_element();
+        let preview = self
+            .preview(layout.preview, angle_rad, now, cx)
+            .into_any_element();
+        let notice = self
+            .notice(
+                layout.notice_pos.0,
+                layout.notice_pos.1,
+                layout.notice_pos.2,
+                now,
+            )
+            .map(IntoElement::into_any_element);
+        let pro_drawer = (self.mode == CameraMode::Pro).then(|| {
+            self.pro_drawer(layout.pro_pos.0, layout.pro_pos.1, layout.pro_pos.2, cx)
+                .into_any_element()
+        });
+        let mode_strip = self
+            .mode_strip(layout.mode_pos.0, layout.mode_pos.1, layout.mode_pos.2, cx)
+            .into_any_element();
         let controls = self
-            .controls((shutter_top, bottom_edge), now, cx)
+            .controls(layout.controls_range, layout.landscape, angle_rad, now, cx)
             .into_any_element();
 
         let settings_overlay = self.settings_open.then(|| {
@@ -3034,6 +3247,186 @@ impl Camera {
             )
             .children(settings_overlay)
     }
+}
+
+/// Minimum vertical room required for the portrait layout before switching to
+/// the horizontal side-rail fallback (split screen, desktop resize, or a
+/// compositor without per-surface orientation lock).
+const MIN_PORTRAIT_PREVIEW_ROOM: f32 = 180.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CameraLayout {
+    landscape: bool,
+    preview: (f32, f32, f32, f32),
+    /// Top inset in portrait, left inset in landscape.
+    top_bar_pos: f32,
+    /// `(top, bottom)` in portrait, `(left, right)` in landscape.
+    controls_range: (f32, f32),
+    /// `(left, right, top)` inset rectangle for the mode strip.
+    mode_pos: (f32, f32, f32),
+    /// `(left, right, top)` inset rectangle for the Pro drawer.
+    pro_pos: (f32, f32, f32),
+    /// `(left, right, top)` inset rectangle for status/progress chips.
+    notice_pos: (f32, f32, f32),
+}
+
+fn portrait_controls_reserve(is_pro: bool) -> f32 {
+    let pro_room = if is_pro {
+        PRO_DRAWER_HEIGHT + INSET
+    } else {
+        0.0
+    };
+    GESTURE_INSET + SHUTTER + 16.0 + MODE_STRIP_HEIGHT + CHIP_ROOM + pro_room
+}
+
+fn compute_layout(
+    width: f32,
+    height: f32,
+    status_top: f32,
+    preview_aspect: f32,
+    is_pro: bool,
+) -> CameraLayout {
+    let aspect = preview_aspect.max(0.1);
+    let above = status_top + 2.0 * INSET + BAR;
+    let below = portrait_controls_reserve(is_pro);
+    let portrait_room = height - above - below;
+
+    if width > height && portrait_room < MIN_PORTRAIT_PREVIEW_ROOM {
+        let left_rail = INSET + BAR + INSET;
+        let right_rail = INSET + SHUTTER + INSET;
+        let center_w = (width - left_rail - right_rail).max(1.0);
+        let top_pad = status_top + INSET;
+        let bottom_pad = INSET;
+        let mode_top = (height - bottom_pad - MODE_STRIP_HEIGHT).max(top_pad);
+        let pro_top = (mode_top - PRO_DRAWER_HEIGHT - 6.0).max(top_pad);
+        let center_bottom = if is_pro { pro_top - 6.0 } else { mode_top - 6.0 };
+        let avail_h = (center_bottom - top_pad).max(1.0);
+
+        let mut preview_h = avail_h;
+        let mut preview_w = (preview_h / aspect).max(1.0);
+        if preview_w > center_w {
+            preview_w = center_w;
+            preview_h = (preview_w * aspect).max(1.0);
+        }
+        let preview_x = left_rail + (center_w - preview_w) / 2.0;
+        let preview_y = top_pad + (avail_h - preview_h) / 2.0;
+
+        CameraLayout {
+            landscape: true,
+            preview: (preview_x, preview_y, preview_w, preview_h),
+            top_bar_pos: INSET,
+            controls_range: (width - right_rail + INSET, width - INSET),
+            mode_pos: (left_rail, right_rail, mode_top),
+            pro_pos: (left_rail, right_rail, pro_top),
+            notice_pos: (left_rail, right_rail, top_pad + 6.0),
+        }
+    } else {
+        let room = portrait_room.max(0.0);
+        let mut preview_width = (width - 2.0 * INSET).max(1.0);
+        let mut preview_height = preview_width * aspect;
+        if preview_height > room {
+            preview_height = room;
+            preview_width = (preview_height / aspect).max(1.0);
+        }
+        let max_top = (height - below - preview_height).max(above);
+        let top = ((height - preview_height) / 2.0).clamp(above, max_top);
+        let preview = (
+            (width - preview_width) / 2.0,
+            top,
+            preview_width,
+            preview_height,
+        );
+        let below_y = preview.1 + preview.3;
+        let bar_top = ((preview.1 - status_top - BAR) / 2.0 + status_top).max(status_top + INSET);
+        let bottom_edge = height - GESTURE_INSET;
+        let shutter_top = (bottom_edge - SHUTTER - 12.0).max(below_y);
+        let mode_top = (shutter_top - MODE_STRIP_HEIGHT - 6.0).max(below_y);
+        let pro_top = (mode_top - PRO_DRAWER_HEIGHT - INSET).max(below_y + 4.0);
+
+        CameraLayout {
+            landscape: false,
+            preview,
+            top_bar_pos: bar_top,
+            controls_range: (shutter_top, bottom_edge),
+            mode_pos: (0.0, 0.0, mode_top),
+            pro_pos: (INSET, INSET, pro_top),
+            notice_pos: (0.0, 0.0, below_y + 3.0),
+        }
+    }
+}
+
+fn rotated_icon(glyph: Icon, size: Pixels, tint: Hsla, angle_rad: f32) -> impl IntoElement {
+    let el = icon(glyph, size, tint);
+    if angle_rad.abs() < 1e-4 {
+        el
+    } else {
+        el.with_transformation(Transformation::rotate(radians(angle_rad)))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rotated_label(
+    text: impl Into<SharedString>,
+    mut font: Font,
+    font_size: f32,
+    weight: FontWeight,
+    tint: Hsla,
+    angle_rad: f32,
+    box_w: f32,
+    box_h: f32,
+) -> AnyElement {
+    let text: SharedString = text.into();
+    font.weight = weight;
+    let line_height = px(font_size * 1.25);
+    let paint_text = text.clone();
+    let paint_font = font;
+    div()
+        .flex_none()
+        .w(px(box_w))
+        .h(px(box_h))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let run = TextRun {
+                        len: paint_text.len(),
+                        font: paint_font.clone(),
+                        color: tint,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped = window.text_system().shape_line(
+                        paint_text.clone(),
+                        px(font_size),
+                        &[run],
+                        None,
+                    );
+                    let center = bounds.center();
+                    let origin = point(
+                        center.x - shaped.width / 2.0,
+                        center.y - line_height / 2.0,
+                    );
+                    let transform = if angle_rad.abs() < 1e-4 {
+                        Transformation::default()
+                    } else {
+                        Transformation::rotate(radians(angle_rad))
+                    };
+                    let _ = shaped.paint_transformed(
+                        origin,
+                        line_height,
+                        TextAlign::Left,
+                        None,
+                        center,
+                        transform,
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
 }
 
 /// A zoom as a lens button shows it: ".6" and "2", and chosen "0.6×" and
@@ -3081,6 +3474,16 @@ impl Render for Camera {
                 }));
             }
         }
+        if let Some(tween) = self.ui_turn_tween {
+            let angle = self.ui_angle_deg(now);
+            if !tween.running(now) {
+                self.ui_turn_to = self.device_orientation.ui_angle_deg();
+                self.ui_turn_from = self.ui_turn_to;
+                self.ui_turn_tween = None;
+            }
+            self.hud
+                .update(cx, |hud, cx| hud.set_orientation_angle(angle, cx));
+        }
         if self.animating(now) {
             window.request_animation_frame();
         }
@@ -3108,5 +3511,49 @@ impl Render for Camera {
             .text_color(solid(self.look.palette.foreground))
             .line_height(relative(1.3))
             .child(div().size_full().opacity(entered).child(screen))
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn portrait_phone_uses_vertical_layout_with_full_preview() {
+        let layout = compute_layout(412.0, 915.0, 32.0, 4.0 / 3.0, false);
+        assert!(!layout.landscape);
+        assert!(layout.preview.2 > 380.0);
+        assert!(layout.preview.3 > 500.0);
+        assert!(layout.preview.1 >= 32.0 + 2.0 * INSET + BAR);
+        assert!(layout.preview.1 + layout.preview.3 <= layout.mode_pos.2);
+    }
+
+    #[test]
+    fn cramped_landscape_viewport_switches_to_side_rails_and_preserves_preview() {
+        for is_pro in [false, true] {
+            let layout = compute_layout(915.0, 412.0, 32.0, 4.0 / 3.0, is_pro);
+            assert!(layout.landscape, "expected landscape fallback (pro={is_pro})");
+            let (px, py, pw, ph) = layout.preview;
+            assert!(pw >= 140.0, "preview width collapsed: {pw} (pro={is_pro})");
+            assert!(ph >= 180.0, "preview height collapsed: {ph} (pro={is_pro})");
+            let left_rail = INSET + BAR + INSET;
+            let right_rail = INSET + SHUTTER + INSET;
+            assert!(px >= left_rail - 0.01);
+            assert!(px + pw <= 915.0 - right_rail + 0.01);
+            let bottom_limit = if is_pro {
+                layout.pro_pos.2
+            } else {
+                layout.mode_pos.2
+            };
+            assert!(py + ph <= bottom_limit + 0.01);
+        }
+    }
+
+    #[test]
+    fn tall_desktop_window_keeps_portrait_layout() {
+        let layout = compute_layout(1280.0, 720.0, 0.0, 4.0 / 3.0, false);
+        assert!(!layout.landscape);
+        assert!(layout.preview.2 > 300.0);
+        assert!(layout.preview.3 > 400.0);
     }
 }

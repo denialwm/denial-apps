@@ -325,14 +325,14 @@ impl Camera {
         self.viewer = Viewer::at(index, from_grid);
         self.viewer.grid_raw_gen = grid_raw_gen;
         self.viewer.grid_raw_scanned = grid_raw_scanned;
-        self.go(Screen::Viewer, cx);
+        self.go(Screen::Viewer, window, cx);
         self.keep_screens(window);
     }
 
-    pub(super) fn open_grid(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Today and Yesterday may have moved on since the photos changed.
         self.regroup();
-        self.go(Screen::Grid, cx);
+        self.go(Screen::Grid, window, cx);
         self.scan_grid_raw(cx);
     }
 
@@ -384,7 +384,7 @@ impl Camera {
         } else {
             Screen::Camera
         };
-        self.go(to, cx);
+        self.go(to, window, cx);
         self.keep_screens(window);
         if to == Screen::Grid && !self.viewer.grid_raw_scanned {
             self.scan_grid_raw(cx);
@@ -1112,9 +1112,9 @@ impl Camera {
                 .justify_around()
                 .child(
                     self.bar_button("all", Icon::Photos, look.palette.foreground)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
-                            this.open_grid(cx);
+                            this.open_grid(window, cx);
                         })),
                 )
                 .when(unlocked, |bar| {

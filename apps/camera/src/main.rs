@@ -7,6 +7,7 @@ mod inhibit;
 mod level;
 mod library;
 mod location;
+mod orientation;
 mod prefs;
 mod roll;
 mod session;

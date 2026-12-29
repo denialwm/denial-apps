@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use braun::client::{self, Info, Session};
-use braun::proto::{CaptureConfig, FocusMode, Reply, Request, Telemetry, WbMode};
+use braun::proto::{CaptureConfig, FocusMode, OrientationMode, Reply, Request, Telemetry, WbMode};
 use gpui::RenderImage;
 use image::{Frame, RgbImage, RgbaImage};
 
@@ -111,11 +111,16 @@ pub enum Command {
     SetFocusMode(FocusMode),
     /// Update capture configuration (e.g. flash/torch mode immediately).
     SetCapture(CaptureConfig),
+    /// Physical clockwise turn of the phone (`0`, `90`, `180`, `270`). Live
+    /// preview stays at the camera's natural mount orientation while captured
+    /// still photos and snapshots are saved upright for this turn.
+    SetDeviceTurn(u16),
     /// Start MP4 video recording from live preview frames.
     StartVideo {
         fps: u32,
         quality: VideoQuality,
         record_audio: bool,
+        rotation_cw: u16,
     },
     PauseVideo,
     ResumeVideo,
@@ -225,6 +230,8 @@ struct Engine {
     wb: WbMode,
     focus_mode: FocusMode,
     capture: CaptureConfig,
+    /// Physical clockwise turn of the phone (`0`, `90`, `180`, `270`).
+    device_turn: u16,
     shown: bool,
     /// The camera asked for and not failed since.
     open: Option<String>,
@@ -268,6 +275,7 @@ pub fn run(
         wb: WbMode::Auto,
         focus_mode: FocusMode::Auto,
         capture: CaptureConfig::default(),
+        device_turn: 0,
         shown: true,
         open: None,
         opened_size: None,
@@ -362,7 +370,14 @@ impl Engine {
         let wb = self.wb;
         let focus_mode = self.focus_mode;
         let capture = self.capture;
+        let device_turn = self.device_turn;
 
+        if !self.send(
+            &Request::SetOrientation(OrientationMode::FixedPreview { device_turn }),
+            &[],
+        ) {
+            return;
+        }
         if !self.send(&Request::Zoom(zoom), &[]) {
             return;
         }
@@ -477,12 +492,21 @@ impl Engine {
                 self.capture = config;
                 self.send(&Request::SetCapture(config), &[]);
             }
+            Command::SetDeviceTurn(turn) => {
+                let turn = OrientationMode::normalize_turn(turn);
+                self.device_turn = turn;
+                self.send(
+                    &Request::SetOrientation(OrientationMode::FixedPreview { device_turn: turn }),
+                    &[],
+                );
+            }
             Command::StartVideo {
                 fps,
                 quality,
                 record_audio,
+                rotation_cw,
             } => {
-                self.start_video(fps, quality, record_audio);
+                self.start_video(fps, quality, record_audio, rotation_cw);
             }
             Command::PauseVideo => {
                 if let Some(recorder) = &mut self.recorder {
@@ -520,7 +544,13 @@ impl Engine {
         }
     }
 
-    fn start_video(&mut self, fps: u32, quality: VideoQuality, record_audio: bool) {
+    fn start_video(
+        &mut self,
+        fps: u32,
+        quality: VideoQuality,
+        record_audio: bool,
+        rotation_cw: u16,
+    ) {
         if self.recorder.is_some() {
             return;
         }
@@ -553,6 +583,7 @@ impl Engine {
             fps,
             quality,
             record_audio,
+            rotation_cw,
             output_dir,
         };
         match Recorder::start(config) {
@@ -611,13 +642,14 @@ impl Engine {
         let width = *width;
         let height = *height;
         let bgra = bgra.clone();
+        let rotation_cw = self.device_turn;
         let quality = self.capture.jpeg_quality.clamp(50, 100);
         let at = Instant::now();
         let events = self.control_events.clone();
         let _ = std::thread::Builder::new()
             .name("video-snapshot".into())
             .spawn(
-                move || match save_bgra_snapshot(width, height, &bgra, quality) {
+                move || match save_bgra_snapshot(width, height, &bgra, rotation_cw, quality) {
                     Ok(path) => {
                         let _ = events.try_send(Event::Saved(path, at));
                     }
@@ -888,6 +920,7 @@ fn save_bgra_snapshot(
     width: u32,
     height: u32,
     bgra: &[u8],
+    rotation_cw: u16,
     jpeg_quality: u8,
 ) -> std::io::Result<PathBuf> {
     let needed = (width as usize)
@@ -897,11 +930,19 @@ fn save_bgra_snapshot(
     if bgra.len() < needed || width == 0 || height == 0 {
         return Err(std::io::Error::other("incomplete preview frame"));
     }
-    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
-    for px in bgra[..needed].chunks_exact(4) {
+    let mut rotated_buf = Vec::new();
+    let (out_w, out_h, pixels): (u32, u32, &[u8]) = if rotation_cw % 360 != 0 {
+        let (rw, rh) =
+            crate::video::rotate_bgra(width, height, &bgra[..needed], rotation_cw, &mut rotated_buf);
+        (rw, rh, &rotated_buf)
+    } else {
+        (width, height, &bgra[..needed])
+    };
+    let mut rgb = Vec::with_capacity((out_w as usize) * (out_h as usize) * 3);
+    for px in pixels.chunks_exact(4) {
         rgb.extend_from_slice(&[px[2], px[1], px[0]]);
     }
-    let img = RgbImage::from_raw(width, height, rgb)
+    let img = RgbImage::from_raw(out_w, out_h, rgb)
         .ok_or_else(|| std::io::Error::other("rgb image mismatch"))?;
     let path = photo_path().ok_or_else(|| std::io::Error::other("no home folder"))?;
     if let Some(parent) = path.parent() {

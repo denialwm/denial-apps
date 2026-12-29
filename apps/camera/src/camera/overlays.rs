@@ -19,8 +19,9 @@ use denial_look_gpui::{Icon, color, icon, solid};
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, FontFeatureTag, FontFeatures, FontWeight,
     HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    PathBuilder, Pixels, Point, Render, RenderImage, SharedString, TouchDragEvent, TouchPhase,
-    Window, canvas, div, fill as quad_fill, point, prelude::*, px, size,
+    PathBuilder, Pixels, Point, Render, RenderImage, SharedString, TextAlign, TextRun,
+    TouchDragEvent, TouchPhase, Transformation, Window, canvas, div, fill as quad_fill, point,
+    prelude::*, px, radians, size,
 };
 
 use crate::analysis::FrameAnalysis;
@@ -160,6 +161,7 @@ pub(super) struct LiveHud {
     show_histogram: bool,
     show_hud: bool,
     raw_dng: bool,
+    ui_angle_deg: f32,
     level: LevelReading,
     level_label: SharedString,
     analysis: Option<FrameAnalysis>,
@@ -176,12 +178,23 @@ impl LiveHud {
             show_histogram: false,
             show_hud: false,
             raw_dng: false,
+            ui_angle_deg: 0.0,
             level: LevelReading::default(),
             level_label: SharedString::from("0°"),
             analysis: None,
             telemetry: None,
             hud_display: HudDisplay::default(),
             recording: None,
+        }
+    }
+
+    pub(super) fn set_orientation_angle(&mut self, angle_deg: f32, cx: &mut Context<Self>) {
+        if (angle_deg - self.ui_angle_deg).abs() < 0.25 {
+            return;
+        }
+        self.ui_angle_deg = angle_deg;
+        if self.show_level && self.level.available {
+            cx.notify();
         }
     }
 
@@ -328,48 +341,33 @@ impl LiveHud {
         };
         let shadow_ink = color(0x000000, 0.42);
         let label = self.level_label.clone();
+        let ui_angle_rad = self.ui_angle_deg.to_radians();
 
         let dial = canvas(
             |_, _, _| {},
-            move |bounds, _, window, _| {
+            move |bounds, _, window, cx| {
                 let center = bounds.center();
                 if reading.is_flat {
                     paint_flat_level(center, reading, active_ink, ref_ink, shadow_ink, window);
                 } else {
-                    paint_horizon_level(center, reading, active_ink, ref_ink, shadow_ink, window);
+                    paint_horizon_level(
+                        center,
+                        reading,
+                        ui_angle_rad,
+                        &label,
+                        active_ink,
+                        ref_ink,
+                        shadow_ink,
+                        window,
+                        cx,
+                    );
                 }
             },
         )
         .absolute()
         .inset_0();
 
-        let mut layer = div().absolute().inset_0().child(dial);
-        if !reading.is_flat {
-            layer = layer.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .mt(px(40.))
-                            .px(px(7.))
-                            .py(px(2.))
-                            .rounded_full()
-                            .bg(color(0x000000, 0.52))
-                            .border(px(0.5))
-                            .border_color(color(0xffffff, 0.14))
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .font_features(tabular_nums())
-                            .text_color(active_ink)
-                            .child(label),
-                    ),
-            );
-        }
-        Some(layer.into_any_element())
+        Some(div().absolute().inset_0().child(dial).into_any_element())
     }
 
     fn render_histogram(&self) -> Option<AnyElement> {
@@ -1032,20 +1030,26 @@ fn paint_grid(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_horizon_level(
     center: Point<Pixels>,
     reading: LevelReading,
+    ui_angle_rad: f32,
+    label: &SharedString,
     active_ink: gpui::Hsla,
     ref_ink: gpui::Hsla,
     shadow_ink: gpui::Hsla,
     window: &mut Window,
+    cx: &mut App,
 ) {
-    // Stationary left and right reference wings.
+    let (ws, wc) = ui_angle_rad.sin_cos();
+    // Stationary left and right reference wings along the active orientation's
+    // horizontal axis.
     let mut wings_shadow = PathBuilder::stroke(px(3.5));
     let mut wings = PathBuilder::stroke(px(2.0));
-    for (x0, x1) in [(-72.0, -48.0), (48.0, 72.0)] {
-        let p0 = point(center.x + px(x0), center.y);
-        let p1 = point(center.x + px(x1), center.y);
+    for (d0, d1) in [(-72.0, -48.0), (48.0, 72.0)] {
+        let p0 = point(center.x + px(d0 * wc), center.y + px(d0 * ws));
+        let p1 = point(center.x + px(d1 * wc), center.y + px(d1 * ws));
         wings_shadow.move_to(p0);
         wings_shadow.line_to(p1);
         wings.move_to(p0);
@@ -1059,7 +1063,7 @@ fn paint_horizon_level(
     }
 
     // Rotating central horizon bar tilted counter to phone roll.
-    let angle = (-reading.offset_from_cardinal).to_radians();
+    let angle = ui_angle_rad + (-reading.offset_from_cardinal).to_radians();
     let (sin, cos) = angle.sin_cos();
     let half_len = 40.0;
     let left = point(center.x - px(half_len * cos), center.y - px(half_len * sin));
@@ -1078,6 +1082,52 @@ fn paint_horizon_level(
     if let Ok(path) = bar.build() {
         window.paint_path(path, active_ink);
     }
+
+    // Degree readout badge tucked below the level along the rotated down axis.
+    let badge_center = point(center.x - px(40.0 * ws), center.y + px(40.0 * wc));
+    let badge_dia = 34.0;
+    let badge_bounds = Bounds::new(
+        point(
+            badge_center.x - px(badge_dia / 2.0),
+            badge_center.y - px(badge_dia / 2.0),
+        ),
+        size(px(badge_dia), px(badge_dia)),
+    );
+    window.paint_quad(
+        quad_fill(badge_bounds, color(0x000000, 0.52))
+            .corner_radii(px(badge_dia / 2.0))
+            .border_widths(px(0.5))
+            .border_color(color(0xffffff, 0.14)),
+    );
+    let mut font = window.text_style().font();
+    font.weight = FontWeight::SEMIBOLD;
+    font.features = tabular_nums();
+    let run = TextRun {
+        len: label.len(),
+        font,
+        color: active_ink,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window
+        .text_system()
+        .shape_line(label.clone(), px(11.0), &[run], None);
+    let line_height = px(14.0);
+    let origin = point(
+        badge_center.x - shaped.width / 2.0,
+        badge_center.y - line_height / 2.0,
+    );
+    let _ = shaped.paint_transformed(
+        origin,
+        line_height,
+        TextAlign::Left,
+        None,
+        badge_center,
+        Transformation::rotate(radians(ui_angle_rad)),
+        window,
+        cx,
+    );
 }
 
 fn paint_flat_level(

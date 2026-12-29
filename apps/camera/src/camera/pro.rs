@@ -3,7 +3,7 @@
 
 use braun::proto::{FocusMode, Telemetry, WbMode};
 use denial_look::words::{fill, tr};
-use denial_look::{INSET, floating};
+use denial_look::floating;
 use denial_look_gpui::{Icon, color, icon, island, solid};
 use gpui::{
     Context, DispatchPhase, FontWeight, HitboxBehavior, MouseButton, MouseDownEvent,
@@ -563,7 +563,13 @@ impl Camera {
         }
     }
 
-    pub(super) fn pro_drawer(&self, top: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn pro_drawer(
+        &self,
+        left: f32,
+        right: f32,
+        top: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let look = &self.look;
         let fg = look.palette.foreground;
         let sec = look.palette.secondary;
@@ -1017,8 +1023,8 @@ impl Camera {
 
         div()
             .absolute()
-            .left(px(INSET))
-            .right(px(INSET))
+            .left(px(left))
+            .right(px(right))
             .top(px(top))
             .h(px(PRO_DRAWER_HEIGHT))
             .child(

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::RenderImage;
-use image::{Frame, RgbImage, RgbaImage};
+use image::{DynamicImage, Frame, ImageDecoder, ImageReader, RgbImage, RgbaImage};
 
 /// Side of a thumbnail, px: a third of the 12R's width.
 const THUMBNAIL: u32 = 420;
@@ -248,9 +248,9 @@ pub fn run(requests: async_channel::Receiver<Request>, loaded: async_channel::Se
                     None => Loaded::Failed(path),
                 }
             } else {
-                match image::open(&path) {
-                    Ok(image) => Loaded::Full(path, render(&image.into_rgb8())),
-                    Err(_) => Loaded::Failed(path),
+                match open_upright_rgb(&path) {
+                    Some(rgb) => Loaded::Full(path, render(&rgb)),
+                    None => Loaded::Failed(path),
                 }
             }
         } else if let Some(path) = screens.pop_front() {
@@ -272,11 +272,26 @@ pub fn run(requests: async_channel::Receiver<Request>, loaded: async_channel::Se
     }
 }
 
+fn open_upright_rgb(path: &Path) -> Option<RgbImage> {
+    let mut decoder = ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
+    Some(image.into_rgb8())
+}
+
 fn screen(photo: &Path) -> Option<Arc<RenderImage>> {
     if is_video(photo) {
         return video_poster(photo);
     }
-    let rgb = image::open(photo).ok()?.into_rgb8();
+    let rgb = open_upright_rgb(photo)?;
     let (width, height) = rgb.dimensions();
     let scale = (SCREEN as f32 / width.max(height) as f32).min(1.0);
     let rgb = if scale < 1.0 {
@@ -304,7 +319,7 @@ fn thumbnail(photo: &Path) -> Option<Arc<RenderImage>> {
     {
         return Some(render(&image.into_rgb8()));
     }
-    let rgb = image::open(photo).ok()?.into_rgb8();
+    let rgb = open_upright_rgb(photo)?;
     let (width, height) = rgb.dimensions();
     let side = width.min(height);
     let square =
