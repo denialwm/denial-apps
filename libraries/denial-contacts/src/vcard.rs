@@ -75,6 +75,12 @@ pub fn split_cards(text: &str) -> Vec<Vec<String>> {
 
 /// Parses one raw card block (lines between BEGIN:VCARD and END:VCARD).
 pub fn parse_block(lines: &[String]) -> Option<Contact> {
+    Some(parse_draft(lines)).filter(|contact| !contact.name.is_empty())
+}
+
+/// Parses one raw card block for a contact that is yet to be saved: its name
+/// is empty when the card has none.
+pub fn parse_draft(lines: &[String]) -> Contact {
     let mut card = Card::default();
     for line in lines {
         if let Some(property) = Property::parse(line) {
@@ -617,7 +623,7 @@ impl Card {
         }
     }
 
-    fn finish(self) -> Option<Contact> {
+    fn finish(self) -> Contact {
         let name = if self.full_name.is_empty() {
             // Prefixes, given, additional, family, suffixes.
             [3, 1, 2, 0, 4]
@@ -629,7 +635,7 @@ impl Card {
         } else {
             self.full_name
         };
-        (!name.is_empty()).then_some(Contact {
+        Contact {
             uid: self.uid,
             name,
             phones: self.phones,
@@ -640,7 +646,7 @@ impl Card {
             photo: self.photo,
             source: None,
             sim: None,
-        })
+        }
     }
 }
 

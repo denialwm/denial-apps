@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use denial_contacts::sim;
-use denial_contacts::{Contact, Contacts, Email, EmailKind, Kind, Phone, dialable, same_number};
+use denial_contacts::{
+    Contact, Contacts, Email, EmailKind, Kind, Phone, dialable, same_number, vcard,
+};
 use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP, TOUCH};
 use denial_look::words::{fill, tr};
 use denial_look::{INSET, Look, motion, on, palette};
@@ -66,6 +68,9 @@ pub(super) struct ContactEditor {
     pub(super) old_key: Option<String>,
     /// Kept on the SIM, which holds its name and first number only.
     pub(super) on_sim: bool,
+    /// The raw vCard block a new contact was opened from, for what the form
+    /// does not show.
+    card: Vec<String>,
     /// Unknown number this editor was opened from, if any.
     pub(super) from_number: Option<String>,
     next_row_id: usize,
@@ -174,6 +179,7 @@ impl Calls {
             existing: None,
             old_key: None,
             on_sim: false,
+            card: Vec::new(),
             from_number: number,
             next_row_id: 1,
             name,
@@ -211,6 +217,44 @@ impl Calls {
             return self.note(tr("Sample contacts cannot be edited"), cx);
         }
         let old_key = self.people.key(index).to_owned();
+        let editor = self.form(&contact, add_number, cx);
+        self.editor = Some(ContactEditor {
+            on_sim: contact.sim.is_some(),
+            existing: Some(contact),
+            old_key: Some(old_key),
+            ..editor
+        });
+        self.open(Screen::Edit, window, cx);
+    }
+
+    /// Opens the editor on a new contact with what `card`, a raw vCard block,
+    /// says of it.
+    pub(super) fn new_from_card(
+        &mut self,
+        card: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let contact = vcard::parse_draft(&card);
+        let editor = self.form(&contact, None, cx);
+        let name_focus = editor.name.focus_handle(cx);
+        self.editor = Some(ContactEditor { card, ..editor });
+        self.overlay = None;
+        self.open(Screen::Edit, window, cx);
+        if contact.name.is_empty() {
+            window.focus(&name_focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// The editor for a new contact with what `contact` says, optionally with
+    /// `add_number` as one more phone row.
+    fn form(
+        &self,
+        contact: &Contact,
+        add_number: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> ContactEditor {
         let look = &self.look;
         let name = cx.new(|cx| {
             let mut input = TextInput::new(tr("Name"), look, 1, cx);
@@ -315,10 +359,11 @@ impl Calls {
         let photo_preview = photo_bytes.as_deref().and_then(people::image_source);
         let subscriptions = vec![cx.observe(&name, |_, _, cx| cx.notify())];
 
-        self.editor = Some(ContactEditor {
-            on_sim: contact.sim.is_some(),
-            existing: Some(contact),
-            old_key: Some(old_key),
+        ContactEditor {
+            existing: None,
+            old_key: None,
+            on_sim: false,
+            card: Vec::new(),
             from_number: add_number,
             next_row_id,
             name,
@@ -331,8 +376,7 @@ impl Calls {
             photo_preview,
             busy: false,
             _subscriptions: subscriptions,
-        });
-        self.open(Screen::Edit, window, cx);
+        }
     }
 
     /// Adds a blank phone row to the active editor and focuses it.
@@ -511,8 +555,12 @@ impl Calls {
             let text = editor.note.read(cx).text().trim().to_owned();
             (!text.is_empty()).then_some(text)
         };
+        let card = editor.card.clone();
         let draft = Contact {
-            uid: editor.existing.as_ref().and_then(|c| c.uid.clone()),
+            uid: match &editor.existing {
+                Some(existing) => existing.uid.clone(),
+                None => vcard::block_uid(&card),
+            },
             name,
             phones,
             emails,
@@ -561,12 +609,13 @@ impl Calls {
             let result = match on_sim {
                 Ok(on_sim) => {
                     cx.background_spawn(async move {
-                        let saved = match on_sim {
-                            Some(saved) => saved,
-                            None => Contacts::save(&folder, &draft).map_err(|error| {
-                                (error.to_string(), tr("Could not save contact"))
-                            })?,
-                        };
+                        let saved =
+                            match on_sim {
+                                Some(saved) => saved,
+                                None => Contacts::save_from(&folder, &draft, &card).map_err(
+                                    |error| (error.to_string(), tr("Could not save contact")),
+                                )?,
+                            };
                         let contacts = People::load_contacts(Some(&folder), samples);
                         Ok((saved, contacts))
                     })
@@ -737,16 +786,12 @@ impl Calls {
     /// Prompts for one or more `.vcf` files and imports their contacts.
     pub(super) fn import_contacts(&mut self, cx: &mut Context<Self>) {
         self.overlay = None;
-        let Some(folder) = self.folder.clone() else {
-            return self.note(tr("Could not import contacts"), cx);
-        };
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
             prompt: Some(tr("Import contacts").into()),
         });
-        let samples = self.samples_shown.on();
         cx.spawn(async move |this, cx| {
             let paths = match prompt.await {
                 Ok(Ok(Some(paths))) if !paths.is_empty() => paths,
@@ -758,6 +803,18 @@ impl Calls {
                     return;
                 }
             };
+            let _ = this.update(cx, |view, cx| view.import_files(paths, cx));
+        })
+        .detach();
+    }
+
+    /// Imports the contacts of these `.vcf` files.
+    pub(super) fn import_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(folder) = self.folder.clone() else {
+            return self.note(tr("Could not import contacts"), cx);
+        };
+        let samples = self.samples_shown.on();
+        cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     let mut total = 0usize;

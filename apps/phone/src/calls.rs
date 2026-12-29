@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use denial_contacts::sim::Sim;
-use denial_contacts::{Contact, Contacts, Watch, dialable, same_number};
+use denial_contacts::{Contact, Contacts, Watch, dialable, same_number, vcard};
 use denial_look::mobile::{
     GESTURE_INSET, GROUP_HEIGHT, ISLAND_GAP, KEYBOARD_GAP, ScrollAway, TAB_BAR, bottom_inset,
     content_bottom, content_top,
@@ -151,6 +151,11 @@ enum Confirm {
         key: String,
         name: String,
         on_sim: bool,
+    },
+    /// Adding the contacts of a vCard file, this many.
+    Import {
+        file: PathBuf,
+        count: usize,
     },
 }
 
@@ -448,6 +453,7 @@ impl Calls {
             Asked::Nothing => (recents::tab_named(tab.name()), String::new()),
             Asked::Keypad(number) => (Screen::Keypad, keypad::keyable(number)),
             Asked::Messages | Asked::Conversation(_) => (Screen::Messages, String::new()),
+            Asked::Cards(_) => (Screen::Contacts, String::new()),
         };
         let focus_handle = cx.focus_handle();
         let messages = cx.new(|cx| {
@@ -467,8 +473,8 @@ impl Calls {
         subscriptions.push(cx.subscribe_in(&messages, window, Self::asked));
         if screen == Screen::Messages {
             messages.update(cx, |messages, cx| {
-                if let Asked::Conversation(peer) = asked {
-                    let peer = messages.peer_of(&peer);
+                if let Asked::Conversation(peer) = &asked {
+                    let peer = messages.peer_of(peer);
                     messages.open_peer(peer, window, cx);
                 }
                 messages.set_reading(!locked, cx);
@@ -490,7 +496,7 @@ impl Calls {
             to: 0.0,
             motion: look.tween(0),
         };
-        Self {
+        let mut calls = Self {
             tab_indicator: Indicator::new(screen.tab_index().unwrap_or(0), &look),
             look,
             font,
@@ -556,7 +562,11 @@ impl Calls {
                 }
             }),
             _subscriptions: subscriptions,
+        };
+        if let Asked::Cards(file) = asked {
+            calls.show_cards(file.into(), window, cx);
         }
+        calls
     }
 
     /// The user's font, with colour emoji first among its fallbacks.
@@ -1389,7 +1399,56 @@ impl Calls {
             Asked::Keypad(number) => self.show_number(number, window, cx),
             Asked::Messages => self.open(Screen::Messages, window, cx),
             Asked::Conversation(peer) => self.show_conversation(&peer, window, cx),
+            Asked::Cards(file) => self.show_cards(file.into(), window, cx),
         }
+    }
+
+    /// Shows the contact of a vCard file, or a new one with what the card
+    /// says when it is not in the contacts. Asks whether to import the
+    /// contacts of a file with several.
+    fn show_cards(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let read = file.clone();
+            let cards = cx.background_spawn(async move { Contacts::read_file(&read) });
+            let cards = cards.await.unwrap_or_else(|error| {
+                eprintln!("phone: reading {}: {error}", file.display());
+                Vec::new()
+            });
+            let _ = this.update_in(cx, |view, window, cx| {
+                match <[_; 1]>::try_from(cards) {
+                    Ok([card]) => match view.contact_on(&card) {
+                        Some(key) => {
+                            view.overlay = None;
+                            view.open(Screen::Person(Who::Contact(key)), window, cx);
+                        }
+                        None => view.new_from_card(card, window, cx),
+                    },
+                    Err(cards) if cards.is_empty() => {
+                        view.note(tr("Could not read the contact"), cx)
+                    }
+                    Err(cards) => {
+                        view.open(Screen::Contacts, window, cx);
+                        let count = cards.len();
+                        view.show(Overlay::Confirm(Confirm::Import { file, count }), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The contact a raw vCard block is the card of, by key.
+    fn contact_on(&self, card: &[String]) -> Option<String> {
+        let card = vcard::parse_block(card)?;
+        let index = self.people.all().iter().position(|contact| {
+            if card.uid.is_some() {
+                contact.uid == card.uid
+            } else {
+                contact.name == card.name && contact.phones == card.phones
+            }
+        })?;
+        Some(self.people.key(index).to_owned())
     }
 
     /// Shows the conversation with `peer`, the conversations under it.
@@ -1517,6 +1576,7 @@ impl Calls {
         match confirm {
             Confirm::DeleteCall(id) => self.delete_call(id, cx),
             Confirm::DeleteContact { key, .. } => self.delete_contact(key, window, cx),
+            Confirm::Import { file, .. } => self.import_files(vec![file], cx),
         }
         cx.notify();
     }

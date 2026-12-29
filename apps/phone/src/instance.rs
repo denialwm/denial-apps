@@ -3,6 +3,8 @@
 //! by. The running Phone owns it; a second start, or the notifier, asks it to
 //! show a number or a conversation instead of opening another window.
 
+use std::path::Path;
+
 use async_channel::Sender;
 use zbus::proxy;
 
@@ -20,12 +22,14 @@ pub enum Asked {
     Messages,
     /// The conversation with this peer.
     Conversation(String),
+    /// The contacts in this vCard file.
+    Cards(String),
 }
 
 impl Asked {
     /// What a start with these arguments, its own name first, asks for:
-    /// `phone [NUMBER]` or `phone --message [PEER]`. As `messages`, the name
-    /// of the app Phone took in, it is `messages [PEER]`.
+    /// `phone [NUMBER]`, `phone FILE.vcf` or `phone --message [PEER]`. As
+    /// `messages`, the name of the app Phone took in, it is `messages [PEER]`.
     pub fn from_args(mut args: impl Iterator<Item = String>) -> Self {
         let program = args.next().unwrap_or_default();
         let name = program.rsplit('/').next();
@@ -37,11 +41,28 @@ impl Asked {
         }
         match (messages, first) {
             (false, None) => Asked::Nothing,
+            (false, Some(file)) if is_cards(&file) => Asked::Cards(absolute(file)),
             (false, Some(number)) => Asked::Keypad(number),
             (true, None) => Asked::Messages,
             (true, Some(peer)) => Asked::Conversation(peer),
         }
     }
+}
+
+/// Whether this is a vCard file's name, which no number looks like.
+fn is_cards(argument: &str) -> bool {
+    let extension = Path::new(argument).extension();
+    extension.is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("vcf") || extension.eq_ignore_ascii_case("vcard")
+    })
+}
+
+/// `file` for a Phone that runs in another folder.
+fn absolute(file: String) -> String {
+    std::path::absolute(&file)
+        .ok()
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .unwrap_or(file)
 }
 
 /// What the running Phone is asked, with the activation token to raise its
@@ -69,6 +90,10 @@ impl Opener {
         };
         let _ = self.0.send((asked, activation_token)).await;
     }
+
+    async fn open_cards(&self, file: String, activation_token: String) {
+        let _ = self.0.send((Asked::Cards(file), activation_token)).await;
+    }
 }
 
 #[proxy(
@@ -85,6 +110,9 @@ pub trait Instance {
     /// Shows the conversation with `peer`, or the conversations when `peer`
     /// is empty, and raises the window likewise.
     fn open_messages(&self, peer: &str, activation_token: &str) -> zbus::Result<()>;
+
+    /// Shows the contacts in the vCard `file`, and raises the window likewise.
+    fn open_cards(&self, file: &str, activation_token: &str) -> zbus::Result<()>;
 }
 
 #[cfg(test)]
@@ -110,5 +138,7 @@ mod tests {
             asked(&["phone", "--message", "+447700900123"]),
             conversation
         );
+        let cards = Asked::Cards("/run/user/1000/droidloom/contact.vcf".to_owned());
+        assert_eq!(asked(&["phone", "/run/user/1000/droidloom/contact.vcf"]), cards);
     }
 }

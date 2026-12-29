@@ -159,6 +159,13 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Could not open file picker", "无法打开文件选择器"),
     ("Could not read photo", "无法读取照片"),
     ("Import contacts", "导入联系人"),
+    ("Import", "导入"),
+    ("Import {count} contacts?", "导入 {count} 个联系人？"),
+    (
+        "Those you do not have yet are added to your contacts.",
+        "您还没有的联系人会添加到通讯录。",
+    ),
+    ("Could not read the contact", "无法读取联系人"),
     ("Export contacts", "导出联系人"),
     ("No new contacts found", "没有找到新联系人"),
     ("1 contact imported", "已导入 1 个联系人"),

@@ -7,7 +7,7 @@
 //! conversation its number lands in.
 
 pub mod sim;
-mod vcard;
+pub mod vcard;
 mod watch;
 
 use std::collections::{HashMap, HashSet};
@@ -193,6 +193,12 @@ impl Contacts {
     /// updated in place while preserving its vCard version, any other cards
     /// in the same file, and unmanaged properties (such as `ADR`, `URL`, `X-*`).
     pub fn save(folder: &Path, contact: &Contact) -> io::Result<Contact> {
+        Self::save_from(folder, contact, &[])
+    }
+
+    /// As `save`, for a contact made from `card`, a raw card block: a new file
+    /// keeps the block's unmanaged properties too.
+    pub fn save_from(folder: &Path, contact: &Contact, card: &[String]) -> io::Result<Contact> {
         let name = contact.name.trim();
         if name.is_empty() {
             return Err(io::Error::new(
@@ -227,7 +233,7 @@ impl Contacts {
         std::fs::create_dir_all(folder)?;
         let uid = saved.uid.as_deref().unwrap();
         let path = unique_card_path(folder, uid);
-        let body = vcard::format(&saved);
+        let body = vcard::render_block(&vcard::update_block(card, &saved));
         write_atomic(&path, body.as_bytes())?;
         saved.source = Some(Source { path, index: 0 });
         Ok(saved)
@@ -264,13 +270,17 @@ impl Contacts {
         Ok(true)
     }
 
+    /// The raw blocks of the cards in the file at `path`.
+    pub fn read_file(path: &Path) -> io::Result<Vec<Vec<String>>> {
+        let bytes = std::fs::read(path)?;
+        Ok(vcard::split_cards(&String::from_utf8_lossy(&bytes)))
+    }
+
     /// Imports every named vCard from `source_file` into `folder`, skipping
     /// cards whose UID already exists in `folder`. Preserves all original
     /// properties of each imported card. Returns how many cards were added.
     pub fn import_file(folder: &Path, source_file: &Path) -> io::Result<usize> {
-        let bytes = std::fs::read(source_file)?;
-        let text = String::from_utf8_lossy(&bytes);
-        let blocks = vcard::split_cards(&text);
+        let blocks = Self::read_file(source_file)?;
         let existing = Self::load(folder);
         let mut seen_uids: HashSet<String> = existing
             .all()
@@ -774,5 +784,32 @@ mod tests {
 
         std::fs::remove_dir_all(&folder).unwrap();
         std::fs::remove_dir_all(&other).unwrap();
+    }
+
+    #[test]
+    fn a_contact_made_from_a_card_keeps_the_rest_of_it() {
+        let folder = temp_folder("card");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("sent.vcf");
+        let card = "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\nFN:\r\nTEL;TYPE=CELL:4040\r\n\
+            ADR;TYPE=HOME:;;1 Main St;;;;\r\nEND:VCARD\r\n";
+        std::fs::write(&file, card).unwrap();
+        let cards = Contacts::read_file(&file).unwrap();
+        assert_eq!(cards.len(), 1);
+        assert!(vcard::parse_block(&cards[0]).is_none());
+        let mut contact = vcard::parse_draft(&cards[0]);
+        assert_eq!((contact.name.as_str(), contact.phones.len()), ("", 1));
+
+        contact.name = "Ada Lovelace".into();
+        let saved = Contacts::save_from(&folder, &contact, &cards[0]).unwrap();
+        let written = std::fs::read_to_string(&saved.source.unwrap().path).unwrap();
+        assert!(written.contains("FN:Ada Lovelace\r\n"), "{written}");
+        assert!(written.contains("N:;Ada Lovelace;;;\r\n"), "{written}");
+        assert!(
+            written.contains("ADR;TYPE=HOME:;;1 Main St;;;;\r\n"),
+            "{written}"
+        );
+        assert!(written.contains("UID:"), "{written}");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
