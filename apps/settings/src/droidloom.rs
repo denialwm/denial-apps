@@ -358,11 +358,37 @@ fn read_isolation(said: &[u8]) -> Option<Isolation> {
     })
 }
 
-/// Isolates Android from its next start on, or no more; blocks until
-/// Droidloom's setup is done. Denial's polkit agent asks for a password.
+/// Isolates Android from its next start on, or no more. Blocks like [`choose`].
 pub fn set_isolation(on: bool) -> Result<(), String> {
+    choose("isolation", on)
+}
+
+/// Whether Android apps get this device's contacts; None where Droidloom has
+/// no such choice. Blocks.
+pub fn contacts() -> Option<bool> {
     let output = std::process::Command::new(CONTROL)
-        .args(["isolation", if on { "on" } else { "off" }])
+        .args(["--json", "contacts"])
+        .output()
+        .ok()?;
+    read_contacts(&output.stdout)
+}
+
+fn read_contacts(said: &[u8]) -> Option<bool> {
+    let state: Value = serde_json::from_slice(said).ok()?;
+    state["host_contacts"].as_bool()
+}
+
+/// Gives Android apps this device's contacts from its next start on, or
+/// Android's own again. Blocks like [`choose`].
+pub fn set_contacts(on: bool) -> Result<(), String> {
+    choose("contacts", on)
+}
+
+/// Turns one of Droidloom's choices on or off; blocks until its setup is
+/// done. Denial's polkit agent asks for a password.
+fn choose(choice: &str, on: bool) -> Result<(), String> {
+    let output = std::process::Command::new(CONTROL)
+        .args([choice, if on { "on" } else { "off" }])
         .output()
         .map_err(|error| error.to_string())?;
     match output.status.code() {
@@ -693,6 +719,13 @@ mod tests {
         );
         // An older droidloomctl says nothing on its output.
         assert_eq!(read(""), None);
+    }
+
+    #[test]
+    fn contacts_are_read_where_droidloom_has_the_choice() {
+        assert_eq!(read_contacts(b"{\"host_contacts\":true}\n"), Some(true));
+        assert_eq!(read_contacts(b"{\"host_contacts\":false}\n"), Some(false));
+        assert_eq!(read_contacts(b""), None);
     }
 
     #[test]

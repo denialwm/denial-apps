@@ -690,6 +690,20 @@ pub static CHINESE: &[(&str, &str)] = &[
         "Its files, accounts and settings go, as if just installed.",
         "其文件、账号和设置都将删除，如同刚安装一样。",
     ),
+    ("Contacts", "联系人"),
+    ("Use this device's contacts", "使用此设备的联系人"),
+    (
+        "Android apps read them instead of Android's own",
+        "安卓应用将读取这些联系人，而不是安卓自己的联系人",
+    ),
+    (
+        "An app still asks for your contacts first. Those hidden from Android apps in Phone stay out.",
+        "应用仍会先请求访问联系人的权限。在“电话”中对安卓应用隐藏的联系人不会共享。",
+    ),
+    (
+        "Could not change the contacts: {why}",
+        "无法更改联系人设置：{why}",
+    ),
     ("Isolate Android", "隔离安卓"),
     (
         "Android's root becomes an ordinary user of this device",

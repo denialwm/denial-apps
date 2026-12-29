@@ -92,6 +92,10 @@ pub(super) struct Android {
     isolation: Option<Isolation>,
     /// Waiting for the password, or for Droidloom's setup.
     isolating: bool,
+    /// Whether Android apps get this device's contacts, read like the
+    /// isolation.
+    contacts: Option<bool>,
+    choosing_contacts: bool,
     /// Google Play uncertified-device registration state, read once Android is
     /// ready while its page shows.
     google_id: GoogleRegistration,
@@ -136,6 +140,7 @@ impl Settings {
             self.android.google_checked_at = None;
             self.android.google_copied = false;
             self.read_isolation(cx);
+            self.read_contacts(cx);
             self.read_android_apps(cx);
             if self.android.stats.as_ref().is_some_and(|stats| stats.ready)
                 && !self.android.reading_google_id
@@ -230,6 +235,7 @@ impl Settings {
         } else if self.screen.is_page("android") {
             if !was_ready {
                 self.read_isolation(cx);
+                self.read_contacts(cx);
             }
             let android = &self.android;
             if android.density.is_none() && !android.reading_density {
@@ -356,6 +362,48 @@ impl Settings {
                     Ok(()) if now.pending && view.android.stats.is_some() => {
                         view.ask_restart_android(cx)
                     }
+                    Ok(()) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn read_contacts(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let contacts = cx.background_spawn(async { droidloom::contacts() }).await;
+            let _ = this.update(cx, |view, cx| {
+                if !view.android.choosing_contacts && view.android.contacts != contacts {
+                    view.android.contacts = contacts;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Gives Android apps this device's contacts or stops that, then offers
+    /// the restart it takes.
+    fn share_contacts(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.android.choosing_contacts = true;
+        self.android.contacts = Some(on);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (set, now) = cx
+                .background_spawn(
+                    async move { (droidloom::set_contacts(on), droidloom::contacts()) },
+                )
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.android.choosing_contacts = false;
+                view.android.contacts = Some(now.unwrap_or(!on));
+                match set {
+                    Err(why) => view.note(
+                        fill("Could not change the contacts: {why}", &[("why", &why)]),
+                        cx,
+                    ),
+                    Ok(()) if view.android.stats.is_some() => view.ask_restart_android(cx),
                     Ok(()) => {}
                 }
                 cx.notify();
@@ -613,6 +661,10 @@ impl Settings {
                 ),
             );
         }
+        if let Some(on) = android.contacts {
+            parts.push(self.chip_row("Contacts"));
+            parts.push(self.contacts_island(on, live, cx));
+        }
         if let Some(isolation) = android.isolation {
             parts.push(self.chip_row("Security"));
             parts.push(self.isolation_island(isolation, live, cx));
@@ -728,6 +780,32 @@ impl Settings {
                     .text_color(solid(self.look.palette.secondary))
                     .child(tr(
                         "Newer and less tested, so it is off unless you turn it on",
+                    )),
+            )
+    }
+
+    fn contacts_island(&self, on: bool, live: bool, cx: &mut Context<Self>) -> Div {
+        let row = self
+            .row(
+                "android-contacts",
+                None,
+                tr("Use this device's contacts"),
+                Some(tr("Android apps read them instead of Android's own").into()),
+                (true, false),
+            )
+            .child(self.toggle(on));
+        let live = live && !self.android.choosing_contacts;
+        island(&self.look)
+            .child(self.live(row, live, cx, move |this, _, cx| {
+                this.share_contacts(!on, cx)
+            }))
+            .child(
+                div()
+                    .px(px(ROW_PAD))
+                    .pb(px(ROW_PAD))
+                    .text_color(solid(self.look.palette.secondary))
+                    .child(tr(
+                        "An app still asks for your contacts first. Those hidden from Android apps in Phone stay out.",
                     )),
             )
     }
