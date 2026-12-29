@@ -773,6 +773,11 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Language", "语言"),
     ("Keyboard", "键盘"),
     ("Autocorrect", "自动更正"),
+    ("Auto-capitalization", "自动大写"),
+    (
+        "Start sentences and names with a capital",
+        "句子和姓名的首字母自动大写",
+    ),
     ("Show the key you press", "显示按下的键"),
     ("Split keyboard", "分体键盘"),
     (

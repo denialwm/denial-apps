@@ -1333,6 +1333,13 @@ pub static GROUPS: &[Group] = &[
                             item("language.correct", "Autocorrect", Kind::Toggle(true))
                                 .denial("osk.autocorrect"),
                             item(
+                                "language.capitals",
+                                "Auto-capitalization",
+                                Kind::Toggle(true),
+                            )
+                            .detail("Start sentences and names with a capital")
+                            .denial("osk.autoCapitals"),
+                            item(
                                 "language.popup",
                                 "Show the key you press",
                                 Kind::Toggle(true),
