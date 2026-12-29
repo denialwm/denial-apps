@@ -82,6 +82,11 @@ pub static CHINESE: &[(&str, &str)] = &[
         "Also save an uncompressed raw copy",
         "同时保存未压缩的原始格式副本",
     ),
+    ("Save raw burst (tuning)", "保存原始连拍数据 (调试)"),
+    (
+        "Keep full sensor burst and notes in Camera/raw",
+        "在 Camera/raw 中保留完整传感器连拍和参数记录",
+    ),
     ("Mirror front photos", "前置拍照镜像"),
     ("Timer & burst", "定时与连拍"),
     ("Self-timer", "倒计时"),

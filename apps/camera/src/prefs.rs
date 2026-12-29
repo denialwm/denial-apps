@@ -85,7 +85,12 @@ impl AspectRatio {
     ///
     /// Returns `None` when the full native sensor dimensions should be used
     /// directly (always `None` for `AspectRatio::Sensor` + `ResolutionPreset::Full`).
-    pub fn target_size(self, sensor_w: u32, sensor_h: u32, scale: ResolutionPreset) -> Option<(u32, u32)> {
+    pub fn target_size(
+        self,
+        sensor_w: u32,
+        sensor_h: u32,
+        scale: ResolutionPreset,
+    ) -> Option<(u32, u32)> {
         if sensor_w == 0 || sensor_h == 0 {
             return None;
         }
@@ -313,6 +318,8 @@ pub struct Prefs {
     #[serde(default)]
     pub save_raw_dng: bool,
     #[serde(default)]
+    pub save_raw_burst: bool,
+    #[serde(default)]
     pub mirror_selfie: bool,
     #[serde(default)]
     pub flash: FlashChoice,
@@ -355,6 +362,7 @@ impl Default for Prefs {
             bracket_stops: default_bracket_stops(),
             jpeg_quality: default_jpeg_quality(),
             save_raw_dng: false,
+            save_raw_burst: false,
             mirror_selfie: false,
             flash: FlashChoice::Off,
             show_level: false,
@@ -455,7 +463,10 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         std::env::temp_dir()
-            .join(format!("denial-camera-prefs-{tag}-{}-{nanos}", std::process::id()))
+            .join(format!(
+                "denial-camera-prefs-{tag}-{}-{nanos}",
+                std::process::id()
+            ))
             .join("settings.json")
     }
 
@@ -473,6 +484,7 @@ mod tests {
             bracket_stops: 1.5,
             jpeg_quality: 98,
             save_raw_dng: true,
+            save_raw_burst: true,
             mirror_selfie: true,
             flash: FlashChoice::Auto,
             show_level: true,
@@ -506,8 +518,11 @@ mod tests {
 
         let partial = unique_temp_file("partial");
         std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
-        std::fs::write(&partial, r#"{"timer": 10, "grid": "Thirds", "unknown_future_field": 42}"#)
-            .unwrap();
+        std::fs::write(
+            &partial,
+            r#"{"timer": 10, "grid": "Thirds", "unknown_future_field": 42}"#,
+        )
+        .unwrap();
         let loaded = Prefs::load_from(&partial);
         assert_eq!(loaded.timer, 10);
         assert_eq!(loaded.grid, GridStyle::Thirds);

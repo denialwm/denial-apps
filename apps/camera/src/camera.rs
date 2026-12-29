@@ -372,7 +372,7 @@ impl Camera {
                 prefs.show_level,
                 prefs.show_histogram,
                 prefs.show_hud,
-                prefs.save_raw_dng,
+                prefs.save_raw_dng || prefs.save_raw_burst,
                 cx,
             );
         });
@@ -1037,7 +1037,7 @@ impl Camera {
                 self.prefs.show_level,
                 self.prefs.show_histogram,
                 self.prefs.show_hud,
-                self.prefs.save_raw_dng,
+                self.prefs.save_raw_dng || self.prefs.save_raw_burst,
                 cx,
             );
         });
@@ -1158,6 +1158,10 @@ impl Camera {
             }
             SettingChange::SaveRawDng(on) => {
                 self.prefs.save_raw_dng = on;
+                self.sync_hud_prefs(cx);
+            }
+            SettingChange::SaveRawBurst(on) => {
+                self.prefs.save_raw_burst = on;
                 self.sync_hud_prefs(cx);
             }
             SettingChange::MirrorSelfie(on) => {
@@ -1518,6 +1522,7 @@ impl Camera {
         let req = ShootRequest {
             size,
             save_dng: self.prefs.save_raw_dng,
+            save_raw_burst: self.prefs.save_raw_burst,
             capture: self.capture_config(true),
         };
         if self.commands.try_send(Command::Shoot(req)).is_ok() {
@@ -2806,20 +2811,21 @@ impl Camera {
                 .bg(color(foreground, if ready { 1.0 } else { 0.4 }))
         };
 
-        let raw_badge = (!is_video_mode && self.prefs.save_raw_dng).then(|| {
-            div()
-                .absolute()
-                .top(-px(10.))
-                .right(-px(14.))
-                .px(px(5.))
-                .py(px(1.))
-                .rounded_full()
-                .bg(solid(look.accent))
-                .text_size(px(9.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(solid(0x000000))
-                .child(tr("RAW"))
-        });
+        let raw_badge = (!is_video_mode && (self.prefs.save_raw_dng || self.prefs.save_raw_burst))
+            .then(|| {
+                div()
+                    .absolute()
+                    .top(-px(10.))
+                    .right(-px(14.))
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded_full()
+                    .bg(solid(look.accent))
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(solid(0x000000))
+                    .child(tr("RAW"))
+            });
 
         let shutter = div()
             .id("shutter")

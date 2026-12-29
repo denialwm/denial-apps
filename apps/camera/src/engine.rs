@@ -73,6 +73,7 @@ impl Facing {
 pub struct ShootRequest {
     pub size: Option<(u32, u32)>,
     pub save_dng: bool,
+    pub save_raw_burst: bool,
     pub capture: CaptureConfig,
 }
 
@@ -628,11 +629,9 @@ impl Engine {
             );
     }
 
-    /// Opens the photo's files and asks braun for it. While
-    /// `~/Pictures/Camera/raw` exists, each photo also keeps the raw frame
-    /// the preview showed when the shutter was pressed, with how it was
-    /// exposed and rendered, beside the name of the photo: `<name>.raw`
-    /// (packed RAW10 as the sensor sends it) and `<name>.txt`.
+    /// Opens the photo's files and asks braun for it. When `req.save_raw_burst`
+    /// is enabled, also saves the full captured raw burst and tuning notes to
+    /// `~/Pictures/Camera/raw/<name>.raw` and `<name>.txt`.
     fn shoot(&mut self, req: ShootRequest) -> std::io::Result<()> {
         if req.capture != self.capture {
             self.capture = req.capture;
@@ -662,26 +661,34 @@ impl Engine {
                 }
             }
         }
-        let raw = folder.join("raw");
-        if raw.is_dir() {
+        let mut raw_paths = None;
+        if req.save_raw_burst {
+            let raw = folder.join("raw");
+            if let Err(error) = std::fs::create_dir_all(&raw) {
+                let _ = std::fs::remove_file(&partial);
+                if let Some((dng_partial, _)) = &dng {
+                    let _ = std::fs::remove_file(dng_partial);
+                }
+                return Err(error);
+            }
             let stem = path.file_stem().unwrap_or_default();
-            let raw_res =
-                std::fs::File::create(raw.join(stem).with_extension("raw")).and_then(|r| {
-                    Ok((
-                        r,
-                        std::fs::File::create(raw.join(stem).with_extension("txt"))?,
-                    ))
-                });
+            let raw_path = raw.join(stem).with_extension("raw");
+            let txt_path = raw.join(stem).with_extension("txt");
+            let raw_res = std::fs::File::create(&raw_path)
+                .and_then(|r| Ok((r, std::fs::File::create(&txt_path)?)));
             match raw_res {
                 Ok((raw_file, txt_file)) => {
                     files.push(raw_file);
                     files.push(txt_file);
+                    raw_paths = Some((raw_path, txt_path));
                 }
                 Err(error) => {
                     let _ = std::fs::remove_file(&partial);
                     if let Some((dng_partial, _)) = &dng {
                         let _ = std::fs::remove_file(dng_partial);
                     }
+                    let _ = std::fs::remove_file(&raw_path);
+                    let _ = std::fs::remove_file(&txt_path);
                     return Err(error);
                 }
             }
@@ -693,6 +700,10 @@ impl Engine {
             let _ = std::fs::remove_file(&partial);
             if let Some((dng_partial, _)) = &dng {
                 let _ = std::fs::remove_file(dng_partial);
+            }
+            if let Some((raw_path, txt_path)) = &raw_paths {
+                let _ = std::fs::remove_file(raw_path);
+                let _ = std::fs::remove_file(txt_path);
             }
             return Err(std::io::Error::other("the camera service stopped"));
         }

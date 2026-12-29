@@ -41,6 +41,7 @@ pub(super) enum SettingChange {
     BracketStops(f32),
     JpegQuality(u8),
     SaveRawDng(bool),
+    SaveRawBurst(bool),
     MirrorSelfie(bool),
     Flash(crate::prefs::FlashChoice),
     ShowLevel(bool),
@@ -316,6 +317,24 @@ fn capture_section(
             let cb = on_change.clone();
             let next = !prefs.save_raw_dng;
             move |window, cx| cb(SettingChange::SaveRawDng(next), window, cx)
+        },
+    ));
+
+    rows.push(toggle_row(
+        look,
+        "save-raw-burst",
+        Some(Icon::Raw),
+        tr("Save raw burst (tuning)"),
+        Some(SharedString::from(tr(
+            "Keep full sensor burst and notes in Camera/raw",
+        ))),
+        None,
+        prefs.save_raw_burst,
+        true,
+        {
+            let cb = on_change.clone();
+            let next = !prefs.save_raw_burst;
+            move |window, cx| cb(SettingChange::SaveRawBurst(next), window, cx)
         },
     ));
 
