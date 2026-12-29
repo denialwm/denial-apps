@@ -248,6 +248,28 @@ impl LowLightBrighten {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NpuDenoiseChoice {
+    #[default]
+    Off,
+    LowLight,
+    On,
+}
+
+impl NpuDenoiseChoice {
+    pub fn all() -> &'static [Self] {
+        &[Self::Off, Self::LowLight, Self::On]
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::LowLight => "Low light",
+            Self::On => "On",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FlashChoice {
     #[default]
     Off,
@@ -347,6 +369,8 @@ pub struct Prefs {
     pub capture_mode: CaptureModeChoice,
     #[serde(default)]
     pub low_light_brighten: LowLightBrighten,
+    #[serde(default)]
+    pub npu_denoise: NpuDenoiseChoice,
     #[serde(default = "default_bracket_stops")]
     pub bracket_stops: f32,
     #[serde(default = "default_jpeg_quality")]
@@ -396,6 +420,7 @@ impl Default for Prefs {
             resolution: ResolutionPreset::Full,
             capture_mode: CaptureModeChoice::AutoHdr,
             low_light_brighten: LowLightBrighten::Night,
+            npu_denoise: NpuDenoiseChoice::Off,
             bracket_stops: default_bracket_stops(),
             jpeg_quality: default_jpeg_quality(),
             save_raw_dng: false,
@@ -519,6 +544,7 @@ mod tests {
             resolution: ResolutionPreset::High,
             capture_mode: CaptureModeChoice::Night,
             low_light_brighten: LowLightBrighten::Auto,
+            npu_denoise: NpuDenoiseChoice::LowLight,
             bracket_stops: 1.5,
             jpeg_quality: 98,
             save_raw_dng: true,
@@ -573,6 +599,7 @@ mod tests {
         assert!(loaded.video_audio);
         assert_eq!(loaded.video_fps, 30);
         assert_eq!(loaded.low_light_brighten, LowLightBrighten::Night);
+        assert_eq!(loaded.npu_denoise, NpuDenoiseChoice::Off);
         let _ = std::fs::remove_dir_all(partial.parent().unwrap());
 
         let corrupt = unique_temp_file("corrupt");
@@ -686,5 +713,9 @@ mod tests {
         assert!(LowLightBrighten::Auto.active_for(CaptureModeChoice::AutoHdr));
         assert!(LowLightBrighten::Auto.active_for(CaptureModeChoice::Night));
         assert!(!LowLightBrighten::Auto.active_for(CaptureModeChoice::Fast));
+
+        for &choice in NpuDenoiseChoice::all() {
+            assert!(!choice.label_key().is_empty());
+        }
     }
 }

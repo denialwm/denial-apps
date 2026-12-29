@@ -17,8 +17,8 @@ use gpui::{AnyElement, App, Div, FontWeight, SharedString, Window, div, prelude:
 use crate::location::GpsStatus;
 use crate::prefs::{
     AspectRatio, BRACKET_STOPS, CaptureModeChoice, FlashChoice, GridStyle, JPEG_QUALITIES,
-    LowLightBrighten, Prefs, REPEAT_COUNTS, REPEAT_INTERVALS, ResolutionPreset, TIMERS,
-    VIDEO_FPS_CHOICES, VideoQuality, VolumeAction,
+    LowLightBrighten, NpuDenoiseChoice, Prefs, REPEAT_COUNTS, REPEAT_INTERVALS, ResolutionPreset,
+    TIMERS, VIDEO_FPS_CHOICES, VideoQuality, VolumeAction,
 };
 
 const SHEET_DIM: f32 = 0.55;
@@ -39,6 +39,7 @@ pub(super) enum SettingChange {
     Resolution(crate::prefs::ResolutionPreset),
     CaptureMode(crate::prefs::CaptureModeChoice),
     LowLightBrighten(crate::prefs::LowLightBrighten),
+    NpuDenoise(crate::prefs::NpuDenoiseChoice),
     BracketStops(f32),
     JpegQuality(u8),
     SaveRawDng(bool),
@@ -248,6 +249,24 @@ fn capture_section(
         {
             let cb = on_change.clone();
             move |choice, window, cx| cb(SettingChange::LowLightBrighten(choice), window, cx)
+        },
+    ));
+
+    let npu_choices: Vec<(SharedString, NpuDenoiseChoice)> = NpuDenoiseChoice::all()
+        .iter()
+        .copied()
+        .map(|choice| (SharedString::from(tr(choice.label_key())), choice))
+        .collect();
+    rows.push(segmented_row(
+        look,
+        "npu-denoise",
+        tr("NPU denoise"),
+        npu_choices,
+        prefs.npu_denoise,
+        true,
+        {
+            let cb = on_change.clone();
+            move |choice, window, cx| cb(SettingChange::NpuDenoise(choice), window, cx)
         },
     ));
 

@@ -71,6 +71,8 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Capture", "拍摄"),
     ("Capture mode", "拍摄模式"),
     ("Low-light brighten", "低光提亮"),
+    ("NPU denoise", "NPU 降噪"),
+    ("Low light", "低光"),
     ("Bracket step", "包围步长"),
     ("±{stops} EV", "±{stops} EV"),
     ("Aspect ratio", "画幅比例"),

@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use braun::client::Info;
-use braun::proto::{CaptureConfig, CaptureMode, FlashMode, GpsTag, Telemetry};
+use braun::proto::{CaptureConfig, CaptureMode, FlashMode, GpsTag, NpuDenoise, Telemetry};
 use denial_look::mobile::GESTURE_INSET;
 use denial_look::words::{fill, tr};
 use denial_look::{
@@ -340,6 +340,14 @@ fn to_braun_capture_mode(choice: CaptureModeChoice) -> CaptureMode {
         CaptureModeChoice::Fast | CaptureModeChoice::ExpoBracket => CaptureMode::Fast,
         CaptureModeChoice::Night => CaptureMode::Night,
         CaptureModeChoice::Dro => CaptureMode::Dro,
+    }
+}
+
+fn to_braun_npu_denoise(choice: crate::prefs::NpuDenoiseChoice) -> NpuDenoise {
+    match choice {
+        crate::prefs::NpuDenoiseChoice::Off => NpuDenoise::Off,
+        crate::prefs::NpuDenoiseChoice::LowLight => NpuDenoise::LowLight,
+        crate::prefs::NpuDenoiseChoice::On => NpuDenoise::On,
     }
 }
 
@@ -1175,6 +1183,7 @@ impl Camera {
                 .prefs
                 .low_light_brighten
                 .active_for(self.prefs.capture_mode),
+            npu_denoise: to_braun_npu_denoise(self.prefs.npu_denoise),
         }
     }
 
@@ -1235,6 +1244,10 @@ impl Camera {
             }
             SettingChange::LowLightBrighten(choice) => {
                 self.prefs.low_light_brighten = choice;
+                self.send_capture();
+            }
+            SettingChange::NpuDenoise(choice) => {
+                self.prefs.npu_denoise = choice;
                 self.send_capture();
             }
             SettingChange::BracketStops(stops) => {
