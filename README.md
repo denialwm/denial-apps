@@ -108,8 +108,9 @@ new app's icon follows it:
 - The symbol is flat pieces in two colors: lavender `#c7b7fa`, and white on the
   dark tile or `#1d1b27` on the light one. No gradients, outlines or highlights.
 - The pieces are blades and crescents, thick in the middle and running out to a
-  point, or a shape cut in two along the slant of Vector5's bolt, 59 degrees, as
-  Settings' gear. An even gap of about 40 units parts them.
+  point, or a shape cut in two: Settings' gear along the slant of Vector5's bolt,
+  59 degrees, and Clock's dial down the middle. An even gap of about 40 units
+  parts them.
 - One shadow under all the pieces together, the `under` filter, so faint that
   nobody notices it. It falls on the tile, never on a piece.
 - Its outline alone says which app it is at 32 px: every icon has the same

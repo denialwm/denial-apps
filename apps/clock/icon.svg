@@ -1,6 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>Clock</title>
   <defs>
+    <clipPath id="l">
+      <path d="M0 0H491V1024H0Z"/>
+    </clipPath>
+    <clipPath id="r">
+      <path d="M533 0H1024V1024H533Z"/>
+    </clipPath>
     <filter id="under" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
       <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
       <feOffset dy="12" result="b"/>
@@ -15,10 +21,20 @@
   <rect x="14" y="14" width="996" height="996" rx="108" fill="#1d1b27"/>
   <g filter="url(#under)">
     <g fill="#ffffff">
-      <path fill-rule="evenodd" d="M512 146A366 366 0 1 1 512 878A366 366 0 1 1 512 146ZM548 184A292 292 0 1 0 548 768A292 292 0 1 0 548 184Z"/>
+      <g clip-path="url(#l)">
+        <path fill-rule="evenodd" d="M512 152A360 360 0 1 1 512 872A360 360 0 1 1 512 152ZM512 250A262 262 0 1 0 512 774A262 262 0 1 0 512 250Z"/>
+        <path transform="translate(512 544) rotate(-50)" d="M0 -240C20.0 -172.8 40 -100.8 32.0 0H-32.0C-40 -100.8 -20.0 -172.8 0 -240Z"/>
+        <path transform="translate(512 544) rotate(50)" d="M0 -240C20.0 -172.8 40 -100.8 32.0 0H-32.0C-40 -100.8 -20.0 -172.8 0 -240Z"/>
+        <circle cx="512" cy="544" r="50.0"/>
+      </g>
     </g>
     <g fill="#c7b7fa">
-      <path d="M548 226C588 312 598 392 588 466L742 574C648 586 566 570 508 534C498 528 494 518 495 506C500 400 516 306 548 226Z"/>
+      <g clip-path="url(#r)">
+        <path fill-rule="evenodd" d="M512 152A360 360 0 1 1 512 872A360 360 0 1 1 512 152ZM512 250A262 262 0 1 0 512 774A262 262 0 1 0 512 250Z"/>
+        <path transform="translate(512 544) rotate(-50)" d="M0 -240C20.0 -172.8 40 -100.8 32.0 0H-32.0C-40 -100.8 -20.0 -172.8 0 -240Z"/>
+        <path transform="translate(512 544) rotate(50)" d="M0 -240C20.0 -172.8 40 -100.8 32.0 0H-32.0C-40 -100.8 -20.0 -172.8 0 -240Z"/>
+        <circle cx="512" cy="544" r="50.0"/>
+      </g>
     </g>
   </g>
 </svg>
