@@ -386,6 +386,7 @@ impl Engine {
                         let _ = self.events.send_blocking(Event::PhotoFailed(error));
                     }
                 }
+                Reply::Telemetry(_) => {}
             }
         }
     }
