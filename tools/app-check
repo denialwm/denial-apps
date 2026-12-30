@@ -28,6 +28,10 @@ Options:
   --width N       width of each shot in the picture (default 300 for a
                   narrow window, 550 for a wide one)
   --bin FILE      an executable, in place of building one
+  --denial FILE   a stand-in Denial on the control socket. FILE is JSON: a
+                  method's name and its result, such as "settings.plugins.get".
+                  "settings.document" is the settings document; what the app
+                  makes of it is printed after the picture
 """
 
 import argparse
@@ -41,6 +45,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -213,6 +218,51 @@ def wait_for(what, ready, seconds=10):
     fail(f"{what} did not come up; see the logs beside the picture")
 
 
+def stand_in(runtime, output, answers):
+    """Answers as deniald does on its control socket: a line for a line."""
+    folder = runtime / "denial"
+    folder.mkdir()
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(folder / "control.sock"))
+    (folder / "control.sock").chmod(0o600)
+    listener.listen(16)
+    document, revision = json.dumps(answers.get("settings.document", {})), 1
+    followers = []
+
+    def send(connection, result):
+        said = ({"ok": True, "result": result} if result is not None else
+                {"ok": False, "error": {"code": "unknown_method", "message": "not in the stand-in"}})
+        try:
+            connection.sendall(json.dumps({"version": 1, "id": 1, **said}).encode() + b"\n")
+        except OSError:
+            pass  # The app closed it.
+
+    def serve():
+        nonlocal document, revision
+        while True:
+            connection, _ = listener.accept()
+            with connection.makefile() as lines:
+                request = json.loads(lines.readline() or "{}")
+            method = request.get("method", "")
+            if method == "settings.document.apply":
+                document, revision = request["params"]["document"], revision + 1
+                (output / "document.json").write_text(document)
+            if method.startswith("settings.document."):
+                result = {"document": document, "revision": revision}
+            else:
+                result = answers.get(method)
+            send(connection, result)
+            if method == "settings.document.subscribe":
+                followers.append(connection)
+            else:
+                connection.close()
+            if method == "settings.document.apply":
+                for follower in followers:
+                    send(follower, result)
+
+    threading.Thread(target=serve, daemon=True).start()
+
+
 def inside(size, steps, command):
     """The sealed session: KWin draws to nothing, Hyprland nested in it adds
     the virtual pointer and screen capture KWin keeps to itself."""
@@ -239,6 +289,9 @@ def inside(size, steps, command):
         return subprocess.run(["hyprctl", *arguments], capture_output=True, text=True, timeout=5).stdout
 
     wait_for("Hyprland", lambda: "disabled: false" in hyprctl("monitors"))
+    answers = Path("/check/denial.json")
+    if answers.exists():
+        stand_in(runtime, output, json.loads(answers.read_text()))
     app = start("app", command, XDG_CURRENT_DESKTOP="Denial")
 
     def opened():
@@ -314,6 +367,7 @@ def main():
     parser.add_argument("--path", type=Path)
     parser.add_argument("--width", type=int)
     parser.add_argument("--bin", type=Path)
+    parser.add_argument("--denial", type=Path)
     parser.add_argument("app")
     parser.add_argument("steps", nargs=argparse.REMAINDER)
     options = parser.parse_args()
@@ -345,6 +399,8 @@ def main():
         if options.path:
             command += ["--ro-bind", options.path.resolve(), "/check/path"]
             path = f"/check/path:{path}"
+        if options.denial:
+            command += ["--ro-bind", options.denial.resolve(), "/check/denial.json"]
         for name, value in (("HOME", "/home/check"), ("XDG_RUNTIME_DIR", "/run/check"), ("PATH", path),
                             ("LANG", "en_GB.UTF-8"), ("XDG_CURRENT_DESKTOP", "Hyprland")):
             command += ["--setenv", name, value]
@@ -369,6 +425,8 @@ def main():
     for path in shots:
         path.unlink()
     print(picture)
+    if (document := output / "document.json").exists():
+        print(document.read_text())
 
 
 main()

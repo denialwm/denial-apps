@@ -85,7 +85,7 @@ session, taps, scrolls and types as told, and prints the path of one picture
 with every shot. `tools/app-check --help` lists the steps. It takes 7 seconds
 after the build and nothing appears on the desktop. There is no Denial, phone
 or system service in there: pages that need one say so, unless `--path`
-brings a stand-in program. A mouse drag is not a finger's: use `scroll`.
+brings a stand-in program or `--denial` a stand-in Denial. A mouse drag is not a finger's: use `scroll`.
 
 ## Building and trying on a phone
 
