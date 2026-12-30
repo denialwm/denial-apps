@@ -92,10 +92,13 @@ rendered from `apps/<name>/icon.svg`:
 
 ```sh
 rsvg-convert -w 512 -h 512 apps/files/icon.svg -o apps/files/org.denialwm.Files.png
+rsvg-convert -w 512 -h 512 apps/files/icon-dark.svg -o apps/files/org.denialwm.Files-dark.png
 ```
 
-`icon-light.svg` beside it is the same icon for light surroundings. Nothing
-installs it yet.
+It is light in every theme, as the icons of most other applications are.
+`icon-dark.svg` is the same icon on a dark tile. Its PNG has `-dark` in its name
+and is installed beside the other, where Denial's shell finds it when the user
+picks the dark icons.
 
 Phone's PNG is `org.denialwm.Calls.png`. The icon on its message notifications
 is `apps/phone/packaging/org.denialwm.Messages.png`, from `messages-icon.svg`
@@ -105,8 +108,10 @@ They are one set, in the language of Vector5's logo and Denial's mark, and a
 new app's icon follows it:
 
 - The 1024-unit canvas holds one flat tile, the same in every file.
-- The symbol is flat pieces in two colors: lavender `#c7b7fa`, and white on the
-  dark tile or `#1d1b27` on the light one. No gradients, outlines or highlights.
+- The symbol is flat pieces in two colors: lavender `#c7b7fa`, and `#1d1b27` on
+  the light tile or white on the dark one. No gradients, outlines or highlights.
+  The shell can put the accent in place of the lavender, so an icon has no other
+  color.
 - The pieces are blades and crescents, thick in the middle and running out to a
   point, or a shape cut in two: Settings' gear along the slant of Vector5's bolt,
   59 degrees, and Clock's dial down the middle. An even gap of about 40 units
@@ -118,8 +123,8 @@ new app's icon follows it:
 
 | | Tile | Pieces | Shadow |
 |---|---|---|---|
-| `icon.svg` | `#1d1b27` | `#ffffff`, `#c7b7fa` | black, 50% |
-| `icon-light.svg` | `#ffffff` | `#1d1b27`, `#c7b7fa` | `#1d1b27`, 18% |
+| `icon.svg` | `#ffffff` | `#1d1b27`, `#c7b7fa` | `#1d1b27`, 18% |
+| `icon-dark.svg` | `#1d1b27` | `#ffffff`, `#c7b7fa` | black, 50% |
 
 On the phone, an app's `.desktop` file goes in `~/.local/share/applications`
 and its icon in `~/.local/share/icons/hicolor/512x512/apps`; the `Icon=` key

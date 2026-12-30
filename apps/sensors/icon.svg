@@ -4,7 +4,7 @@
     <filter id="under" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
       <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
       <feOffset dy="12" result="b"/>
-      <feFlood flood-color="#000000" flood-opacity="0.5"/>
+      <feFlood flood-color="#1d1b27" flood-opacity="0.18"/>
       <feComposite in2="b" operator="in"/>
       <feMerge>
         <feMergeNode/>
@@ -12,9 +12,9 @@
       </feMerge>
     </filter>
   </defs>
-  <rect x="14" y="14" width="996" height="996" rx="108" fill="#1d1b27"/>
+  <rect x="14" y="14" width="996" height="996" rx="108" fill="#ffffff"/>
   <g filter="url(#under)">
-    <g fill="#ffffff">
+    <g fill="#1d1b27">
       <path d="M84 560C150 576 204.2 566 250.8 492.4L392.6 194.3L533.3 433.8L465.3 547.0L403.4 441.7L331.6 592.8C299.8 659.6 210 672 84 560Z"/>
     </g>
     <g fill="#c7b7fa">

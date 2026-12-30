@@ -16,7 +16,7 @@
     <filter id="under" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
       <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
       <feOffset dy="12" result="b"/>
-      <feFlood flood-color="#1d1b27" flood-opacity="0.18"/>
+      <feFlood flood-color="#000000" flood-opacity="0.5"/>
       <feComposite in2="b" operator="in"/>
       <feMerge>
         <feMergeNode/>
@@ -24,13 +24,13 @@
       </feMerge>
     </filter>
   </defs>
-  <rect x="14" y="14" width="996" height="996" rx="108" fill="#ffffff"/>
+  <rect x="14" y="14" width="996" height="996" rx="108" fill="#1d1b27"/>
   <g filter="url(#under)">
-    <g fill="#1d1b27">
+    <g fill="#ffffff">
       <g transform="translate(-15.5 25.7)">
         <g clip-path="url(#l)">
           <g mask="url(#m)">
-            <path stroke="#1d1b27" stroke-width="20" stroke-linejoin="round" d="M451.0 257.2L460.6 171.9L563.4 171.9L573.0 257.2L649.0 288.7L716.2 235.1L788.9 307.8L735.3 375.0L766.8 451.0L852.1 460.6L852.1 563.4L766.8 573.0L735.3 649.0L788.9 716.2L716.2 788.9L649.0 735.3L573.0 766.8L563.4 852.1L460.6 852.1L451.0 766.8L375.0 735.3L307.8 788.9L235.1 716.2L288.7 649.0L257.2 573.0L171.9 563.4L171.9 460.6L257.2 451.0L288.7 375.0L235.1 307.8L307.8 235.1L375.0 288.7Z"/>
+            <path stroke="#ffffff" stroke-width="20" stroke-linejoin="round" d="M451.0 257.2L460.6 171.9L563.4 171.9L573.0 257.2L649.0 288.7L716.2 235.1L788.9 307.8L735.3 375.0L766.8 451.0L852.1 460.6L852.1 563.4L766.8 573.0L735.3 649.0L788.9 716.2L716.2 788.9L649.0 735.3L573.0 766.8L563.4 852.1L460.6 852.1L451.0 766.8L375.0 735.3L307.8 788.9L235.1 716.2L288.7 649.0L257.2 573.0L171.9 563.4L171.9 460.6L257.2 451.0L288.7 375.0L235.1 307.8L307.8 235.1L375.0 288.7Z"/>
           </g>
         </g>
       </g>

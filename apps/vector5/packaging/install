@@ -10,8 +10,9 @@ cp -a --no-preserve=ownership "$3" "$lib/firefox"
 desktop=$root/usr/share/applications/org.denialwm.Vector5.desktop
 install -Dm644 "$app/org.denialwm.Vector5.desktop" "$desktop"
 sed -i 's|^Exec=.*|Exec=/usr/lib/vector5/vector5 %u|' "$desktop"
-install -Dm644 "$app/org.denialwm.Vector5.png" \
-  "$root/usr/share/icons/hicolor/512x512/apps/org.denialwm.Vector5.png"
+for icon in org.denialwm.Vector5{,-dark}.png; do
+  install -Dm644 "$app/$icon" "$root/usr/share/icons/hicolor/512x512/apps/$icon"
+done
 install -Dm644 "$app/../../LICENSE.md" \
   "$root/usr/share/licenses/vector5/LICENSE.md"
 # Mozilla's license asks for where its source is.

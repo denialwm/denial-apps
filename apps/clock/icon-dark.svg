@@ -10,7 +10,7 @@
     <filter id="under" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
       <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
       <feOffset dy="12" result="b"/>
-      <feFlood flood-color="#1d1b27" flood-opacity="0.18"/>
+      <feFlood flood-color="#000000" flood-opacity="0.5"/>
       <feComposite in2="b" operator="in"/>
       <feMerge>
         <feMergeNode/>
@@ -18,9 +18,9 @@
       </feMerge>
     </filter>
   </defs>
-  <rect x="14" y="14" width="996" height="996" rx="108" fill="#ffffff"/>
+  <rect x="14" y="14" width="996" height="996" rx="108" fill="#1d1b27"/>
   <g filter="url(#under)">
-    <g fill="#1d1b27">
+    <g fill="#ffffff">
       <g clip-path="url(#l)">
         <path fill-rule="evenodd" d="M512 152A360 360 0 1 1 512 872A360 360 0 1 1 512 152ZM512 250A262 262 0 1 0 512 774A262 262 0 1 0 512 250Z"/>
         <path transform="translate(512 544) rotate(-50)" d="M0 -240C20.0 -172.8 40 -100.8 32.0 0H-32.0C-40 -100.8 -20.0 -172.8 0 -240Z"/>
