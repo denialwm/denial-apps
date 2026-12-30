@@ -98,21 +98,21 @@ Phone's PNG is `org.denialwm.Calls.png`. The icon on its message notifications
 is `apps/phone/packaging/org.denialwm.Messages.png`, from `messages-icon.svg`
 beside it.
 
-Phone, Messages, Camera, Files, Packages, Settings and Sensors are one set, and
-a new app's icon follows it:
+They are one set, in the language of Vector5's logo and Denial's mark, and a
+new app's icon follows it:
 
-- The 1024-unit canvas holds a tile from 16 to 1008. Its path, vertical
-  gradient and thin light rim are the same in every file; copy them.
-- Each app has a hue of its own. Taken: blue Phone, green Messages and
-  Calculator, violet Camera, amber Files, coral Packages, slate Settings, teal
-  Sensors, navy Clock, white Gallery, near-black Vector5.
-- One cream object, lit from above, with one soft shadow in the tile's darkest
-  shade. Its outline alone says which app it is at 24 px.
-- One warm accent, orange or amber, on the part that matters.
+- The 1024-unit canvas holds one flat tile, `#1d1b27`, the same in every file.
+- The symbol is two flat pieces: one white, one in the app's own color. No
+  gradients, shadows, outlines or highlights.
+- The pieces are blades and crescents: thick in the middle, running out to a
+  point, with an even gap of about 40 units where they meet.
+- Its outline alone says which app it is at 32 px, and its color is no other
+  app's. Taken: lavender Vector5, blue Phone, green Messages, pink Camera, amber
+  Files, coral Packages, slate Settings, teal Sensors.
 
-Clock and Gallery have only their PNGs. Vector5's is its own logo, outside the
-set. Calculator's is coffeecode's drawing, under the app's license (see its
-README).
+Calculator, Clock and Gallery are not in the set. Calculator's is coffeecode's
+drawing, under the app's license (see its README); Clock and Gallery have only
+their PNGs.
 
 On the phone, an app's `.desktop` file goes in `~/.local/share/applications`
 and its icon in `~/.local/share/icons/hicolor/512x512/apps`; the `Icon=` key

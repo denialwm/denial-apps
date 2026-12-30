@@ -1,21 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>Phone</title>
-  <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5fb0ff"/><stop offset="1" stop-color="#1b56d6"/></linearGradient>
-    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".35" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".06"/></linearGradient>
-    <linearGradient id="cream" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fffefa"/><stop offset="1" stop-color="#e9e6dc"/></linearGradient>
-    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="20"/></filter>
-    <clipPath id="edge"><path d="M271 16H753C927.675 16 1008 96.325 1008 271V753C1008 927.675 927.675 1008 753 1008H271C96.325 1008 16 927.675 16 753V271C16 96.325 96.325 16 271 16Z"/></clipPath>
-    <linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="588" y1="204" x2="820" y2="436"><stop offset="0" stop-color="#ffd27a"/><stop offset="1" stop-color="#ff9d3f"/></linearGradient>
-  </defs>
-  <path fill="url(#tile)" d="M271 16H753C927.675 16 1008 96.325 1008 271V753C1008 927.675 927.675 1008 753 1008H271C96.325 1008 16 927.675 16 753V271C16 96.325 96.325 16 271 16Z"/>
-  <g clip-path="url(#edge)">
-    <path fill="none" stroke="url(#rim)" stroke-width="14" d="M271 16H753C927.675 16 1008 96.325 1008 271V753C1008 927.675 927.675 1008 753 1008H271C96.325 1008 16 927.675 16 753V271C16 96.325 96.325 16 271 16Z"/>
-    <g transform="translate(0 22)" fill="#0a2a7a" fill-opacity="0.42" filter="url(#soft)"><path transform="translate(462 562) rotate(-135) scale(1.1)" d="M-290 78C-312 -72 -160 -146 0 -146C160 -146 312 -72 290 78C286 108 262 122 234 117L152 102C126 97 110 80 109 54L107 8C106 -12 94 -23 75 -26C26 -33 -26 -33 -75 -26C-94 -23 -106 -12 -107 8L-109 54C-110 80 -126 97 -152 102L-234 117C-262 122 -286 108 -290 78Z"/></g>
-    <g fill="url(#cream)"><path transform="translate(462 562) rotate(-135) scale(1.1)" d="M-290 78C-312 -72 -160 -146 0 -146C160 -146 312 -72 290 78C286 108 262 122 234 117L152 102C126 97 110 80 109 54L107 8C106 -12 94 -23 75 -26C26 -33 -26 -33 -75 -26C-94 -23 -106 -12 -107 8L-109 54C-110 80 -126 97 -152 102L-234 117C-262 122 -286 108 -290 78Z"/></g>
-    <g fill="none" stroke="url(#ring)" stroke-width="56" stroke-linecap="round">
-      <path d="M588 330A106 106 0 0 1 694 436"/>
-      <path d="M588 204A232 232 0 0 1 820 436"/>
-    </g>
+  <rect x="14" y="14" width="996" height="996" rx="108" fill="#1d1b27"/>
+  <g fill="#ffffff">
+    <path transform="translate(440 584) rotate(-135)" d="M-330 118C-322 -74 -170 -168 0 -168C170 -168 322 -74 330 118C274 152 200 144 154 98C120 64 128 22 100 -4C70 -30 -70 -30 -100 -4C-128 22 -120 64 -154 98C-200 144 -274 152 -330 118Z"/>
+  </g>
+  <g fill="#8fbcff">
+    <path d="M335.8 179.8A400 400 0 0 1 844.2 688.2A717.0 717.0 0 0 0 335.8 179.8Z"/>
   </g>
 </svg>
