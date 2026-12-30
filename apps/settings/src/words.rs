@@ -326,6 +326,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Wallpaper", "壁纸"),
     ("Accent colour", "强调色"),
     ("From wallpaper", "取自壁纸"),
+    ("Wallpaper colours", "壁纸颜色"),
     ("Lavender", "薰衣草紫"),
     ("Blue", "蓝色"),
     ("Teal", "青色"),

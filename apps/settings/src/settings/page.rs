@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use denial_look::mobile::TOUCH;
 use denial_look::{INSET, nested_radius};
-use denial_look_gpui::{Icon, control_fill, control_radius, icon, island, say, solid};
+use denial_look_gpui::{Icon, color, control_fill, control_radius, icon, island, say, solid};
 use gpui::{
     Axis, Context, DispatchPhase, Div, ElementId, FontWeight, HitboxBehavior, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful, TouchDragEvent,
@@ -22,6 +22,9 @@ pub(super) const FAINT: f32 = 0.5;
 
 /// Around and between the options of a segmented choice.
 const SEGMENT_GAP: f32 = 3.0;
+
+/// A colour swatch with its ring: a fingertip's.
+const SWATCH: f32 = 40.0;
 
 /// What a slider does with each new level, and whether the finger has let
 /// go.
@@ -277,6 +280,44 @@ impl Settings {
             .child(self.segmented(options, picked, live, cx, pick))
     }
 
+    /// The colours the wallpaper offers as the accent, side by side under the
+    /// row's title, the accent ringed.
+    fn accent_swatches(
+        &self,
+        item: &'static Item,
+        ends: (bool, bool),
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let accent = self.wallpaper_accent();
+        let ring = self.look.palette.foreground;
+        let swatches = self
+            .wallpaper_accents
+            .iter()
+            .enumerate()
+            .map(|(ix, &argb)| {
+                // The press and the pointer light what is around the colour.
+                let swatch = div()
+                    .id((item.key, ix))
+                    .flex_none()
+                    .size(px(SWATCH))
+                    .p(px(3.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(color(ring, if argb == accent { 1.0 } else { 0.0 }))
+                    .child(div().size_full().rounded_full().bg(solid(argb & 0xFF_FFFF)));
+                self.live(swatch, live, cx, move |this, _, cx| {
+                    this.pick_wallpaper_accent(argb, cx)
+                })
+            });
+        self.frame(item.key, ends)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(self.line(item.icon, item.title.into(), self.detail(item)))
+            .child(div().flex().flex_wrap().gap(px(12.)).children(swatches))
+    }
+
     /// One setting's row.
     pub(super) fn setting(
         &self,
@@ -290,6 +331,9 @@ impl Settings {
         let live = layer.live() && changes;
         if item.key == "style.cursorTheme" {
             return self.cursor_cards(item.key, (first, last), live, cx);
+        }
+        if item.key == "style.wallpaperAccent" {
+            return self.accent_swatches(item, (first, last), live, cx);
         }
         let palette = &self.look.palette;
         let detail = self.detail(item);

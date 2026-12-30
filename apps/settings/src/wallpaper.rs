@@ -29,6 +29,36 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
+/// Where the shell keeps the colours the wallpaper offers as the accent:
+/// `$XDG_STATE_HOME/denial/wallpaper-accents.json`, else under
+/// `~/.local/state`.
+pub fn accents_file() -> Option<PathBuf> {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home().map(|home| home.join(".local/state")))
+        .map(|dir| dir.join("denial/wallpaper-accents.json"))
+}
+
+/// The colours the wallpaper offers as the accent, its own first: ARGB, as
+/// Denial's settings keep colours. None while the accent is not the
+/// wallpaper's.
+pub fn accents() -> Vec<u32> {
+    accents_file()
+        .and_then(|file| std::fs::read(file).ok())
+        .map(|bytes| accents_in(&bytes))
+        .unwrap_or_default()
+}
+
+fn accents_in(bytes: &[u8]) -> Vec<u32> {
+    let kept: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
+    kept["colors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|color| u32::try_from(color.as_u64()?).ok())
+        .collect()
+}
+
 fn cache() -> Option<PathBuf> {
     std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -224,6 +254,13 @@ pub fn video_thumbnail(file: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wallpaper_s_accents_are_read_in_order() {
+        let kept = br#"{"version":1,"colors":[4289080107,4281019302]}"#;
+        assert_eq!(accents_in(kept), [0xFFA6_2B2B, 0xFF2B_2BA6]);
+        assert!(accents_in(b"{\"colors\"").is_empty());
+    }
 
     #[test]
     fn videos_are_listed_once_and_the_one_playing_first() {

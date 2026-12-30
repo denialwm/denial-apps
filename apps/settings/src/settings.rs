@@ -889,6 +889,8 @@ pub struct Settings {
     storage: Storage,
     installed: Installed,
     wallpapers: Wallpapers,
+    /// The colours the wallpaper offers as the accent (`wallpaper::accents`).
+    wallpaper_accents: Vec<u32>,
     tones: tones::Tones,
     always_on: always_on::State,
     slots: app_slots::Slots,
@@ -1225,6 +1227,7 @@ impl Settings {
             storage: Storage::default(),
             installed: Installed::default(),
             wallpapers: Wallpapers::default(),
+            wallpaper_accents: wallpaper::accents(),
             tones: tones::Tones::default(),
             always_on: always_on::State::default(),
             slots: app_slots::Slots::default(),
@@ -1263,18 +1266,27 @@ impl Settings {
         settings
     }
 
-    /// Takes Denial's look afresh whenever its settings change.
+    /// Takes Denial's look, and the accents the wallpaper offers, afresh
+    /// whenever they change.
     async fn follow_settings(this: WeakEntity<Self>, cx: &mut AsyncApp) {
         let mut watch = match SettingsWatch::new() {
-            Ok(watch) => watch,
+            Ok(watch) => match wallpaper::accents_file() {
+                Some(file) => watch.also(&file),
+                None => watch,
+            },
             Err(error) => return eprintln!("settings: following Denial's settings: {error}"),
         };
         loop {
             if let Err(error) = watch.changed().await {
                 return eprintln!("settings: following Denial's settings: {error}");
             }
-            let look = cx.background_spawn(async { Look::load() }).await;
-            let taken = this.update(cx, |view, cx| view.take_look(look, cx));
+            let (look, accents) = cx
+                .background_spawn(async { (Look::load(), wallpaper::accents()) })
+                .await;
+            let taken = this.update(cx, |view, cx| {
+                view.wallpaper_accents = accents;
+                view.take_look(look, cx)
+            });
             if taken.is_err() {
                 return;
             }

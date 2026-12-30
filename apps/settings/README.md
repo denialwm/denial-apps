@@ -266,9 +266,11 @@ where its value lives (`src/settings/bound.rs`):
   fingerprint unlock, the lock's delay once the screen goes off
   (`power.screenOffLockDelaySeconds`; Never turns `power.idleLockEnabled`
   off),
-  the accent, the material and what it takes (glass opacities and frost,
-  or blur quality and panel and card opacity), roundness and the lock
-  screen's clock and wallpaper.
+  the accent and, from the wallpaper, which of the colours the shell keeps
+  in `$XDG_STATE_HOME/denial/wallpaper-accents.json` it is
+  (`appearance.wallpaperAccentColor`), the material and what it takes (glass
+  opacities and frost, or blur quality and panel and card opacity), roundness
+  and the lock screen's clock and wallpaper.
 - Media volume controls apps, alarms and other playback through
   Denial's `audio.get` and `audio.set`. Phones also show Ring volume
   (`sound.ringVolume` in Denial's settings, 0 to 100%, which Phonewave's

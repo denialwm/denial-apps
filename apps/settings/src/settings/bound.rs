@@ -175,6 +175,9 @@ impl Settings {
         if item.key == "style.allowTransparency" {
             return self.opaque_until_accepted();
         }
+        if item.key == "style.wallpaperAccent" && self.wallpaper_accents.is_empty() {
+            return false;
+        }
         // The always-on display needs a panel that keeps a picture while
         // off; the sensor's ring, an under-display sensor too.
         if matches!(
@@ -270,6 +273,24 @@ impl Settings {
             }
             _ => None,
         }
+    }
+
+    /// Which of the wallpaper's colours is the accent, ARGB: the one picked
+    /// while the wallpaper offers it, else the one Denial uses now.
+    pub(super) fn wallpaper_accent(&self) -> u32 {
+        self.kept("appearance.wallpaperAccentColor")
+            .and_then(Value::as_u64)
+            .and_then(|argb| u32::try_from(argb).ok())
+            .filter(|argb| self.wallpaper_accents.contains(argb))
+            .unwrap_or(0xFF00_0000 | self.look.accent)
+    }
+
+    pub(super) fn pick_wallpaper_accent(&mut self, argb: u32, cx: &mut Context<Self>) {
+        self.change(
+            "Accent colour",
+            move |document| denial::put(document, "appearance.wallpaperAccentColor", json!(argb)),
+            cx,
+        );
     }
 
     /// What a choice, or a row that opens a screen, shows under its title.

@@ -847,6 +847,9 @@ pub static GROUPS: &[Group] = &[
                         )
                         .icon(Icon::Palette)
                         .from(Source::Own),
+                        item("style.wallpaperAccent", "Wallpaper colours", Kind::Opens)
+                            .from(Source::Own)
+                            .only("style.accent", &[0]),
                         item("style.customAccent", "Custom accent colour", Kind::Opens)
                             .detail("The focused-window border follows the accent.")
                             .from(Source::Own),
