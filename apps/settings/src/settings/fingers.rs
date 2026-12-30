@@ -174,18 +174,20 @@ impl Settings {
     }
 
     /// The ring around the sensor under the screen, while a finger is added
-    /// and the reader is there; `size` is the window's, which fills the
-    /// panel.
+    /// and the reader is there. On a phone where the window starts below the
+    /// status bar, `SensorPlace::in_window` accounts for the top strip so the
+    /// ring lands directly on the compositor's illumination target.
     pub(super) fn sensor_ring(&self, size: gpui::Size<gpui::Pixels>) -> Option<Div> {
-        let [left, top, width, height] = self.fingers.adding.as_ref()?.sensor?;
-        let (window_width, window_height) = (f32::from(size.width), f32::from(size.height));
+        let sensor = self.fingers.adding.as_ref()?.sensor?;
+        let [left, top, width, height] =
+            sensor.in_window(f32::from(size.width), f32::from(size.height), self.wide);
         Some(
             div()
                 .absolute()
-                .left(px(left * window_width))
-                .top(px(top * window_height))
-                .w(px(width * window_width))
-                .h(px(height * window_height))
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
                 .rounded_full()
                 .border(px(3.))
                 .border_color(solid(self.look.accent)),

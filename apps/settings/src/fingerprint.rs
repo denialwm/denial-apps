@@ -85,19 +85,55 @@ pub fn save_names(names: &HashMap<String, String>) -> std::io::Result<()> {
     std::fs::rename(&temporary, &file)
 }
 
-/// Where the sensor is on the panel, as fractions of its width and height:
-/// left, top, width, height. None for a reader not under the screen.
-pub fn sensor() -> Option<[f32; 4]> {
+/// Where the sensor is on the panel, as fractions of its width and height,
+/// plus the panel's aspect ratio (`panel_height / panel_width`) so a window
+/// trimmed below the mobile status bar can map panel coordinates cleanly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SensorPlace {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub panel_aspect: f32,
+}
+
+impl SensorPlace {
+    /// Maps this panel-relative sensor rectangle into window coordinates
+    /// `(left, top, width, height)`. On a phone where the window sits below the
+    /// status bar (`window_width == panel_width`, `window_height < panel_height`),
+    /// the full panel height is recovered from `window_width * panel_aspect`
+    /// and the missing top strip (`panel_height - window_height`) is subtracted
+    /// so the ring aligns with the compositor's full-panel illumination target.
+    pub fn in_window(self, window_width: f32, window_height: f32, wide: bool) -> [f32; 4] {
+        let panel_height = if !wide && self.panel_aspect > 0.0 {
+            (window_width * self.panel_aspect).max(window_height)
+        } else {
+            window_height
+        };
+        let top_inset = panel_height - window_height;
+        [
+            self.left * window_width,
+            self.top * panel_height - top_inset,
+            self.width * window_width,
+            self.height * panel_height,
+        ]
+    }
+}
+
+/// Where the sensor is on the panel, as fractions of its width and height.
+/// None for a reader not under the screen.
+pub fn sensor() -> Option<SensorPlace> {
     let place: serde_json::Value =
         serde_json::from_slice(&std::fs::read("/etc/denial/fingerprint.json").ok()?).ok()?;
     let number = |key: &str| place[key].as_f64().map(|value| value as f32);
     let (panel_width, panel_height) = (number("panel_width")?, number("panel_height")?);
-    (panel_width > 0.0 && panel_height > 0.0).then_some([
-        number("x")? / panel_width,
-        number("y")? / panel_height,
-        number("width")? / panel_width,
-        number("height")? / panel_height,
-    ])
+    (panel_width > 0.0 && panel_height > 0.0).then_some(SensorPlace {
+        left: number("x")? / panel_width,
+        top: number("y")? / panel_height,
+        width: number("width")? / panel_width,
+        height: number("height")? / panel_height,
+        panel_aspect: panel_height / panel_width,
+    })
 }
 
 /// How adding a finger goes.
@@ -663,6 +699,34 @@ mod tests {
             Some(Event::Refused(_))
         ));
         assert_eq!(event(json!({"event": "expired"})), Some(Event::Ended));
+    }
+
+    #[test]
+    fn sensor_place_compensates_for_mobile_status_bar_inset() {
+        let place = SensorPlace {
+            left: 606.0 / 1440.0,
+            top: 2349.0 / 3216.0,
+            width: 228.0 / 1440.0,
+            height: 228.0 / 3216.0,
+            panel_aspect: 3216.0 / 1440.0,
+        };
+        // Scale 2.25, apps.scale 1.25, APP_ZOOM 0.9, 48 logical px status inset.
+        let panel_w = 1440.0 / 2.25 / 1.25 / 0.9;
+        let panel_h = 3216.0 / 2.25 / 1.25 / 0.9;
+        let inset = 48.0 / 1.25 / 0.9;
+        let [x, y, w, h] = place.in_window(panel_w, panel_h - inset, false);
+        let to_phys = 0.9 * 1.25 * 2.25;
+        assert!((x * to_phys - 606.0).abs() < 1e-3);
+        assert!(((y + inset) * to_phys - 2349.0).abs() < 1e-3);
+        assert!((w * to_phys - 228.0).abs() < 1e-3);
+        assert!((h * to_phys - 228.0).abs() < 1e-3);
+
+        // Full-panel (self-managed or fullscreen) window keeps top_inset == 0.
+        let [fx, fy, fw, fh] = place.in_window(panel_w, panel_h, false);
+        assert!((fx * to_phys - 606.0).abs() < 1e-3);
+        assert!((fy * to_phys - 2349.0).abs() < 1e-3);
+        assert!((fw * to_phys - 228.0).abs() < 1e-3);
+        assert!((fh * to_phys - 228.0).abs() < 1e-3);
     }
 
     /// Lists the fingers on a phone: `cargo test -- --ignored --nocapture
