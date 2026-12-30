@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::{Command as ProcessCommand, ExitCode, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
@@ -26,7 +27,7 @@ use denial_clock::schedule::{
     now_epoch_ms, now_epoch_secs, read_twenty_four_hour_clock, read_vibration_strength,
 };
 use futures_lite::{StreamExt, future};
-use zbus::object_server::SignalEmitter;
+use zbus::object_server::{InterfaceRef, SignalEmitter};
 use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::{Connection, fdo};
 
@@ -117,6 +118,9 @@ enum Cmd {
 
 struct ClockInterface {
     tx: Sender<Cmd>,
+    /// Atomic because a method waiting for the main loop holds the interface:
+    /// the loop could never borrow it to write.
+    next_alarm: AtomicI64,
 }
 
 #[zbus::interface(name = "org.denialwm.Clock1")]
@@ -251,6 +255,13 @@ impl ClockInterface {
         Ok(())
     }
 
+    /// When the next alarm rings, snoozed ones included, in Unix seconds; 0
+    /// without one.
+    #[zbus(property)]
+    fn next_alarm(&self) -> i64 {
+        self.next_alarm.load(Ordering::Relaxed)
+    }
+
     #[zbus(signal)]
     async fn state_changed(emitter: &SignalEmitter<'_>, snapshot_json: String) -> zbus::Result<()>;
 }
@@ -344,10 +355,12 @@ impl Daemon {
             .collect()
     }
 
+    fn next_alarm(&self) -> Option<(String, i64)> {
+        next_upcoming_alarm(&self.active_alarms_for_schedule(), now_epoch_secs())
+    }
+
     fn snapshot(&self) -> ClockSnapshot {
-        let now = now_epoch_secs();
-        let sched_alarms = self.active_alarms_for_schedule();
-        let next = next_upcoming_alarm(&sched_alarms, now);
+        let next = self.next_alarm();
         ClockSnapshot {
             alarms: self.state.alarms.clone(),
             timers: self.state.timers.clone(),
@@ -551,7 +564,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let session = zbus::connection::Builder::session()?
         .name(CLOCK_SERVICE)?
-        .serve_at(CLOCK_PATH, ClockInterface { tx: cmd_tx })?
+        .serve_at(
+            CLOCK_PATH,
+            ClockInterface {
+                tx: cmd_tx,
+                next_alarm: AtomicI64::new(0),
+            },
+        )?
         .build()
         .await?;
 
@@ -673,6 +692,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .object_server()
         .interface::<_, ClockInterface>(CLOCK_PATH)
         .await?;
+
+    announce_next_alarm(&daemon, &iface_ref).await;
 
     // Initial sync with wake service and arm local timer.
     sync_wake(&mut daemon, wake_proxy.as_ref()).await;
@@ -1009,9 +1030,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let _ = arm_abs_ns(&local_timer, daemon.next_local_target());
             let emitter = iface_ref.signal_emitter();
             let _ = ClockInterface::state_changed(emitter, daemon.snapshot_json()).await;
+            announce_next_alarm(&daemon, &iface_ref).await;
         } else {
             let _ = arm_abs_ns(&local_timer, daemon.next_local_target());
         }
+    }
+}
+
+/// Updates `NextAlarm` on the bus, which hears of it only when it changed.
+async fn announce_next_alarm(daemon: &Daemon, iface: &InterfaceRef<ClockInterface>) {
+    let next = daemon.next_alarm().map_or(0, |(_, ts)| ts);
+    let clock = iface.get().await;
+    if clock.next_alarm.swap(next, Ordering::Relaxed) != next {
+        let _ = clock.next_alarm_changed(iface.signal_emitter()).await;
     }
 }
 

@@ -11,6 +11,10 @@ Background services for Denial's Clock app (`apps/clock`):
   holding a `systemd-logind` `sleep` block inhibitor across RTC wake handoff
   and active ringing.
 
+Its `NextAlarm` property (`x`) is when the next alarm rings, snoozed ones
+included, in Unix seconds, and 0 without one. `PropertiesChanged` tells when it
+moves. Denial's home screen clocks show it.
+
 An alarm's `tone` is a string: the id of a built-in tone (`dawn`, `bells`,
 `chime`, `classic`, `horizon`, `pulse`), `none`, or a sound file's absolute
 path; anything else is `dawn`. The built-in tones are code, from Phonewave's
