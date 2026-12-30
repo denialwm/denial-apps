@@ -68,7 +68,7 @@ const MATERIALS: [(&str, &str); 3] = [("glass", "Glass"), ("blur", "Blur"), ("of
 const ESSENTIALS: [&str; 6] = [
     "closeWindow",
     "minimizeWindow",
-    "openOverview",
+    "toggleOverview",
     "windowSwitcher",
     "toggleMaximize",
     "toggleFullscreen",
