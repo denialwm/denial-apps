@@ -141,7 +141,7 @@ pub fn set(wanted: Wanted) -> Result<Current, String> {
     let show_home = || match &plan.home {
         Some(home) => {
             let mut shell = shell.clone();
-            state::put(&mut shell, home, None);
+            state::put(&mut shell, home, state::Screens::home());
             state::write(&shell).map_err(|error| error.to_string())
         }
         None => Ok(()),

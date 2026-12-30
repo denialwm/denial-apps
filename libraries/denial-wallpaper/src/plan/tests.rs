@@ -27,7 +27,7 @@ impl Before {
                 resource: "file:/h.jpg".into(),
                 placement: PLACED,
             },
-            None,
+            state::Screens::Phone,
         );
         let mut document = json!({"lockScreen": {"dimAmount": 0.3}, "other": 1});
         if own {
@@ -53,7 +53,7 @@ impl Before {
         let plan = plan(&before, pick);
         let mut state = self.state.clone();
         if let Some(home) = &plan.home {
-            state::put(&mut state, home, None);
+            state::put(&mut state, home, state::Screens::Phone);
         }
         let mut document = self.document.clone();
         plan.put_lock(&mut document);

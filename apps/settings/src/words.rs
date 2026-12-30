@@ -431,6 +431,10 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Use desktop wallpaper", "使用桌面壁纸"),
     ("Using desktop wallpaper", "正在使用桌面壁纸"),
     ("Saved wallpaper", "已保存的壁纸"),
+    (
+        "{displays}: own wallpaper until you pick one here",
+        "{displays}：使用单独的壁纸，在此选择后统一更换",
+    ),
     ("Wallpaper status unavailable", "壁纸状态不可用"),
     ("Live / app-managed wallpaper active", "动态壁纸或应用提供的壁纸正在使用"),
     ("Live / app-managed wallpaper: {apps}", "动态壁纸或应用提供的壁纸：{apps}"),

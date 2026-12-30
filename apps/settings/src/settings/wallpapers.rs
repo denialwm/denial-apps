@@ -127,6 +127,8 @@ enum Head {
     Previews,
     /// What is on screen instead of the wallpaper kept.
     Status,
+    /// The displays that do not show the desktop's picture.
+    Own,
     /// The picture where it sits, and what moves it.
     Placement,
     /// "Pause live wallpaper under apps".
@@ -268,7 +270,10 @@ impl Settings {
             Target::Home => vec![Head::Placement],
             Target::Lock if mobile() => vec![Head::Placement],
             Target::Lock => vec![Head::Switch, Head::Placement],
-            Target::Desktop => vec![Head::Switch, Head::Status, Head::Placement],
+            Target::Desktop if self.wallpapers.own.is_empty() => {
+                vec![Head::Switch, Head::Status, Head::Placement]
+            }
+            Target::Desktop => vec![Head::Switch, Head::Status, Head::Own, Head::Placement],
             Target::Monitor => vec![Head::Status, Head::Placement],
         };
         // A phone says it only of another program's, which hides what the
@@ -345,7 +350,7 @@ impl Settings {
             Piece::Head(head) => {
                 let item = Item::apart(self.wallpaper_head(head, target, width, live, cx));
                 match head {
-                    Head::Status | Head::Placement => switched(item),
+                    Head::Status | Head::Own | Head::Placement => switched(item),
                     Head::Pause if tab == Tab::Videos => turned(item),
                     _ => item,
                 }
@@ -421,6 +426,12 @@ impl Settings {
                 .into_any_element(),
             Head::Previews => self.previews_island(width, live, cx).into_any_element(),
             Head::Status => self.notice_row(self.wallpaper_status()).into_any_element(),
+            Head::Own => self
+                .notice_row(fill(
+                    "{displays}: own wallpaper until you pick one here",
+                    &[("displays", &self.wallpapers.own.join(", "))],
+                ))
+                .into_any_element(),
             Head::Placement => self.placement(target, width, live, cx).into_any_element(),
             Head::Pause => {
                 let layer = if live { Layer::Shown } else { Layer::Leaving };
@@ -885,6 +896,7 @@ impl Settings {
             .monitor
             .as_ref()
             .map(|monitor| state::picture(&shell, Some(&monitor.name)));
+        self.wallpapers.own = own(&shell);
     }
 
     /// Makes the previews' small copies of the pictures that show, and
@@ -1003,7 +1015,7 @@ impl Settings {
     }
 
     /// `tile`, picked by a tap; one that shows already only where the tap
-    /// asks for a place.
+    /// asks for a place, or where a display shows another.
     fn tile_tap(
         &self,
         tile: Stateful<Div>,
@@ -1013,7 +1025,12 @@ impl Settings {
         cx: &mut Context<Self>,
         pick: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        if live && !self.wallpaper_busy() && (!picked || target == Target::Phone) {
+        let again = match target {
+            Target::Phone => true,
+            Target::Desktop => !self.wallpapers.own.is_empty(),
+            _ => false,
+        };
+        if live && !self.wallpaper_busy() && (!picked || again) {
             self.tappable(tile, cx, pick)
         } else {
             tile
@@ -1693,6 +1710,7 @@ impl Settings {
                     // Else the next pick's outcome is on its way.
                     if view.wallpapers.setting == 0 {
                         view.wallpapers.now = now;
+                        view.wallpapers.own = own(&state::read());
                     }
                 });
                 view.wallpaper_set(set, cx)
@@ -1727,6 +1745,11 @@ impl super::Wallpapers {
         .map(|picture| picture.resource.clone())
         .collect()
     }
+}
+
+/// The displays that show a picture of their own, as the shell's file says.
+fn own(shell: &serde_json::Value) -> Vec<String> {
+    state::own(shell).map(str::to_owned).collect()
 }
 
 /// The wallpaper folder, the home folder in it as `~`.

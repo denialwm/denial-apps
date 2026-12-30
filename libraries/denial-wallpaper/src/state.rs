@@ -5,7 +5,31 @@
 use serde_json::{Value, json};
 
 use crate::plan::Picture;
-use crate::{DENIAL, Placement, number, paths};
+use crate::{DENIAL, Placement, mobile, number, paths};
+
+/// The screens a picture or a placement is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Screens<'a> {
+    /// Every display of a desktop, as "All displays" is in the shell's
+    /// picker: none keeps a picture of its own.
+    All,
+    /// A phone's own screen. A monitor beside it is set apart from it, and
+    /// keeps the picture it has of its own.
+    Phone,
+    /// The monitor of this name alone.
+    Monitor(&'a str),
+}
+
+impl Screens<'_> {
+    /// The screens home or the desktop is on here.
+    pub(crate) fn home() -> Self {
+        if mobile() {
+            Screens::Phone
+        } else {
+            Screens::All
+        }
+    }
+}
 
 /// Whether `name` is the device's own panel, as Denial tells its outputs
 /// apart: the panels of phones and laptops.
@@ -74,22 +98,34 @@ pub(crate) fn resources(state: &Value) -> impl Iterator<Item = &str> {
     )
 }
 
-/// Shows `picture` on every screen without one of its own, or on the monitor
-/// named `output` alone; monitors keep theirs. The file keeps its version
-/// and its dimming.
-pub fn put(state: &mut Value, picture: &Picture, output: Option<&str>) {
-    match output {
-        Some(name) => entry(state, "outputs", name, json!(picture.resource)),
-        None => {
-            state["all"] = json!(picture.resource);
-            forget_built_in(state, "outputs");
-        }
-    }
-    put_placement(state, picture.placement, output);
+/// The displays that show a picture of their own instead of the one for
+/// every display, by name.
+pub fn own(state: &Value) -> impl Iterator<Item = &str> {
+    state["outputs"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, picture)| picture.is_string() && **picture != state["all"])
+        .map(|(name, _)| name.as_str())
 }
 
-fn put_placement(state: &mut Value, placement: Placement, output: Option<&str>) {
-    if let Some(name) = output {
+/// Shows `picture` on `screens`. The file keeps its version and its dimming.
+pub fn put(state: &mut Value, picture: &Picture, screens: Screens) {
+    match screens {
+        Screens::Monitor(name) => entry(state, "outputs", name, json!(picture.resource)),
+        _ => {
+            state["all"] = json!(picture.resource);
+            // A built-in screen's picture is the one for every screen.
+            keep(state, "outputs", |name| {
+                screens == Screens::Phone && !internal(name)
+            });
+        }
+    }
+    put_placement(state, picture.placement, screens);
+}
+
+fn put_placement(state: &mut Value, placement: Placement, screens: Screens) {
+    if let Screens::Monitor(name) = screens {
         entry(
             state,
             "outputAlignments",
@@ -110,8 +146,14 @@ fn put_placement(state: &mut Value, placement: Placement, output: Option<&str>) 
     state["horizontalAlignment"] = json!(anchor(placement.x, ["left", "center", "right"]));
     state["verticalAlignment"] = json!(anchor(placement.y, ["top", "center", "bottom"]));
     state["zoom"] = json!(placement.zoom);
-    forget_built_in(state, "outputAlignments");
-    forget_built_in(state, "outputZooms");
+    // On a desktop a place of its own is kept only with a picture of its
+    // own, which is not the one that moves.
+    let own: Vec<String> = own(state).map(str::to_owned).collect();
+    for key in ["outputAlignments", "outputZooms"] {
+        keep(state, key, |name| {
+            !internal(name) && (screens == Screens::Phone || own.iter().any(|own| own == name))
+        });
+    }
 }
 
 /// Shows `resource` on the monitor named `output` alone, placed afresh.
@@ -119,7 +161,7 @@ pub fn set_monitor(resource: &str, output: &str) -> std::io::Result<()> {
     let _turn = crate::apply::turn();
     let mut state = read();
     let picture = Picture::new(resource);
-    put(&mut state, &picture, Some(output));
+    put(&mut state, &picture, Screens::Monitor(output));
     write(&state)
 }
 
@@ -131,7 +173,8 @@ pub fn place(placement: Placement, output: Option<&str>) -> std::io::Result<()> 
     if state["all"].is_null() {
         state["all"] = json!(DENIAL);
     }
-    put_placement(&mut state, placement, output);
+    let screens = output.map_or_else(Screens::home, Screens::Monitor);
+    put_placement(&mut state, placement, screens);
     write(&state)
 }
 
@@ -143,11 +186,10 @@ fn entry(state: &mut Value, key: &str, name: &str, value: Value) {
     state[key][name] = value;
 }
 
-/// Drops the built-in screens' entries from the map at `key`: the device's
-/// own picture and placement are the ones for every screen.
-fn forget_built_in(state: &mut Value, key: &str) {
-    if let Some(map) = state[key].as_object_mut() {
-        map.retain(|name, _| !internal(name));
+/// Keeps in the map at `key` only the screens `kept` says to.
+fn keep(state: &mut Value, key: &str, kept: impl Fn(&str) -> bool) {
+    if let Some(map) = state.get_mut(key).and_then(Value::as_object_mut) {
+        map.retain(|name, _| kept(name));
     }
 }
 
@@ -163,7 +205,7 @@ mod tests {
             "outputs": {"DSI-1": "b", "DP-1": "c"},
             "outputAlignments": {"DSI-1": {"x": 1, "y": 0}, "DP-1": {"x": -1, "y": 0}},
         });
-        put(&mut state, &Picture::new("file:/new.jpg"), None);
+        put(&mut state, &Picture::new("file:/new.jpg"), Screens::Phone);
         assert_eq!(state["all"], json!("file:/new.jpg"));
         assert_eq!(state["darkness"], json!(0.2));
         assert_eq!(state["outputs"], json!({"DP-1": "c"}));
@@ -179,13 +221,61 @@ mod tests {
                 zoom: 2.0,
             },
         };
-        put(&mut state, &own, Some("DP-1"));
+        put(&mut state, &own, Screens::Monitor("DP-1"));
         assert_eq!(picture(&state, Some("DP-1")), own);
         assert_eq!(picture(&state, None), Picture::new("file:/new.jpg"));
         assert_eq!(
             resources(&state).collect::<Vec<_>>(),
             ["file:/new.jpg", "file:/monitor.jpg"]
         );
+    }
+
+    /// denialwm/denial-apps#39: a display with an entry of its own never
+    /// showed what was picked for all.
+    #[test]
+    fn a_desktops_picture_is_every_displays() {
+        let mut state = json!({
+            "version": 5,
+            "all": "file:/old.png",
+            "darkness": 0.2,
+            "outputs": {"HDMI-A-1": "file:/old_4x.png", "eDP-1": "file:/panel.png"},
+            "outputAlignments": {"HDMI-A-1": {"x": 1, "y": 0}},
+            "outputZooms": {"HDMI-A-1": 2.0},
+            "outputDarkness": {"HDMI-A-1": 0.5},
+        });
+        assert_eq!(own(&state).collect::<Vec<_>>(), ["HDMI-A-1", "eDP-1"]);
+        let new = Picture::new("file:/new.png");
+        put(&mut state, &new, Screens::All);
+        assert_eq!(own(&state).count(), 0);
+        for output in [None, Some("HDMI-A-1"), Some("eDP-1")] {
+            assert_eq!(picture(&state, output), new);
+        }
+        // Dimming is not the picture's: it stays.
+        assert_eq!(state["darkness"], json!(0.2));
+        assert_eq!(state["outputDarkness"], json!({"HDMI-A-1": 0.5}));
+    }
+
+    #[test]
+    fn moving_a_desktops_picture_moves_it_wherever_it_shows() {
+        let mut state = json!({
+            "all": "file:/a.png",
+            "outputs": {"DP-1": "file:/a.png", "DP-2": "file:/own.png"},
+            "outputAlignments": {"DP-1": {"x": 1, "y": 0}, "DP-2": {"x": -1, "y": 0}, "DP-3": {"x": 1, "y": 1}},
+            "outputZooms": {"DP-2": 3.0, "DP-3": 2.0},
+        });
+        let moved = Placement {
+            x: 0.5,
+            y: -0.5,
+            zoom: 1.5,
+        };
+        put_placement(&mut state, moved, Screens::All);
+        for output in ["DP-1", "DP-3"] {
+            assert_eq!(picture(&state, Some(output)).placement, moved);
+        }
+        // Another picture stays where it was put.
+        let other = picture(&state, Some("DP-2"));
+        assert_eq!(other.resource, "file:/own.png");
+        assert_eq!((other.placement.x, other.placement.zoom), (-1.0, 3.0));
     }
 
     #[test]

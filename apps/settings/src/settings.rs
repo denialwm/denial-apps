@@ -679,6 +679,8 @@ struct Wallpapers {
     now: denial_wallpaper::Current,
     /// What the monitor shows.
     monitor: Option<denial_wallpaper::Picture>,
+    /// The displays that show a picture of their own.
+    own: Vec<String>,
     /// The pictures that show, small and whole, by their resource.
     previews: HashMap<String, wallpapers::Small>,
     choices: Vec<wallpaper::Choice>,

@@ -317,7 +317,10 @@ where its value lives (`src/settings/bound.rs`):
   lets go, "Same as home" for the lock screen, and the same pictures, which
   there go to that screen unasked. On a desktop one screen switches between
   the desktop and the lock screen; the monitor beside a phone has one of its
-  own.
+  own. A picture picked for the desktop goes on every display, as "All
+  displays" does in the shell's picker; the screen names the displays that
+  have had one of their own, which end with it. On a phone the monitor
+  beside it keeps its own.
   - Local: Denial's own and the pictures in the wallpaper folder
     (`$DENIAL_WALLPAPER_DIR`, else `~/Pictures/Wallpapers`, as the shell has
     it), three to a row in the screen's shape, from thumbnails kept in
