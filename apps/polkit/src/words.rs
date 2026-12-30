@@ -81,6 +81,12 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Share your screen", "共享屏幕"),
     ("Share", "共享"),
     ("Choose what the app will see.", "选择应用可以看到的内容。"),
+    ("Choose what the app will see. You can pick several.", "选择应用可以看到的内容，可以多选。"),
+    ("Share this again without asking", "再次共享这些内容时不再询问"),
+    (
+        "Share this again without asking while the app runs",
+        "应用运行期间，再次共享这些内容时不再询问",
+    ),
     ("There is nothing to share.", "没有可共享的内容。"),
     ("Untitled window", "无标题窗口"),
     ("Search", "搜索"),

@@ -12,7 +12,7 @@ with the `denial` package as `/usr/lib/denial-apps/polkit`, with the command
 | `denial-polkit-agent --access` | denial-portal's Access request: whether an app may have the camera, the microphone, the location or all keyboard shortcuts. The portal starts it |
 | `denial-polkit-agent --app-chooser` | denial-portal's app chooser: which app opens a link or file, once or always. The portal starts it |
 | `denial-polkit-agent --file-chooser` | denial-portal's file chooser: the files or the folder an app opens, the file it saves, or the folder it saves several files into. The portal starts it |
-| `denial-polkit-agent --screen-share` | The screen-share picker: which screen or window an app records. xdg-desktop-portal-wlr starts it as its `dmenu` chooser |
+| `denial-polkit-agent --screen-share` | The screen-share picker: which screen or window an app records, or which ones when it takes several, and whether it may record them again without asking. denial-portal starts it |
 
 The agent starts the dialog as `/proc/self/exe`: when a package update
 replaces the file, the dialog still is the agent's own program, and the two
