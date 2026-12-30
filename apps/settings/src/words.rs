@@ -1510,6 +1510,46 @@ pub static CHINESE: &[(&str, &str)] = &[
         "网络看到的硬件地址",
     ),
     ("Join with a new password", "用新密码加入"),
+    ("IP settings", "IP 设置"),
+    ("Fixed", "固定"),
+    ("DNS servers", "DNS 服务器"),
+    ("Fixed IP address", "固定 IP 地址"),
+    (
+        "An address no other device on this network uses",
+        "这个网络中其他设备没有使用的地址",
+    ),
+    ("IP addresses, separated by commas", "IP 地址，以逗号分隔"),
+    (
+        "Enter an IPv4 address, such as 192.168.1.22/24",
+        "请输入 IPv4 地址，例如 192.168.1.22/24",
+    ),
+    ("Add the prefix, such as /24", "请加上前缀长度，例如 /24"),
+    (
+        "The prefix is a number from 1 to 32, or a netmask",
+        "前缀长度是 1 到 32 的数字，或者子网掩码",
+    ),
+    ("No device can have this address", "设备不能使用这个地址"),
+    (
+        "Enter an IPv4 address, such as 192.168.1.1",
+        "请输入 IPv4 地址，例如 192.168.1.1",
+    ),
+    (
+        "The gateway cannot be the address above",
+        "网关不能与上面的地址相同",
+    ),
+    (
+        "The gateway is not in the same network as the address",
+        "网关与地址不在同一个网络中",
+    ),
+    (
+        "Enter IP addresses, separated by commas",
+        "请输入 IP 地址，以逗号分隔",
+    ),
+    (
+        "IPv6 is off for this network: enter IPv4 addresses",
+        "这个网络已关闭 IPv6：请输入 IPv4 地址",
+    ),
+    ("Enter at least one DNS server", "请至少输入一个 DNS 服务器"),
     ("Connecting to {name}", "正在连接到{name}"),
     ("Could not turn Wi-Fi on: {why}", "无法打开 Wi-Fi：{why}"),
     ("Could not turn Wi-Fi off: {why}", "无法关闭 Wi-Fi：{why}"),

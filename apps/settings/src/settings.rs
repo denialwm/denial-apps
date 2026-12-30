@@ -496,6 +496,13 @@ enum Dialog {
     Hidden {
         error: Option<&'static str>,
     },
+    /// The DNS servers of saved network `id`, and with `address` also its
+    /// fixed address and gateway; `wrong` says what was wrong with them.
+    Addressing {
+        id: String,
+        address: bool,
+        wrong: wifi::Wrong,
+    },
     /// The PIN of the SIM in `slot`; `error` says why it is asked again.
     Pin {
         slot: u8,
@@ -820,6 +827,11 @@ pub struct Settings {
     revealed: bool,
     /// The hidden network dialog's name field.
     hidden_name: Entity<TextInput>,
+    /// A saved network's fixed address, gateway and DNS servers, while they
+    /// are typed.
+    address_field: Entity<TextInput>,
+    gateway_field: Entity<TextInput>,
+    dns_field: Entity<TextInput>,
     /// The SIM PIN dialog's field.
     pin: Entity<TextInput>,
     /// The lock PIN dialogs' fields: the PIN set now, a new one and the new
@@ -966,6 +978,9 @@ impl Settings {
             input
         });
         let hidden_name = cx.new(|cx| TextInput::new("Network name", &look, 1, cx));
+        let address_field = cx.new(|cx| TextInput::new("192.168.1.22/24", &look, 1, cx));
+        let gateway_field = cx.new(|cx| TextInput::new("192.168.1.1", &look, 1, cx));
+        let dns_field = cx.new(|cx| TextInput::new("1.1.1.1, 9.9.9.9", &look, 1, cx));
         let environment_search = cx.new(|cx| TextInput::new("Search applications", &look, 1, cx));
         let environment_name = cx.new(|cx| TextInput::new("e.g. MOZ_ENABLE_WAYLAND", &look, 1, cx));
         let environment_value = cx.new(|cx| TextInput::new("e.g. 1", &look, 1, cx));
@@ -999,6 +1014,9 @@ impl Settings {
             cx.observe(&search, |_, _, cx| cx.notify()),
             cx.observe(&password, |_, _, cx| cx.notify()),
             cx.observe(&hidden_name, |_, _, cx| cx.notify()),
+            cx.observe(&address_field, |_, _, cx| cx.notify()),
+            cx.observe(&gateway_field, |_, _, cx| cx.notify()),
+            cx.observe(&dns_field, |_, _, cx| cx.notify()),
             cx.observe(&environment_search, |_, _, cx| cx.notify()),
             cx.observe(&environment_name, |this, _, cx| this.typed_environment(cx)),
             cx.observe(&environment_value, |this, _, cx| this.typed_environment(cx)),
@@ -1089,6 +1107,19 @@ impl Settings {
                 window,
                 |this, _, _: &Submitted, window, cx| this.submit_dialog(window, cx),
             ),
+            cx.subscribe_in(
+                &address_field,
+                window,
+                |this, _, _: &Submitted, window, cx| this.submit_dialog(window, cx),
+            ),
+            cx.subscribe_in(
+                &gateway_field,
+                window,
+                |this, _, _: &Submitted, window, cx| this.submit_dialog(window, cx),
+            ),
+            cx.subscribe_in(&dns_field, window, |this, _, _: &Submitted, window, cx| {
+                this.submit_dialog(window, cx)
+            }),
         ];
         // A tone being tried stops as the person turns to something else.
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
@@ -1156,6 +1187,9 @@ impl Settings {
             password,
             revealed: false,
             hidden_name,
+            address_field,
+            gateway_field,
+            dns_field,
             pin,
             current_pin,
             new_pin,
@@ -1299,6 +1333,9 @@ impl Settings {
             &self.search,
             &self.password,
             &self.hidden_name,
+            &self.address_field,
+            &self.gateway_field,
+            &self.dns_field,
             &self.environment_search,
             &self.environment_name,
             &self.environment_value,

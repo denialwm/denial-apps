@@ -439,6 +439,7 @@ fn known_network(path: &str, props: &Props) -> Option<Saved> {
         hidden: get(props, "Hidden").unwrap_or(false),
         metered: None,
         address: None,
+        addressing: None,
     })
 }
 

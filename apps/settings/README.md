@@ -87,7 +87,11 @@ range; a tap joins one, asking for the password when it takes one, and asks
 again after a wrong one. A saved network's screen has Connect or
 Disconnect, Forget (confirmed), the connection's details, and how it is
 joined: by itself or not, metered, and the hardware address
-(NetworkManager only). Hidden networks are added by name. Enterprise
+(NetworkManager only). Its IP settings, also NetworkManager's only, are
+automatic, or an IPv4 address with its gateway and DNS servers typed in a
+dialog; with an automatic address the DNS servers can be fixed alone. They
+are used at once while the phone is on the network, and Automatic goes
+back to all the network gives. Hidden networks are added by name. Enterprise
 (802.1X) networks cannot be joined yet. Changes need polkit's yes, which
 NetworkManager gives the user's seat session: Settings started from Denial
 has it, one started over SSH does not.
