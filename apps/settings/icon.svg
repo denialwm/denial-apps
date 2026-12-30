@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Settings</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a9b4c6"/><stop offset="1" stop-color="#55627a"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".35" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".06"/></linearGradient>
+    <linearGradient id="cream" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fffefa"/><stop offset="1" stop-color="#e9e6dc"/></linearGradient>
+    <linearGradient id="warm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff8a4c"/><stop offset="1" stop-color="#e8532b"/></linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="20"/></filter>
+    <clipPath id="edge"><path d="M271 16H753C927.675 16 1008 96.325 1008 271V753C1008 927.675 927.675 1008 753 1008H271C96.325 1008 16 927.675 16 753V271C16 96.325 96.325 16 271 16Z"/></clipPath>
+  </defs>
+  <path fill="url(#tile)" d="M271 16H753C927.675 16 1008 96.325 1008 271V753C1008 927.675 927.675 1008 753 1008H271C96.325 1008 16 927.675 16 753V271C16 96.325 96.325 16 271 16Z"/>
+  <g clip-path="url(#edge)">
+    <path fill="none" stroke="url(#rim)" stroke-width="14" d="M271 16H753C927.675 16 1008 96.325 1008 271V753C1008 927.675 927.675 1008 753 1008H271C96.325 1008 16 927.675 16 753V271C16 96.325 96.325 16 271 16Z"/>
+    <g transform="translate(0 22)" fill="#1a2338" fill-opacity="0.42" filter="url(#soft)"><path fill-rule="evenodd" stroke="#1a2338" stroke-width="44" stroke-linejoin="round" d="M456.1 293.0L461.2 216.3L562.8 216.3L567.9 293.0L627.3 317.6L685.2 267.0L757.0 338.8L706.4 396.7L731.0 456.1L807.7 461.2L807.7 562.8L731.0 567.9L706.4 627.3L757.0 685.2L685.2 757.0L627.3 706.4L567.9 731.0L562.8 807.7L461.2 807.7L456.1 731.0L396.7 706.4L338.8 757.0L267.0 685.2L317.6 627.3L293.0 567.9L216.3 562.8L216.3 461.2L293.0 456.1L317.6 396.7L267.0 338.8L338.8 267.0L396.7 317.6Z"/></g>
+    <path fill="url(#cream)" stroke="url(#cream)" stroke-width="44" stroke-linejoin="round" d="M456.1 293.0L461.2 216.3L562.8 216.3L567.9 293.0L627.3 317.6L685.2 267.0L757.0 338.8L706.4 396.7L731.0 456.1L807.7 461.2L807.7 562.8L731.0 567.9L706.4 627.3L757.0 685.2L685.2 757.0L627.3 706.4L567.9 731.0L562.8 807.7L461.2 807.7L456.1 731.0L396.7 706.4L338.8 757.0L267.0 685.2L317.6 627.3L293.0 567.9L216.3 562.8L216.3 461.2L293.0 456.1L317.6 396.7L267.0 338.8L338.8 267.0L396.7 317.6Z"/>
+    <circle cx="512" cy="512" r="146" fill="#3d485e"/>
+    <circle cx="512" cy="512" r="78" fill="url(#warm)"/>
+  </g>
+</svg>

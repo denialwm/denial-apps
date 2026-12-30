@@ -87,25 +87,32 @@ their READMEs. Output goes to `target/` here.
 
 ## Icons
 
-Each app's launcher icon, `apps/<name>/org.denialwm.<Name>.png`, comes from
-the [Yaru](https://github.com/ubuntu/yaru) icon theme (commit `7f18973e`),
-whose icons are under
-[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). They retain
-that license. Phone (`org.denialwm.Calls.png`), Camera, Files, Phone's messages
-(`packaging/org.denialwm.Messages.png`, on their notifications), Packages, Settings
-and Sensors are Yaru's `calls-app`, `camera-app`, `filemanager-app`, `messaging-app`,
-`packages-app`, `settings-app` and `system-monitor-app` from `icons/src/fullcolor/default/apps/` (and `accented/apps/` for `filemanager-app`). Each is the 256-unit drawing of its
-source sheet, with the viewBox cropped to the drawing so it fills its square
-as Android's icons do, rendered at 512 px with `rsvg-convert`. The two of
-Phone are recolored: every hex color with HSL saturation of at least 0.25
-(except Yaru's `#ff0000` guides) has its hue turned by +75° with lightness times
-0.58 for messages (to green), and by +115° with lightness times 0.84 for
-calls (to blue).
+An app's launcher icon is `apps/<name>/org.denialwm.<Name>.png`, 512 px. Its
+source, where we have one, is `apps/<name>/icon.svg`:
 
-Vector5's is its own logo, `apps/vector5/icon.svg`, rendered the same way.
+```sh
+rsvg-convert -w 512 -h 512 apps/files/icon.svg -o apps/files/org.denialwm.Files.png
+```
 
-Calculator's icon is not from Yaru: coffeecode drew it in Yaru's style, and it
-carries the app's license (see its README).
+Phone's PNG is `org.denialwm.Calls.png`. The icon on its message notifications
+is `apps/phone/packaging/org.denialwm.Messages.png`, from `messages-icon.svg`
+beside it.
+
+Phone, Messages, Camera, Files, Packages, Settings and Sensors are one set, and
+a new app's icon follows it:
+
+- The 1024-unit canvas holds a tile from 16 to 1008. Its path, vertical
+  gradient and thin light rim are the same in every file; copy them.
+- Each app has a hue of its own. Taken: blue Phone, green Messages and
+  Calculator, violet Camera, amber Files, coral Packages, slate Settings, teal
+  Sensors, navy Clock, white Gallery, near-black Vector5.
+- One cream object, lit from above, with one soft shadow in the tile's darkest
+  shade. Its outline alone says which app it is at 24 px.
+- One warm accent, orange or amber, on the part that matters.
+
+Clock and Gallery have only their PNGs. Vector5's is its own logo, outside the
+set. Calculator's is coffeecode's drawing, under the app's license (see its
+README).
 
 On the phone, an app's `.desktop` file goes in `~/.local/share/applications`
 and its icon in `~/.local/share/icons/hicolor/512x512/apps`; the `Icon=` key
@@ -115,8 +122,7 @@ names it.
 
 The original denial-apps source code is licensed under
 [GPL-3.0-or-later](LICENSE.md), like Denial. Bundled third-party components
-retain their licenses and attribution notices. The Yaru icons are
-[CC BY-SA 4.0](LICENSES/CC-BY-SA-4.0.txt), as described above. The shared
+retain their licenses and attribution notices. The shared
 text input includes code adapted from Zed's GPUI example under
 [Apache 2.0](LICENSES/Apache-2.0.txt), with attribution in
 [libraries/denial-look-gpui/src/input.rs](libraries/denial-look-gpui/src/input.rs).

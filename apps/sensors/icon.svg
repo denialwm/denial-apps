@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Sensors</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4fdcd2"/><stop offset="1" stop-color="#0b7d92"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".35" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".06"/></linearGradient>
+    <linearGradient id="cream" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fffefa"/><stop offset="1" stop-color="#e9e6dc"/></linearGradient>
+    <linearGradient id="warm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff8a4c"/><stop offset="1" stop-color="#e8532b"/></linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="20"/></filter>
+    <clipPath id="edge"><path d="M271 16H753C927.675 16 1008 96.325 1008 271V753C1008 927.675 927.675 1008 753 1008H271C96.325 1008 16 927.675 16 753V271C16 96.325 96.325 16 271 16Z"/></clipPath>
+    <linearGradient id="well" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#075566"/><stop offset="1" stop-color="#12a3ac"/></linearGradient>
+  </defs>
+  <path fill="url(#tile)" d="M271 16H753C927.675 16 1008 96.325 1008 271V753C1008 927.675 927.675 1008 753 1008H271C96.325 1008 16 927.675 16 753V271C16 96.325 96.325 16 271 16Z"/>
+  <g clip-path="url(#edge)">
+    <path fill="none" stroke="url(#rim)" stroke-width="14" d="M271 16H753C927.675 16 1008 96.325 1008 271V753C1008 927.675 927.675 1008 753 1008H271C96.325 1008 16 927.675 16 753V271C16 96.325 96.325 16 271 16Z"/>
+    <g transform="translate(0 22)" fill="#02394a" fill-opacity="0.42" filter="url(#soft)"><circle cx="512" cy="512" r="304"/></g>
+    <g fill="url(#cream)"><circle cx="512" cy="512" r="304"/></g>
+    <circle cx="512" cy="512" r="252" fill="url(#well)"/>
+    <g fill="none" stroke="#fffefa" stroke-opacity=".8" stroke-width="20" stroke-linecap="round">
+      <circle cx="512" cy="512" r="112"/>
+      <path d="M512 296V348M512 676V728M296 512H348M676 512H728"/>
+    </g>
+    <circle cx="592" cy="432" r="84" fill="url(#warm)"/>
+    <path fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="16" stroke-linecap="round" d="M544 420A50 50 0 0 1 580 384"/>
+  </g>
+</svg>

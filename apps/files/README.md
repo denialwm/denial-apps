@@ -73,7 +73,4 @@ passed.
 Phones receive Files via Phonewave's `denial-apps` recipe
 (`denial-app-files`).
 
-The launcher icon is Yaru's `filemanager-app` from commit `7f18973e`
-(`icons/src/fullcolor/accented/apps/filemanager-app.svg`, with the accent
-placeholder filled with Yaru's default `#e95420`); see "Icons" in the
-repository's README.
+The launcher icon is `icon.svg`; see "Icons" in the repository's README.

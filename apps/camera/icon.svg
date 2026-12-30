@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Camera</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b78bff"/><stop offset="1" stop-color="#5b2fd0"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".35" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".06"/></linearGradient>
+    <linearGradient id="cream" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fffefa"/><stop offset="1" stop-color="#e9e6dc"/></linearGradient>
+    <linearGradient id="warm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff8a4c"/><stop offset="1" stop-color="#e8532b"/></linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="20"/></filter>
+    <clipPath id="edge"><path d="M271 16H753C927.675 16 1008 96.325 1008 271V753C1008 927.675 927.675 1008 753 1008H271C96.325 1008 16 927.675 16 753V271C16 96.325 96.325 16 271 16Z"/></clipPath>
+    <radialGradient id="glass" cx=".5" cy=".75" r=".75"><stop offset="0" stop-color="#6fd6ff"/><stop offset=".55" stop-color="#4a63e8"/><stop offset="1" stop-color="#2b2170"/></radialGradient>
+  </defs>
+  <path fill="url(#tile)" d="M271 16H753C927.675 16 1008 96.325 1008 271V753C1008 927.675 927.675 1008 753 1008H271C96.325 1008 16 927.675 16 753V271C16 96.325 96.325 16 271 16Z"/>
+  <g clip-path="url(#edge)">
+    <path fill="none" stroke="url(#rim)" stroke-width="14" d="M271 16H753C927.675 16 1008 96.325 1008 271V753C1008 927.675 927.675 1008 753 1008H271C96.325 1008 16 927.675 16 753V271C16 96.325 96.325 16 271 16Z"/>
+    <g transform="translate(0 22)" fill="#250a72" fill-opacity="0.42" filter="url(#soft)"><path d="M392 252H632C660 252 676 262 688 284L716 336H768A88 88 0 0 1 856 424V704A88 88 0 0 1 768 792H256A88 88 0 0 1 168 704V424A88 88 0 0 1 256 336H308L336 284C348 262 364 252 392 252Z"/></g>
+    <g fill="url(#cream)"><path d="M392 252H632C660 252 676 262 688 284L716 336H768A88 88 0 0 1 856 424V704A88 88 0 0 1 768 792H256A88 88 0 0 1 168 704V424A88 88 0 0 1 256 336H308L336 284C348 262 364 252 392 252Z"/></g>
+    <circle cx="512" cy="560" r="196" fill="#cfcbdc"/>
+    <circle cx="512" cy="560" r="180" fill="#231d38"/>
+    <circle cx="512" cy="560" r="126" fill="url(#glass)"/>
+    <path fill="#fff" fill-opacity=".5" d="M432 548A84 84 0 0 1 504 478A12 12 0 0 1 506 502A60 60 0 0 0 456 550A12 12 0 0 1 432 548Z"/>
+    <circle cx="772" cy="426" r="36" fill="url(#warm)"/>
+  </g>
+</svg>

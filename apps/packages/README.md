@@ -98,4 +98,4 @@ an app that pacman installed there to be removed.
 the system service, for developing: it searches and plans as the user and
 never changes anything.
 
-The icon is Yaru's `packages-app`; see "Icons" in the repository's README.
+The icon is `icon.svg`; see "Icons" in the repository's README.
