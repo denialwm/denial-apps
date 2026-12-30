@@ -658,13 +658,20 @@ impl Camera {
             return Vec::new();
         };
         let base = own.zoom.unwrap_or(1.0);
-        let mut lenses: Vec<_> = ZOOMS.iter().map(|&crop| (own.id.clone(), crop, base * crop)).collect();
-        lenses.extend(
-            self.facing
-                .cameras(&self.cameras)
-                .filter(|camera| camera.id != own.id)
-                .filter_map(|camera| Some((camera.id.clone(), 1.0, camera.zoom?))),
-        );
+        let others: Vec<_> = self
+            .facing
+            .cameras(&self.cameras)
+            .filter(|camera| camera.id != own.id)
+            .filter_map(|camera| Some((camera.id.clone(), 1.0, camera.zoom?)))
+            .collect();
+        let mut lenses: Vec<_> = ZOOMS
+            .iter()
+            .map(|&crop| (own.id.clone(), crop, base * crop))
+            .filter(|(_, crop, zoom)| {
+                *crop == 1.0 || !others.iter().any(|(_, _, other)| (*other - *zoom).abs() < 0.05)
+            })
+            .collect();
+        lenses.extend(others);
         lenses.sort_by(|a, b| a.2.total_cmp(&b.2));
         lenses
     }
