@@ -481,8 +481,9 @@ impl Messages {
         bubble
     }
 
-    /// The actions under a held message: Copy, Delete, and Retry when it did
-    /// not go out or arrive.
+    /// The actions under a held message: Copy, Delete, Retry when it did not
+    /// go out or arrive, and Add to contacts when it came from a number no
+    /// contact has.
     pub(super) fn message_actions(
         &self,
         message: &Message,
@@ -504,7 +505,23 @@ impl Messages {
                 },
             ));
         }
-        buttons.extend(self.copy_delete(id, cx));
+        let [copy, delete] = self.copy_delete(id, cx);
+        buttons.push(copy);
+        let sender = self.message_peer(id).filter(|_| !message.outgoing);
+        if let Some(sender) = sender.filter(|sender| self.people.addable(sender)) {
+            buttons.push(self.button(
+                "add-contact",
+                Face::Both(Icon::Plus, tr("Add to contacts")),
+                Fill::Clear,
+                true,
+                cx,
+                move |this, _, cx| {
+                    this.dismiss(cx);
+                    cx.emit(Ask::AddContact(sender.clone()));
+                },
+            ));
+        }
+        buttons.push(delete);
         self.action_group(now, buttons)
     }
 

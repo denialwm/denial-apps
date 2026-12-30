@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use super::parts::{Face, Fill, ICON, Pieces, SMALL_ICON, Segment, place};
-use super::{Candidate, Found, Held, Layer, Link, Messages, Overlay, Screen};
+use super::{Ask, Candidate, Found, Held, Layer, Link, Messages, Overlay, Screen};
 use crate::conversations::{self, Conversation};
 use denial_look_gpui::input::{TextInput, press_anywhere};
 
@@ -378,6 +378,16 @@ impl Messages {
                 action(peer, Self::toggle_unread),
             ),
         ];
+        if self.people.addable(peer) {
+            buttons.push(self.button(
+                "add-contact",
+                Face::Both(Icon::Plus, tr("Add to contacts")),
+                Fill::Clear,
+                true,
+                cx,
+                action(peer, |_, peer, cx| cx.emit(Ask::AddContact(peer))),
+            ));
+        }
         if !kept {
             buttons.push(self.button(
                 "archive",

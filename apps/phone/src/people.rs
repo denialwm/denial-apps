@@ -5,7 +5,7 @@ use denial_look::words::tr;
 use std::path::Path;
 use std::sync::Arc;
 
-use denial_contacts::{Contact, Contacts, Kind, same_number};
+use denial_contacts::{Contact, Contacts, Kind, dialable, same_number};
 use gpui::{Image, ImageFormat, ImageSource};
 
 #[derive(Default)]
@@ -47,6 +47,12 @@ impl People {
     /// The contact `number` reaches, as an index into `all()`.
     pub fn find(&self, number: &str) -> Option<usize> {
         self.contacts.find(number)
+    }
+
+    /// Whether `number` can be added to the contacts: a number no contact
+    /// has. A sender's name, such as a carrier's, is none.
+    pub fn addable(&self, number: &str) -> bool {
+        dialable(number).is_some() && self.find(number).is_none()
     }
 
     /// What a contact is known by from one reading of the folder to the
@@ -117,5 +123,29 @@ pub(crate) fn format(bytes: &[u8]) -> Option<ImageFormat> {
         ] => Some(ImageFormat::Webp),
         [b'B', b'M', ..] => Some(ImageFormat::Bmp),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Numbers no contact has can be added; those of contacts, however they
+    /// are written, and senders that are no number cannot.
+    #[test]
+    fn unknown_numbers_can_be_added() {
+        let people = People::read(None, true);
+        for unknown in ["+447700900975", "07700 900975", "40404"] {
+            assert!(people.addable(unknown), "{unknown}");
+        }
+        for not in [
+            "+447700900123",
+            "07700 900123",
+            "Parcel Point",
+            "someone@example.org",
+            "",
+        ] {
+            assert!(!people.addable(not), "{not}");
+        }
     }
 }

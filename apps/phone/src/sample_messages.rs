@@ -348,6 +348,17 @@ const SAMPLES: &[Sample] = &[
             ("See you there!", true, 4370, "failed"),
         ],
     },
+    // A number none of the sample contacts has, which called too.
+    Sample {
+        peer: "+447700900975",
+        unread: 0,
+        messages: &[(
+            "Hi, it's Nico from the bike shop. Your wheel is ready, I tried to call",
+            false,
+            188,
+            "received",
+        )],
+    },
     Sample {
         peer: "Parcel Point",
         unread: 0,

@@ -140,7 +140,8 @@ conversation list (Pinned, Today, Yesterday, then months; an Unread filter),
 search through dmail's `Search`, New conversation, the thread, the archive,
 settings (delivery reports, the SIM for new conversations, blocked numbers) and the
 folder of blocked messages. A long press lifts a message or a conversation and shows its
-actions under it; deleting and blocking ask first.
+actions under it; deleting and blocking ask first. With a number no contact
+has, Add to contacts is among them, and opens New contact with it.
 
 Drafts, pinned conversations and those
 marked unread are kept on the phone, in `$XDG_STATE_HOME/denial/messages/`

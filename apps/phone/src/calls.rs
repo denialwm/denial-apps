@@ -794,6 +794,7 @@ impl Calls {
                 let who = self.who(number);
                 self.visit(Screen::Person(who), window, cx);
             }
+            Ask::AddContact(number) => self.new_contact(Some(number.clone()), window, cx),
             Ask::Samples(shown) => self.show_samples(*shown, cx),
             Ask::Back => self.back(&Back, window, cx),
         }

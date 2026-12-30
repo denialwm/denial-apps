@@ -84,6 +84,8 @@ pub(crate) enum Ask {
     Dial(String),
     /// Show the page of whom this number reaches.
     Person(String),
+    /// Add this number to the contacts.
+    AddContact(String),
     /// Show the samples, or take them away.
     Samples(bool),
     /// Back, from a conversation Phone opened over another screen.

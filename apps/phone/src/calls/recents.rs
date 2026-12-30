@@ -4,7 +4,6 @@
 use denial_look::words::tr;
 use std::time::Instant;
 
-use denial_contacts::dialable;
 use denial_look::mobile::{CONTENT_EDGE, GESTURE_INSET, GROUP_HEIGHT, TAB_BAR};
 use denial_look::{INSET, floating, lerp_rgb};
 use denial_look_gpui::{Icon, bar_fill, color, glass_group, icon, solid};
@@ -244,7 +243,7 @@ impl Calls {
                 move |this, window, cx| this.message(&write, window, cx),
             ),
         ];
-        if self.people.find(number).is_none() && dialable(number).is_some() {
+        if self.people.addable(number) {
             let save = number.to_owned();
             buttons.push(self.button(
                 "add-contact",
