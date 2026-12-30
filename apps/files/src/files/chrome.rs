@@ -739,7 +739,7 @@ impl Files {
                     |this, _, cx| this.clear_clipboard(cx),
                 ));
             let bottom = if self.wide {
-                50.0
+                50.0 + self.gesture_zone
             } else {
                 TAB_BAR + GESTURE_INSET + INSET
             };
@@ -795,7 +795,7 @@ impl Files {
                     |this, _, cx| this.open_sheet(Sheet::ConfirmEmptyTrash, cx),
                 ));
             let bottom = if self.wide {
-                50.0
+                50.0 + self.gesture_zone
             } else {
                 TAB_BAR + GESTURE_INSET + INSET
             };

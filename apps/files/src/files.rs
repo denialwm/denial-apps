@@ -250,6 +250,8 @@ pub struct Files {
     viewport_height: f32,
     content_width: f32,
     status_top: f32,
+    /// What the wide layout leaves to Denial's gestures at the bottom.
+    gesture_zone: f32,
     keyboard: Keyboard,
 
     home: PathBuf,
@@ -442,6 +444,7 @@ impl Files {
             viewport_height: vh,
             content_width: if wide { (vw - SIDEBAR_WIDTH).max(260.0) } else { vw },
             status_top,
+            gesture_zone: 0.0,
             keyboard,
 
             home: home.clone(),
@@ -2659,6 +2662,8 @@ impl Files {
 
             return div()
                 .size_full()
+                .pt(px(self.status_top))
+                .pb(px(self.gesture_zone))
                 .flex()
                 .flex_col()
                 .child(self.desktop_top_bar(now, cx))
@@ -2770,6 +2775,7 @@ impl gpui::Render for Files {
         let height = f32::from(viewport.height);
         self.viewport_width = width;
         self.viewport_height = height;
+        self.gesture_zone = denial_look_gpui::gesture_zone(window);
 
         let new_wide = width >= WIDE_MIN_WIDTH;
         let content_width = if new_wide {

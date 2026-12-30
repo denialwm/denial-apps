@@ -301,6 +301,17 @@ impl ViewerState {
 }
 
 impl Gallery {
+    /// How far the bars over a photo, in the viewer and the editor, sit from
+    /// the window's top and bottom.
+    pub(super) fn bar_insets(&self) -> (f32, f32) {
+        let bottom = if self.wide {
+            self.gesture_zone.max(16.0)
+        } else {
+            GESTURE_INSET
+        };
+        (self.status_top + INSET, bottom)
+    }
+
     fn visible_tile_rect(&self, path: &Path, window: &Window) -> Option<(f32, f32, f32, f32)> {
         let (bounds_gen, bounds) = self.tile_bounds.borrow().get(path).copied()?;
         if bounds_gen != self.tile_bounds_gen {
@@ -314,13 +325,10 @@ impl Gallery {
         let w = f32::from(bounds.size.width);
         let h = f32::from(bounds.size.height);
         let min_x = if self.wide { SIDEBAR_WIDTH - 4.0 } else { -w };
-        let top_cover = if self.wide {
-            INSET + GROUP_HEIGHT
-        } else if self.query.is_empty() && !matches!(self.section, Section::Album(_)) {
-            (self.status_top + INSET + GROUP_HEIGHT - self.scroll_away.away()).max(0.0)
-        } else {
-            self.status_top + INSET + GROUP_HEIGHT
-        };
+        let mut top_cover = self.status_top + INSET + GROUP_HEIGHT;
+        if !self.wide && self.query.is_empty() && !matches!(self.section, Section::Album(_)) {
+            top_cover = (top_cover - self.scroll_away.away()).max(0.0);
+        }
         let bottom_cover = if !self.wide && !matches!(self.section, Section::Album(_)) {
             vp_h - (TAB_BAR + GESTURE_INSET)
         } else {
@@ -1444,12 +1452,7 @@ impl Gallery {
         let may_be_wallpaper = current_item.is_some_and(|i| self.may_be_wallpaper(&i.path));
         let is_fav = current_item.is_some_and(|i| i.favorite);
         let current_path = current_item.map(|i| i.path.clone());
-        let top_y = if self.wide {
-            INSET
-        } else {
-            self.status_top + INSET
-        };
-        let bottom_y = if self.wide { 16.0 } else { GESTURE_INSET };
+        let (top_y, bottom_y) = self.bar_insets();
 
         let bars = (opacity > 0.01).then(|| {
             let fg = palette::DARK.foreground;
@@ -1786,9 +1789,14 @@ impl Gallery {
                 )
         };
 
+        // It scrolls where the card is short, and takes the touches over it, so
+        // the photo behind does not move with it.
         let mut body = div()
+            .id("viewer-info-body")
             .flex_1()
             .min_h_0()
+            .overflow_y_scroll()
+            .occlude()
             .p(px(16.))
             .flex()
             .flex_col()

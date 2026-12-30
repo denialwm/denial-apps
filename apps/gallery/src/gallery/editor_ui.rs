@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use denial_look::mobile::{GESTURE_INSET, GROUP_HEIGHT};
+use denial_look::mobile::GROUP_HEIGHT;
 use denial_look::words::tr;
 use denial_look::{INSET, palette};
 use denial_look_gpui::{Icon, color, motion as gpui_motion, solid};
@@ -282,6 +282,7 @@ impl Gallery {
         cx: &mut Context<Self>,
     ) -> Div {
         let progress = self.editor.progress(now);
+        let (top_y, bottom_y) = self.bar_insets();
         let Some(editor) = self.editor.shown_mut() else {
             return div();
         };
@@ -293,12 +294,6 @@ impl Gallery {
         let vp = window.viewport_size();
         let vp_w = f32::from(vp.width);
         let vp_h = f32::from(vp.height);
-        let top_y = if self.wide {
-            INSET
-        } else {
-            self.status_top + INSET
-        };
-        let bottom_y = if self.wide { 16.0 } else { GESTURE_INSET };
         let dock_h = if editor.crop_mode { 114.0 } else { 64.0 };
         let stage_top = top_y + GROUP_HEIGHT + 16.0;
         let stage_bottom = bottom_y + dock_h + 16.0;

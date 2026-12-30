@@ -255,6 +255,8 @@ pub struct Gallery {
     focus_handle: FocusHandle,
     pub(super) wide: bool,
     pub(super) status_top: f32,
+    /// What the wide layout leaves to Denial's gestures at the bottom.
+    pub(super) gesture_zone: f32,
     keyboard: Keyboard,
 
     // Library state
@@ -410,6 +412,7 @@ impl Gallery {
             focus_handle: cx.focus_handle(),
             wide,
             status_top,
+            gesture_zone: 0.0,
             keyboard: Keyboard::default(),
 
             scanning: true,
@@ -1630,6 +1633,7 @@ impl Render for Gallery {
         let prev_wide = self.wide;
         let prev_cols = self.grid_columns;
         self.sync_layout_metrics(width);
+        self.gesture_zone = denial_look_gpui::gesture_zone(window);
 
         let was_browse_anim = self.browse_animating(now);
         self.tab_indicator.advance(now);

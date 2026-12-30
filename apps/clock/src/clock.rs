@@ -29,7 +29,7 @@ use denial_look::{
 };
 use denial_look_gpui::motion::{ContentEnter, Indicator, Launch, Overlay, Reveal};
 use denial_look_gpui::{
-    Icon, backing, bar_fill, color, glass_group, island, list_state, shadow, solid,
+    Icon, backing, bar_fill, color, gesture_zone, glass_group, island, list_state, shadow, solid,
     under_status_bar,
 };
 use futures_lite::StreamExt;
@@ -129,6 +129,8 @@ pub struct Clock {
     pub(super) wide: bool,
     pub(super) twenty_four: bool,
     status_top: f32,
+    /// What the wide layout leaves to Denial's gestures at the bottom.
+    gesture_zone: f32,
     keyboard_height: f32,
     locked: bool,
     opened_for_ringing: bool,
@@ -276,6 +278,7 @@ impl Clock {
             wide: false,
             twenty_four,
             status_top,
+            gesture_zone: 0.0,
             keyboard_height: 0.0,
             locked: false,
             opened_for_ringing: ringing_arg,
@@ -1018,7 +1021,7 @@ impl Clock {
         if self.wide {
             Some(
                 btn.right(px(24.))
-                    .bottom(px(24. - travel))
+                    .bottom(px(24. + self.gesture_zone - travel))
                     .h(px(52.))
                     .pl(px(18.))
                     .pr(px(22.))
@@ -1218,7 +1221,7 @@ impl Clock {
             .w(px(SIDEBAR_WIDTH))
             .flex_none()
             .h_full()
-            .pt(px(16.))
+            .pt(px(self.status_top + 16.))
             .px(px(12.))
             .pb(px(12.))
             .opacity(launch_alpha)
@@ -1284,6 +1287,7 @@ impl Render for Clock {
         if self.wide != wide {
             self.wide = wide;
         }
+        self.gesture_zone = gesture_zone(window);
 
         // Advance active motion states and request frames only while moving.
         self.tab_indicator.advance(now);
@@ -1306,17 +1310,17 @@ impl Render for Clock {
         denial_look_gpui::motion::drive(window, animating);
 
         let top_pad = if self.wide {
-            16.0
+            self.status_top + 16.0
         } else {
             self.status_top + INSET + content_top()
         };
         let bottom_pad = if self.wide {
-            16.0
+            self.gesture_zone + 16.0
         } else {
             content_bottom(self.keyboard_height, TAB_BAR, 0.0)
         };
         let fab_bottom_pad = if self.wide {
-            92.0
+            self.gesture_zone + 92.0
         } else {
             content_bottom(self.keyboard_height, TAB_BAR + FAB_CLEARANCE, 0.0)
         };

@@ -16,7 +16,7 @@ use denial_look_gpui::{
 };
 use gpui::{Context, FontWeight, ListState, Task, Window, canvas, div, prelude::*, px};
 
-use super::parts::{ButtonTone, Glyph, icon_button, ink, secondary, text_button};
+use super::parts::{ButtonTone, Glyph, icon_button, ink, secondary, side_column, text_button};
 use crate::assets::ClockIcon;
 use crate::draw;
 use crate::haptics::Haptics;
@@ -374,14 +374,13 @@ impl Render for StopwatchView {
         let look = self.look.clone();
 
         if self.wide {
-            let left = div()
-                .w(px(320.))
-                .flex_none()
-                .flex()
-                .flex_col()
-                .pt(px(self.top_pad))
-                .pl(px(CONTENT_EDGE))
-                .child(self.dial_card(elapsed, cx));
+            let left = side_column(
+                "stopwatch-dial",
+                320.,
+                self.top_pad,
+                self.bottom_pad,
+                self.dial_card(elapsed, cx),
+            );
 
             let right = div().flex_1().min_w_0().h_full().child(island_list(
                 &self.lap_list,

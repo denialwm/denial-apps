@@ -523,13 +523,13 @@ impl Files {
         }
 
         const MENU_W: f32 = 224.0;
-        let est_h = (row_count as f32 * 34.0 + 36.0).min(self.viewport_height - 16.0);
+        let top = self.status_top + 8.0;
+        let bottom = self.viewport_height - self.gesture_zone - 8.0;
+        let est_h = (row_count as f32 * 34.0 + 36.0).min(bottom - top);
         let x = f32::from(menu.position.x)
             .min((self.viewport_width - MENU_W - 8.0).max(8.0))
             .max(8.0);
-        let y = f32::from(menu.position.y)
-            .min((self.viewport_height - est_h - 8.0).max(8.0))
-            .max(8.0);
+        let y = f32::from(menu.position.y).min(bottom - est_h).max(top);
 
         let card = modal_island(&look)
             .id("context-menu-card")
@@ -719,7 +719,9 @@ impl Files {
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(content);
             if self.wide {
-                card = card.rounded(px(look.group_radius())).mb(px(16.));
+                card = card
+                    .rounded(px(look.group_radius()))
+                    .mb(px(16. + self.gesture_zone));
             }
             Some(
                 modal_layer(shade)

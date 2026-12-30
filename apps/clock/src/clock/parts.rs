@@ -1,7 +1,7 @@
 //! Shared Islands UI primitives used across Clock screens.
 
-use denial_look::mobile::TOUCH;
-use denial_look::{HOVER_FILL, Look, PRESSED_FILL, lerp, lerp_rgb, palette};
+use denial_look::mobile::{CONTENT_EDGE, TOUCH};
+use denial_look::{HOVER_FILL, Look, PRESSED_FILL, floating, lerp, lerp_rgb, palette};
 use denial_look_gpui::{Icon, color, control_fill, control_radius, icon, solid};
 use gpui::{
     AnimationExt, AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Hsla,
@@ -22,6 +22,33 @@ pub fn ink(look: &Look) -> Ink {
 
 pub fn secondary(look: &Look) -> Hsla {
     solid(look.palette.secondary)
+}
+
+/// The column beside a wide screen's list, `width` across, with its card. It
+/// scrolls, since the card can be taller than what a phone turned on its side
+/// leaves, and reaches past the column on both sides, so it clips no shadow.
+pub fn side_column(
+    id: &'static str,
+    width: f32,
+    top_pad: f32,
+    bottom_pad: f32,
+    card: Div,
+) -> Stateful<Div> {
+    const REACH: f32 = 2.0 * floating::SHADOW_BLUR;
+    div()
+        .id(id)
+        .flex_none()
+        .mx(px(-REACH))
+        .px(px(REACH))
+        .overflow_y_scroll()
+        .child(
+            div()
+                .w(px(width))
+                .pt(px(top_pad))
+                .pb(px(bottom_pad))
+                .pl(px(CONTENT_EDGE))
+                .child(card),
+        )
 }
 
 pub fn spring_config(look: &Look) -> Option<SpringConfig> {

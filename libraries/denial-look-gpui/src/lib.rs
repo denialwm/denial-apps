@@ -52,6 +52,19 @@ pub fn under_status_bar<V: 'static>(
     (f32::from(window.system_insets().top), Some(subscription))
 }
 
+/// What a wide layout leaves free at the bottom of `window` beside its own
+/// margins: the gesture zone where Denial's home pill lies over the window, on
+/// a tablet or a phone turned on its side, and nothing on a desktop. Narrow
+/// layouts leave `mobile::GESTURE_INSET` free everywhere. Read it while
+/// rendering: the window draws again when the bars change.
+pub fn gesture_zone(window: &gpui::Window) -> f32 {
+    if window.system_insets().bottom > px(0.) {
+        mobile::GESTURE_INSET
+    } else {
+        0.0
+    }
+}
+
 /// `text` in the app's language, when the app translates it
 /// (`denial_look::words`); other text, as a network's name, as it is.
 pub fn say(text: impl Into<gpui::SharedString>) -> gpui::SharedString {
