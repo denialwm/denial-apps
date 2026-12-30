@@ -7,8 +7,12 @@
 //! Whether a battery can hold its charge with the charger attached is read
 //! from its `charge_behaviour` in sysfs with each reading: UPower does not
 //! carry it. Denial holds it, as the user asks on the Battery page.
+//!
+//! The current and the charger are the kernel's too (`Readings`), read while
+//! the Battery page is open. What a driver leaves out stays unsaid.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 
 use async_channel::Sender;
@@ -57,6 +61,32 @@ pub struct Battery {
     pub cycles: Option<u32>,
     /// °C.
     pub temperature: Option<f64>,
+    /// Its name among the kernel's supplies; None for several batteries,
+    /// which have no one voltage or current.
+    pub supply: Option<String>,
+}
+
+/// What the kernel says of the battery and its charger right now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Readings {
+    /// Volts across the battery.
+    pub volts: Option<f64>,
+    /// Amperes; negative when they leave the battery, though not every driver
+    /// says so.
+    pub amps: Option<f64>,
+    /// Watts in or out. UPower's are the current times the voltage the
+    /// battery was designed for, where the driver gives no power.
+    pub watts: Option<f64>,
+    pub charger: Option<Charger>,
+}
+
+/// What a USB charger and the device agreed on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Charger {
+    pub kind: Option<&'static str>,
+    pub volts: Option<f64>,
+    /// The most the device may draw.
+    pub amps: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -202,6 +232,10 @@ fn battery(devices: &[Device]) -> Option<Battery> {
             .map(|device| device.number("Temperature"))
             .filter(|&celsius| celsius != 0.0)
             .reduce(f64::max),
+        supply: match batteries[..] {
+            [battery] => battery.get("NativePath"),
+            _ => None,
+        },
     })
 }
 
@@ -237,6 +271,98 @@ async fn read(bus: &Connection) -> zbus::Result<State> {
         charge_limits: devices.iter().filter_map(Device::charge_limit).collect(),
         can_hold: can_hold(),
     })
+}
+
+/// Reads the battery named `supply`, and the charger. It blocks: some
+/// drivers ask the battery's firmware.
+pub fn readings(supply: Option<&str>) -> Readings {
+    let supplies = Path::new(SUPPLIES);
+    Readings {
+        charger: charger(supplies),
+        ..supply
+            .map(|name| cell(&supplies.join(name)))
+            .unwrap_or_default()
+    }
+}
+
+/// What the kernel says of a supply's `property`.
+fn said(supply: &Path, property: &str) -> Option<String> {
+    let text = std::fs::read_to_string(supply.join(property)).ok()?;
+    Some(text.trim().to_owned())
+}
+
+/// A supply's `property` that is counted in millionths.
+fn millionths(supply: &Path, property: &str) -> Option<f64> {
+    Some(said(supply, property)?.parse::<f64>().ok()? / 1e6)
+}
+
+fn cell(battery: &Path) -> Readings {
+    let positive = |property| millionths(battery, property).filter(|&value| value > 0.0);
+    // Some gauges of a battery with cells in series measure one of them. No
+    // battery is so far under the voltages it was designed for, so that is
+    // not the battery's.
+    let volts = positive("voltage_now").filter(|volts| {
+        positive("voltage_min_design").is_none_or(|least| volts / least > 0.7)
+            && positive("voltage_max_design").is_none_or(|most| volts / most > 0.6)
+    });
+    let amps = millionths(battery, "current_now");
+    Readings {
+        volts,
+        amps,
+        watts: millionths(battery, "power_now")
+            .filter(|&watts| watts != 0.0)
+            .or_else(|| Some(volts? * amps?))
+            .map(f64::abs),
+        charger: None,
+    }
+}
+
+/// The charger on USB. A port and the chip behind it can both be a supply:
+/// the one that settled on USB PD knows what was agreed.
+fn charger(supplies: &Path) -> Option<Charger> {
+    let mut folders: Vec<_> = std::fs::read_dir(supplies)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    folders.sort();
+    folders
+        .iter()
+        .filter(|folder| {
+            said(folder, "type").as_deref() == Some("USB")
+                && said(folder, "online").is_some_and(|online| online != "0")
+        })
+        .map(|folder| {
+            let positive = |property| millionths(folder, property).filter(|&value| value > 0.0);
+            Charger {
+                kind: said(folder, "usb_type").and_then(|types| usb_kind(&types)),
+                volts: positive("voltage_now"),
+                amps: positive("current_max"),
+            }
+        })
+        .filter(|charger| *charger != Charger::default())
+        .min_by_key(|charger| match charger.kind {
+            Some(USB_PD) => 0,
+            Some(_) => 1,
+            None => 2,
+        })
+}
+
+const USB_PD: &str = "USB PD";
+
+/// What is attached, from a `usb_type` such as `SDP DCP [PD] PD_PPS`.
+fn usb_kind(types: &str) -> Option<&'static str> {
+    let chosen = types
+        .split_whitespace()
+        .find_map(|each| each.strip_prefix('[')?.strip_suffix(']'))?;
+    match chosen {
+        "C" => Some("USB-C"),
+        "DCP" => Some("USB charger"),
+        "SDP" | "CDP" => Some("USB port"),
+        "BrickID" => Some("Apple charger"),
+        kind if kind.starts_with("PD") => Some(USB_PD),
+        _ => None,
+    }
 }
 
 /// Whether any battery can hold its charge.
@@ -344,8 +470,8 @@ async fn follow_upower(updates: &Sender<Option<State>>) -> zbus::Result<()> {
     }
 }
 
-/// Reads UPower on a phone and prints it: `cargo test -- --ignored
-/// --nocapture reads_upower`.
+/// Reads UPower and the kernel on a phone and prints them: `cargo test --
+/// --ignored --nocapture reads_upower`.
 #[cfg(test)]
 #[test]
 #[ignore]
@@ -354,6 +480,133 @@ fn reads_upower() {
         read(&Connection::system().await.unwrap()).await.unwrap()
     });
     println!("{state:#?}");
+    let supply = state.battery.and_then(|battery| battery.supply);
+    println!("{:#?}", readings(supply.as_deref()));
+}
+
+/// A folder of supplies as the kernel shows them.
+#[cfg(test)]
+fn supplies(name: &str, supplies: &[(&str, &[(&str, &str)])]) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "denial-settings-battery-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    for (supply, properties) in supplies {
+        std::fs::create_dir_all(root.join(supply)).unwrap();
+        for (property, value) in *properties {
+            std::fs::write(root.join(supply).join(property), format!("{value}\n")).unwrap();
+        }
+    }
+    root
+}
+
+/// denialwm/denial-apps#7: a phone nearly charged, on a 20 W charger. Its
+/// battery was designed for no less than 3.3 V, which UPower counts with.
+#[cfg(test)]
+#[test]
+fn the_battery_and_its_charger_as_the_kernel_has_them() {
+    let root = supplies(
+        "pd",
+        &[
+            (
+                "battery",
+                &[
+                    ("type", "Battery"),
+                    ("voltage_now", "4150000"),
+                    ("voltage_min_design", "3300000"),
+                    ("current_now", "1340000"),
+                ],
+            ),
+            // The charging chip knows less than the port.
+            (
+                "charger",
+                &[
+                    ("type", "USB"),
+                    ("online", "1"),
+                    ("usb_type", "Unknown SDP [DCP] CDP"),
+                    ("voltage_now", "8900000"),
+                ],
+            ),
+            (
+                "tcpm-source-psy-0",
+                &[
+                    ("type", "USB"),
+                    ("online", "1"),
+                    ("usb_type", "C PD [PD_PPS]"),
+                    ("voltage_now", "9000000"),
+                    ("current_max", "2220000"),
+                ],
+            ),
+            (
+                "tcpm-source-psy-1",
+                &[
+                    ("type", "USB"),
+                    ("online", "0"),
+                    ("usb_type", "[C] PD PD_PPS"),
+                    ("voltage_now", "0"),
+                ],
+            ),
+        ],
+    );
+    let cell = cell(&root.join("battery"));
+    assert_eq!((cell.volts, cell.amps), (Some(4.15), Some(1.34)));
+    assert!((cell.watts.unwrap() - 5.561).abs() < 1e-9);
+    assert_eq!(
+        charger(&root),
+        Some(Charger {
+            kind: Some("USB PD"),
+            volts: Some(9.0),
+            amps: Some(2.22),
+        })
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn what_a_driver_leaves_out_stays_unsaid() {
+    let root = supplies(
+        "less",
+        &[
+            ("silent", &[("type", "Battery")]),
+            // Two cells in series, one of them measured.
+            (
+                "one-cell",
+                &[
+                    ("voltage_now", "4100000"),
+                    ("voltage_max_design", "8900000"),
+                    ("current_now", "-3000000"),
+                ],
+            ),
+            // The driver's own power is right whatever the voltage is of.
+            (
+                "powered",
+                &[
+                    ("voltage_now", "12000000"),
+                    ("voltage_min_design", "15400000"),
+                    ("current_now", "-500000"),
+                    ("power_now", "-6100000"),
+                ],
+            ),
+            (
+                "port",
+                &[
+                    ("type", "USB"),
+                    ("online", "1"),
+                    ("usb_type", "[Unknown] SDP"),
+                ],
+            ),
+            ("mains", &[("type", "Mains"), ("online", "1")]),
+        ],
+    );
+    assert_eq!(cell(&root.join("silent")), Readings::default());
+    let one = cell(&root.join("one-cell"));
+    assert_eq!((one.volts, one.amps, one.watts), (None, Some(-3.0), None));
+    let powered = cell(&root.join("powered"));
+    assert_eq!((powered.volts, powered.watts), (Some(12.0), Some(6.1)));
+    assert_eq!(charger(&root), None);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(test)]

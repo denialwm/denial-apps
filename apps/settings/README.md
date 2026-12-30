@@ -162,7 +162,12 @@ Battery is real (`src/battery.rs`, `src/settings/power.rs`), through UPower
 that report the energy they hold when full count, so a firmware battery
 that reports a level and nothing else is left out. The page has the level
 and what the battery is doing (charging and until when, or the time left),
-then its health, charge cycles, temperature and power. Where Phonewave's
+then its health, charge cycles, temperature, voltage, current and power, and
+what a USB charger agreed to. The last four are the kernel's
+(`/sys/class/power_supply`), read every two seconds while the page is open.
+What a driver leaves out has no row; a voltage far under what the battery was
+designed for is one cell's of several, so it has none either, and the power
+is UPower's then, as it is with several batteries. Where Phonewave's
 `battery-statsd` runs or has recorded history (`src/battery_stats.rs`,
 `src/settings/battery_stats.rs`), the page also shows a Battery usage
 section with 24-hour, 7-day and 31-day level and activity charts, per-state
@@ -508,7 +513,7 @@ test binary over and run it as root:
   reports; run it as a user in the `dmail` group.
 - `reads_bluez` prints what BlueZ reports; it runs on any machine with
   BlueZ and changes nothing.
-- `reads_upower` prints the battery as UPower reports it.
+- `reads_upower` prints the battery as UPower and the kernel report it.
 - `reads_facts` prints what About reads from the kernel; it runs on any
   machine.
 - `reads_denial` prints the panel, its brightness, the display settings and

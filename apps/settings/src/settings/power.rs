@@ -19,6 +19,9 @@ use crate::apps::App;
 use crate::battery::{self, Battery, Charge};
 use crate::denial;
 
+/// How often the open Battery page reads the battery and its charger.
+const READ_AGAIN: Duration = Duration::from_secs(2);
+
 /// Bypass charging now, until the charger is pulled, in Denial's document.
 const BYPASS: &str = "charging.bypass";
 /// Bypass charging while one of the apps is on screen.
@@ -80,12 +83,28 @@ impl Settings {
         if let Some(celsius) = battery.temperature {
             details.push(("Temperature", format!("{celsius:.1} °C")));
         }
-        if battery.power > 0.0 {
+        let now = &power.readings;
+        if let Some(volts) = now.volts {
+            details.push(("Voltage", format!("{volts:.2} V")));
+        }
+        let flow = now.amps.and_then(|amps| flow(amps, battery.charge));
+        if let (Some(flow), Some(amps)) = (flow, now.amps) {
+            let title = match flow {
+                Flow::In => "Current into the battery",
+                Flow::Out => "Current out of the battery",
+            };
+            details.push((title, format!("{:.0} mA", amps.abs() * 1000.0)));
+        }
+        let watts = now.watts.unwrap_or(battery.power);
+        if watts > 0.0 {
             let title = match battery.charge {
-                Charge::Charging => "Charging at",
+                Charge::Charging if flow != Some(Flow::Out) => "Charging at",
                 _ => "Using",
             };
-            details.push((title, format!("{:.2} W", battery.power)));
+            details.push((title, format!("{watts:.2} W")));
+        }
+        if let Some(charger) = &now.charger {
+            details.push(("Charger", agreed(charger)));
         }
         if !details.is_empty() {
             parts.push(self.chip_row("Battery"));
@@ -99,6 +118,42 @@ impl Settings {
         parts.extend(self.charging_link(true, layer, cx));
         parts.extend(self.battery_stats_islands(layer, cx));
         parts
+    }
+
+    /// Reads the battery and its charger from the kernel every two seconds
+    /// while the Battery page is open; stops when leaving.
+    pub(super) fn follow_battery(&mut self, cx: &mut Context<Self>) {
+        if !self.screen.is_page("battery") {
+            self.power.reading = None;
+            return;
+        }
+        if self.power.reading.is_some() {
+            return;
+        }
+        self.power.reading = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let supply = this.update(cx, |view, _| {
+                    let state = view.power.state.as_ref()?;
+                    state.battery.as_ref()?.supply.clone()
+                });
+                let Ok(supply) = supply else {
+                    return;
+                };
+                let readings = cx
+                    .background_spawn(async move { battery::readings(supply.as_deref()) })
+                    .await;
+                let taken = this.update(cx, |view, cx| {
+                    if view.power.readings != readings {
+                        view.power.readings = readings;
+                        cx.notify();
+                    }
+                });
+                if taken.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(READ_AGAIN).await;
+            }
+        }));
     }
 
     /// The row that opens Battery and charging, saying how things stand:
@@ -652,6 +707,40 @@ fn doing(battery: &Battery, plugged: bool) -> String {
     }
 }
 
+/// Which way a battery's current goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Flow {
+    In,
+    Out,
+}
+
+/// Which way `amps` go. The kernel's are negative as they leave the battery,
+/// but some drivers never say so: a battery that drains is enough. None at
+/// all in one that charges or drains is a driver that does not know them.
+fn flow(amps: f64, charge: Charge) -> Option<Flow> {
+    match charge {
+        Charge::Charging | Charge::Draining if amps == 0.0 => None,
+        Charge::Draining => Some(Flow::Out),
+        _ if amps < 0.0 => Some(Flow::Out),
+        _ => Some(Flow::In),
+    }
+}
+
+/// What a charger agreed to, as one is labelled: "USB PD, 9 V, 2.22 A".
+fn agreed(charger: &battery::Charger) -> String {
+    // To two places, and no zeros at the end.
+    let short = |value: f64| (value * 100.0).round() / 100.0;
+    [
+        charger.kind.map(|kind| tr(kind).to_owned()),
+        charger.volts.map(|volts| format!("{} V", short(volts))),
+        charger.amps.map(|amps| format!("{} A", short(amps))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
 /// `time` as people say it: "40 min", "2 h 15 min", "23 h", "3 days".
 fn lasting(time: Duration) -> String {
     let minutes = (time.as_secs() + 30) / 60;
@@ -682,5 +771,35 @@ mod tests {
         assert_eq!(minutes(120), "2 h");
         assert_eq!(minutes(23 * 60 + 31), "23 h");
         assert_eq!(minutes(72 * 60), "3 days");
+    }
+
+    #[test]
+    fn says_which_way_the_current_goes() {
+        use Charge::{Charging, Draining, Full, Held};
+        assert_eq!(flow(1.34, Charging), Some(Flow::In));
+        // A charger too weak for what the device draws.
+        assert_eq!(flow(-0.3, Charging), Some(Flow::Out));
+        // With the kernel's sign and without.
+        assert_eq!(flow(-0.8, Draining), Some(Flow::Out));
+        assert_eq!(flow(0.8, Draining), Some(Flow::Out));
+        // A battery left as it is has none; one in use must have some.
+        assert_eq!(flow(0.0, Held), Some(Flow::In));
+        assert_eq!(flow(0.0, Full), Some(Flow::In));
+        assert_eq!(flow(0.0, Charging), None);
+        assert_eq!(flow(0.0, Draining), None);
+    }
+
+    #[test]
+    fn a_charger_reads_as_it_is_labelled() {
+        let charger = |kind, volts, amps| agreed(&battery::Charger { kind, volts, amps });
+        assert_eq!(
+            charger(Some("USB PD"), Some(9.0), Some(2.22)),
+            "USB PD, 9 V, 2.22 A"
+        );
+        assert_eq!(
+            charger(Some("USB port"), Some(4.987), None),
+            "USB port, 4.99 V"
+        );
+        assert_eq!(charger(None, None, Some(0.5)), "0.5 A");
     }
 }

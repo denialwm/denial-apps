@@ -751,6 +751,10 @@ struct Power {
     changing_limits: HashSet<zbus::zvariant::OwnedObjectPath>,
     /// Whether UPower has been read, or found missing, once.
     read: bool,
+    /// The battery and its charger as the Battery page last read them, and
+    /// reading them while it is open.
+    readings: battery::Readings,
+    reading: Option<Task<()>>,
 }
 
 /// The mobile network as Settings knows it.
@@ -1470,6 +1474,9 @@ impl Settings {
             let taken = this.update(cx, |view, cx| {
                 view.power.state = state;
                 view.power.read = true;
+                // The charger came or went: the page does not wait its turn.
+                view.power.reading = None;
+                view.follow_battery(cx);
                 cx.notify();
             });
             if taken.is_err() {
@@ -1574,6 +1581,7 @@ impl Settings {
         self.follow_clock(cx);
         self.follow_push(cx);
         self.follow_traffic(cx);
+        self.follow_battery(cx);
         self.follow_battery_stats(cx);
         self.follow_android(cx);
         self.follow_app_info(cx);
