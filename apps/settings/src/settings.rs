@@ -9,6 +9,7 @@ mod always_on;
 mod android;
 mod app_info;
 mod app_slots;
+mod battery_stats;
 mod bound;
 mod call_volume;
 mod cellular;
@@ -161,6 +162,14 @@ enum Screen {
     Charging {
         from_battery: bool,
     },
+    /// Hardware activity counters recorded by `battery-statsd` for one state.
+    BatteryHardware {
+        state: crate::battery_stats::State,
+    },
+    /// Hourly battery usage history from `battery-statsd`.
+    BatteryHours,
+    /// Per-build battery averages over the last 31 days from `battery-statsd`.
+    BatteryBuilds,
 }
 
 impl PartialEq for Screen {
@@ -178,7 +187,10 @@ impl PartialEq for Screen {
             | (Screen::SuggestionLanguages, Screen::SuggestionLanguages)
             | (Screen::KeyboardLayouts, Screen::KeyboardLayouts)
             | (Screen::AlwaysOn { .. }, Screen::AlwaysOn { .. })
-            | (Screen::Charging { .. }, Screen::Charging { .. }) => true,
+            | (Screen::Charging { .. }, Screen::Charging { .. })
+            | (Screen::BatteryHours, Screen::BatteryHours)
+            | (Screen::BatteryBuilds, Screen::BatteryBuilds) => true,
+            (Screen::BatteryHardware { state: a }, Screen::BatteryHardware { state: b }) => a == b,
             (Screen::Page(a), Screen::Page(b)) => std::ptr::eq(*a, *b),
             (Screen::PlaceWallpaper { lock: a }, Screen::PlaceWallpaper { lock: b }) => a == b,
             (Screen::Tones(a), Screen::Tones(b)) => a == b,
@@ -224,6 +236,9 @@ impl Screen {
             Screen::PluginOptions { part: None, .. } => "plugin-options",
             Screen::PluginOptions { .. } => "plugin-options-part",
             Screen::Charging { .. } => "charging",
+            Screen::BatteryHardware { .. } => "battery-hardware",
+            Screen::BatteryHours => "battery-hours",
+            Screen::BatteryBuilds => "battery-builds",
         }
     }
 
@@ -877,6 +892,7 @@ pub struct Settings {
     mobile: Mobile,
     location: Location,
     power: Power,
+    battery_stats: battery_stats::BatteryStats,
     /// The device's own lights, read once: they are part of it.
     lights: Vec<crate::lights::Light>,
     /// Installed on-screen keyboard prediction dictionaries.
@@ -1222,6 +1238,7 @@ impl Settings {
             location: Location::default(),
             _location: cx.spawn(async move |this, cx| Self::follow_location(this, cx).await),
             power: Power::default(),
+            battery_stats: battery_stats::BatteryStats::default(),
             lights: {
                 let lights = crate::lights::lights();
                 catalog::set_lights(!lights.is_empty());
@@ -1545,6 +1562,7 @@ impl Settings {
         self.follow_clock(cx);
         self.follow_push(cx);
         self.follow_traffic(cx);
+        self.follow_battery_stats(cx);
         self.follow_android(cx);
         self.follow_app_info(cx);
         if self.screen.is_page("storage") {
@@ -1753,6 +1771,9 @@ impl Settings {
                 catalog::page(if *from_battery { "battery" } else { "power" })
                     .map_or(Screen::Home, Screen::Page)
             }
+            Screen::BatteryHardware { .. } | Screen::BatteryHours | Screen::BatteryBuilds => {
+                catalog::page("battery").map_or(Screen::Home, Screen::Page)
+            }
             Screen::Home | Screen::Page(_) => Screen::Home,
         }
     }
@@ -1803,6 +1824,8 @@ impl Settings {
         match screen {
             Screen::Slot(_) => Some(self.slots_len()),
             Screen::Tones(_) => Some(self.tones_len()),
+            Screen::BatteryHours => Some(self.battery_hours_len()),
+            Screen::BatteryBuilds => Some(self.battery_builds_len()),
             _ if screen.shows_wallpapers() => Some(self.wallpapers_len(screen)),
             _ => None,
         }
@@ -1820,6 +1843,8 @@ impl Settings {
         match screen {
             Screen::Slot(slot) => self.slots_item(*slot, ix, layer.live(), cx),
             Screen::Tones(kind) => self.tones_item(*kind, ix, layer.live(), cx),
+            Screen::BatteryHours => self.battery_hours_item(ix, layer.live(), cx),
+            Screen::BatteryBuilds => self.battery_builds_item(ix),
             _ if screen.shows_wallpapers() => {
                 self.wallpapers_item(screen, ix, width, layer.live(), cx)
             }
@@ -2053,7 +2078,9 @@ impl Settings {
             | Screen::PlaceWallpaper { .. }
             | Screen::MonitorWallpapers
             | Screen::Slot(_)
-            | Screen::Tones(_) => Vec::new(),
+            | Screen::Tones(_)
+            | Screen::BatteryHours
+            | Screen::BatteryBuilds => Vec::new(),
             Screen::AlwaysOn { .. } => self.always_on_screen(layer, cx),
             Screen::Fingers => self.fingers_screen(layer, cx),
             Screen::Zones => self.zones_screen(layer, cx),
@@ -2068,6 +2095,7 @@ impl Settings {
                 self.plugin_options_screen(page, part.as_deref(), layer, cx)
             }
             Screen::Charging { from_battery } => self.charging_screen(*from_battery, layer, cx),
+            Screen::BatteryHardware { state } => self.battery_hardware_screen(*state, layer, cx),
         }
     }
 
@@ -2360,6 +2388,9 @@ impl Settings {
             Screen::SuggestionLanguages => "Suggestion languages".into(),
             Screen::KeyboardLayouts => "Keyboard layouts".into(),
             Screen::Charging { .. } => "Battery and charging".into(),
+            Screen::BatteryHardware { .. } => "Hardware activity".into(),
+            Screen::BatteryHours => "Hourly history".into(),
+            Screen::BatteryBuilds => "Compare builds".into(),
             Screen::PluginOptions { page, part } => self.plugin_page_title(page, part.as_deref()),
             Screen::AndroidApp { package } => self
                 .android_app(package)

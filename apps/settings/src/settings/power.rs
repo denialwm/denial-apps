@@ -50,8 +50,10 @@ impl Settings {
             )];
         };
         let Some(battery) = &state.battery else {
-            if !state.charge_limits.is_empty() || state.can_hold {
-                return self.charging_link(true, layer, cx);
+            let mut parts = self.charging_link(true, layer, cx);
+            parts.extend(self.battery_stats_islands(layer, cx));
+            if !parts.is_empty() {
+                return parts;
             }
             return vec![self.missing(
                 Icon::Battery,
@@ -95,6 +97,7 @@ impl Settings {
             );
         }
         parts.extend(self.charging_link(true, layer, cx));
+        parts.extend(self.battery_stats_islands(layer, cx));
         parts
     }
 

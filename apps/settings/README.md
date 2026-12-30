@@ -162,7 +162,12 @@ Battery is real (`src/battery.rs`, `src/settings/power.rs`), through UPower
 that report the energy they hold when full count, so a firmware battery
 that reports a level and nothing else is left out. The page has the level
 and what the battery is doing (charging and until when, or the time left),
-then its health, charge cycles, temperature and power.
+then its health, charge cycles, temperature and power. Where Phonewave's
+`battery-statsd` runs or has recorded history (`src/battery_stats.rs`,
+`src/settings/battery_stats.rs`), the page also shows a Battery usage
+section with 24-hour, 7-day and 31-day level and activity charts, per-state
+energy breakdown, and drill-downs for hardware activity, hourly history and
+build comparisons, refreshed every 10 seconds while open.
 
 About phone is real (`src/about.rs`, `src/settings/phone.rs`): the model
 and Denial's version (deniald's `denial.version`) at the top, then the

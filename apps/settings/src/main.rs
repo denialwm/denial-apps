@@ -1,6 +1,7 @@
 mod about;
 mod apps;
 mod battery;
+mod battery_stats;
 mod bluetooth;
 mod catalog;
 mod clock;
