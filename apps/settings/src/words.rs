@@ -1801,6 +1801,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("No plugin was found there", "那里没有找到插件"),
     ("Which plugin?", "选择哪个插件？"),
     ("Added. Apply to use it.", "已添加。应用后即可使用。"),
+    ("It leaves this list. You can add it again.", "它将从此列表中移除。你可以重新添加。"),
     (
         "Select a Flutter project containing pubspec.yaml and lib/main.dart.",
         "选择包含 pubspec.yaml 和 lib/main.dart 的 Flutter 项目。",

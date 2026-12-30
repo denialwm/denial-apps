@@ -134,6 +134,13 @@ pub struct Plugin {
     pub installed: bool,
 }
 
+impl Plugin {
+    /// One the user added and turned off; what Denial comes with stays.
+    pub fn removable(&self) -> bool {
+        self.installed && !self.selected && self.kind.as_deref() != Some("builtin")
+    }
+}
+
 /// The list of plugins others published.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -231,6 +238,11 @@ pub fn defaults() -> Result<(), String> {
 /// screen until the selection is applied.
 pub fn select(name: &str, on: bool) -> Result<(), String> {
     ask(&[if on { "add" } else { "remove" }, name]).map(drop)
+}
+
+/// Takes a plugin the user added, and turned off, out of the list.
+pub fn remove(name: &str) -> Result<(), String> {
+    ask(&["remove", name]).map(drop)
 }
 
 /// Starts a request that goes on by itself: `status` then reports it as

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use denial_plugins::activation::Activation;
-use denial_plugins::installation::Installation;
+use denial_plugins::installation::{Development, Installation};
 use denial_plugins::manager::{Context, Manager, Options};
 use denial_plugins::notifications::{Content, Event, Notifier};
 use denial_plugins::object;
@@ -708,4 +708,81 @@ fn broken_build_kit_reports_tools_problem_and_does_not_repeat_initialize() {
     let ready = manager.status(true).unwrap();
     assert_eq!(ready["summary"]["setup"]["code"], "ready");
     assert_eq!(ready["summary"]["can"]["change"], true);
+}
+
+#[test]
+fn removing_a_plugin_that_is_off_takes_it_out_of_the_list() {
+    let fixture = Fixture::new();
+    let store = &fixture.store;
+    for (kind, name) in [("git", "panel"), ("builtin", "denial_clock")] {
+        let source = json!({"kind": kind, "location": "https://example.org/x.git", "path": "."});
+        store
+            .select(&denial_plugins::source::Resolved {
+                source: denial_plugins::source::Source::from_json(&source).unwrap(),
+                name: name.into(),
+                directory: "/cache".into(),
+                revision: "one".into(),
+                description: String::new(),
+            })
+            .unwrap();
+    }
+    // A checkout that can build: requests need one.
+    let checkout = fixture._folder.path().join("checkout");
+    for (file, contents) in [
+        ("plugins/builtins.yaml", "schema: 1\nplugins: []\n"),
+        ("packages/denial_flutter_sdk/pubspec.yaml", ""),
+        ("bin/flutter", ""),
+        ("bin/cache/dart-sdk/bin/dart", ""),
+        ("engine/out/release/gen_snapshot", ""),
+    ] {
+        let path = checkout.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, contents).unwrap();
+    }
+    let manager = Manager::new(
+        store.clone(),
+        Installation {
+            build_kit: None,
+            development: Some(Development {
+                flutter: checkout.join("bin/flutter"),
+                engine_root: checkout.join("engine"),
+                engine_target: "release".into(),
+                platform: "linux-x64".into(),
+                checkout,
+            }),
+            denialctl: fixture.control.join("denialctl"),
+            dart: None,
+            path: Vec::new(),
+        },
+    );
+    let remove = |name: &str| {
+        manager.execute(
+            &Options::parse(&["remove", name]).unwrap(),
+            &Context::silent(),
+        )
+    };
+    let listed = || -> Vec<(String, bool)> {
+        report::plugin_list(store, &Map::new())
+            .unwrap()
+            .iter()
+            .map(|plugin| {
+                let name = plugin["name"].as_str().unwrap().to_owned();
+                (name, plugin["selected"] == true)
+            })
+            .collect()
+    };
+
+    // Turned off, both stay to be turned on again.
+    remove("panel").unwrap();
+    remove("denial_clock").unwrap();
+    assert_eq!(
+        listed(),
+        [("denial_clock".into(), false), ("panel".into(), false)]
+    );
+    // Off already: the user's own goes, Denial's stays.
+    remove("panel").unwrap();
+    assert!(remove("denial_clock").is_err());
+    assert_eq!(listed(), [("denial_clock".into(), false)]);
+    // Nothing is left to remove.
+    assert!(remove("panel").is_err());
 }

@@ -207,6 +207,21 @@ impl Store {
         self.write_selection(&state, roots)
     }
 
+    /// Drops the record of a plugin the user added and turned off. The ones
+    /// Denial comes with stay.
+    pub fn forget(&self, package: &str) -> Result<()> {
+        let mut known = self.installed()?;
+        match known.shift_remove(package) {
+            None => fail(format!(
+                "{package} is not a plugin you have. One that another plugin needs goes with that plugin."
+            )),
+            Some(plugin) if plugin["source"]["kind"] == "builtin" => fail(format!(
+                "{package} is off already. It comes with Denial and stays in the list."
+            )),
+            Some(_) => self.write("installed.json", object! {"plugins" => known}),
+        }
+    }
+
     pub fn create_job(&self, operation: &str, arguments: Map) -> Result<String> {
         let stamp = util::micros_now();
         let pid = std::process::id();

@@ -362,7 +362,8 @@ where its value lives (`src/settings/bound.rs`):
   now, Undo and Standard desktop as the manager allows each. A plugin's
   switch saves the selection at once; the desktop changes with Apply. A
   plugin is added from a folder or a Git link, and Update plugins applies
-  with their newest revisions. Plugins of the community list that were
+  with their newest revisions. One the user added can be removed from the
+  list while it is off. Plugins of the community list that were
   never added have a section of their own, and Refresh community plugins
   reads that list again. Use Denial defaults makes the selection the
   plugins Denial comes with, and only them. What a build took in because a

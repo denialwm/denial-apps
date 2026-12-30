@@ -531,7 +531,8 @@ impl Settings {
         parts
     }
 
-    /// A plugin of the list, with the switch that selects it.
+    /// A plugin of the list, with the switch that selects it. One the user
+    /// added can be removed while it is off.
     fn plugin_row(
         &self,
         plugin: &Plugin,
@@ -556,21 +557,35 @@ impl Settings {
             (Some(said), None) | (None, Some(said)) => Some(said.to_owned()),
             (None, None) => None,
         };
-        let name = if plugin.title.is_empty() {
+        let title = if plugin.title.is_empty() {
             title(&plugin.name)
         } else {
             plugin.title.clone()
         };
+        let live = live && !self.plugins.saving.contains(&plugin.name);
         let row = self
             .row(
                 SharedString::from(format!("plugin:{}", plugin.name)),
                 None,
-                name,
+                title.clone(),
                 detail.map(SharedString::from),
                 ends,
             )
+            .when(plugin.removable(), |row| {
+                let (name, title) = (plugin.name.clone(), title.clone());
+                // As high as the row without it.
+                row.child(
+                    self.icon_button(
+                        "plugin-remove",
+                        Icon::Delete,
+                        live,
+                        cx,
+                        move |this, _, cx| this.ask_remove_plugin(name.clone(), &title, cx),
+                    )
+                    .my(px(-12.)),
+                )
+            })
             .child(self.toggle(plugin.selected));
-        let live = live && !self.plugins.saving.contains(&plugin.name);
         let (name, on) = (plugin.name.clone(), !plugin.selected);
         self.live(
             row.when(!live, |row| row.opacity(0.5)),
@@ -828,6 +843,40 @@ impl Settings {
                 view.plugins.saving.remove(&name);
                 if let Err(error) = saved {
                     eprintln!("settings: selecting {name}: {error}");
+                    view.note(error, cx);
+                }
+                view.read_plugins(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn ask_remove_plugin(&mut self, name: String, title: &str, cx: &mut Context<Self>) {
+        self.show(
+            Dialog::Confirm {
+                title: fill("Remove {name}?", &[("name", title)]).into(),
+                consequence: "It leaves this list. You can add it again.".into(),
+                action: "Remove",
+                confirm: Rc::new(move |this, _, cx| this.remove_plugin(name.clone(), cx)),
+            },
+            cx,
+        );
+    }
+
+    fn remove_plugin(&mut self, name: String, cx: &mut Context<Self>) {
+        if !self.plugins.saving.insert(name.clone()) {
+            return;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let asked = name.clone();
+            let removed = cx
+                .background_spawn(async move { plugins::remove(&asked) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.plugins.saving.remove(&name);
+                if let Err(error) = removed {
+                    eprintln!("settings: removing {name}: {error}");
                     view.note(error, cx);
                 }
                 view.read_plugins(cx);

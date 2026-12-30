@@ -38,7 +38,7 @@ Denial plugins
   denial-plugins status         What runs now, why, and what to do next
   denial-plugins list           Plugins you can use, and which are on
   denial-plugins add PLUGIN     Turn a plugin on: a name from list, a folder, or a Git URL
-  denial-plugins remove PLUGIN  Turn a plugin off
+  denial-plugins remove PLUGIN  Turn a plugin off; once off, drop one you added from the list
   denial-plugins defaults       Select the plugins Denial comes with, and only them
   denial-plugins apply          Build your selection and switch the desktop to it
   denial-plugins undo           Go back to the plugins that ran before
@@ -861,13 +861,16 @@ impl Manager {
                 Ok(Outcome::json(result))
             }
             ["remove", package] => {
-                store.remove(package)?;
-                Ok(Outcome::said(
-                    store.selection()?,
+                let said = if obj(&store.selection()?["roots"]).contains_key(*package) {
+                    store.remove(package)?;
                     format!(
                         "{package} is no longer selected. denial-plugins apply switches the desktop."
-                    ),
-                ))
+                    )
+                } else {
+                    store.forget(package)?;
+                    format!("{package} is no longer one of your plugins.")
+                };
+                Ok(Outcome::said(store.selection()?, said))
             }
             [command @ ("plan" | "apply" | "update")] => {
                 let (Some(runtime), Some(flutter), Some(engine_root)) = (
