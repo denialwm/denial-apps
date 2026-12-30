@@ -1,7 +1,9 @@
 //! The call log, and how its numbers, times and lengths read.
 
 use crate::voice::LoggedCall;
-use denial_look::words::{fill, tr};
+use denial_look::clock;
+use denial_look::words::{Language, fill, language, tr};
+use gpui::SharedString;
 
 /// What happened to a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +36,7 @@ pub struct Call {
     pub direction: Direction,
     /// Unix time it started ringing.
     pub time: i64,
+    pub written: Written,
     /// Seconds talked; 0 for one that was never answered.
     pub talked: u64,
     /// The slot of the SIM it was on, 0 where unknown.
@@ -57,6 +60,7 @@ pub fn logged(row: LoggedCall, slot: u8) -> Call {
         number,
         direction,
         time: started,
+        written: Written::new(started),
         talked: talked.max(0) as u64,
         slot,
         sample: false,
@@ -182,60 +186,81 @@ pub fn days_ago(time: i64, now: i64) -> i64 {
     local(now).day - local(time).day
 }
 
-/// "18:02".
-pub fn clock(time: i64) -> String {
-    let t = local(time);
-    format!("{:02}:{:02}", t.hour, t.minute)
+/// A time as the screens write it. It is written as the time comes in, and
+/// again once `Today` is another, so that drawing only reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Written {
+    /// "18:02", or "6:02 PM".
+    pub clock: SharedString,
+    /// Today, Yesterday, a weekday within the week, else the date.
+    pub day: SharedString,
+    /// The clock for today, the day otherwise.
+    pub short: SharedString,
+    /// "Today 18:02", or "21 Oct 2026, 18:02" beyond the week.
+    pub full: SharedString,
 }
 
-/// Today, Yesterday, a weekday within the week, else the date.
-pub fn day(time: i64, now: i64) -> String {
-    let (t, today) = (local(time), local(now));
-    match today.day - t.day {
-        0 => tr("Today").into(),
-        1 => tr("Yesterday").into(),
-        2..=6 => tr(WEEKDAYS[t.weekday]).into(),
-        _ if t.year == today.year => fill(
-            "{day} {month}",
-            &[
-                ("day", &t.month_day.to_string()),
-                ("month", tr(MONTHS[t.month])),
-            ],
-        ),
-        _ => fill(
-            "{day} {month} {year}",
-            &[
-                ("day", &t.month_day.to_string()),
-                ("month", tr(MONTHS[t.month])),
-                ("year", &t.year.to_string()),
-            ],
-        ),
+impl Written {
+    pub fn new(time: i64) -> Self {
+        Self::on(&local(time), &local(now()))
+    }
+
+    fn on(t: &Local, today: &Local) -> Self {
+        let clock = clock::time(t.hour, t.minute);
+        let ago = today.day - t.day;
+        let month_day = t.month_day.to_string();
+        let month = tr(MONTHS[t.month]);
+        let year = t.year.to_string();
+        let day = match ago {
+            0 => tr("Today").into(),
+            1 => tr("Yesterday").into(),
+            2..=6 => tr(WEEKDAYS[t.weekday]).into(),
+            _ if t.year == today.year => {
+                fill("{day} {month}", &[("day", &month_day), ("month", month)])
+            }
+            _ => fill(
+                "{day} {month} {year}",
+                &[("day", &month_day), ("month", month), ("year", &year)],
+            ),
+        };
+        let full = if ago <= 6 {
+            format!("{day} {clock}")
+        } else {
+            fill(
+                "{day} {month} {year}, {time}",
+                &[
+                    ("day", &month_day),
+                    ("month", month),
+                    ("year", &year),
+                    ("time", &clock),
+                ],
+            )
+        };
+        let (clock, day) = (SharedString::from(clock), SharedString::from(day));
+        Self {
+            short: if ago == 0 { clock.clone() } else { day.clone() },
+            clock,
+            day,
+            full: full.into(),
+        }
     }
 }
 
-/// "Today 18:02", or "21 Oct 2026, 18:02" beyond the week.
-pub fn full_time(time: i64, now: i64) -> String {
-    let t = local(time);
-    if local(now).day - t.day <= 6 {
-        return format!("{} {:02}:{:02}", day(time, now), t.hour, t.minute);
-    }
-    fill(
-        "{day} {month} {year}, {time}",
-        &[
-            ("day", &t.month_day.to_string()),
-            ("month", tr(MONTHS[t.month])),
-            ("year", &t.year.to_string()),
-            ("time", &format!("{:02}:{:02}", t.hour, t.minute)),
-        ],
-    )
+/// What a written time follows besides the time itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Today {
+    day: i64,
+    twenty_four_hour: bool,
+    language: Language,
 }
 
-/// The clock for today, the day otherwise.
-pub fn list_time(time: i64, now: i64) -> String {
-    if same_day(time, now) {
-        clock(time)
-    } else {
-        day(time, now)
+impl Today {
+    pub fn now() -> Self {
+        Self {
+            day: local(now()).day,
+            twenty_four_hour: clock::twenty_four_hour(),
+            language: language(),
+        }
     }
 }
 
@@ -287,6 +312,43 @@ mod tests {
         assert_eq!(length(4330), "1 h 12 min");
         assert_eq!(timer(134), "02:14");
         assert_eq!(timer(3734), "1:02:14");
+    }
+
+    #[test]
+    fn times_are_written_by_how_long_ago_they_are() {
+        // Wednesday 30 December 2026, 17:59.
+        let at = |days_before: i64, weekday, month_day, month, year| Local {
+            day: 20_817 - days_before,
+            weekday,
+            month,
+            month_day,
+            year,
+            hour: 17,
+            minute: 59,
+        };
+        let today = at(0, 3, 30, 11, 2026);
+        let written = |t: Local| {
+            let written = Written::on(&t, &today);
+            assert_eq!(written.clock, "17:59");
+            [written.short, written.day, written.full].map(String::from)
+        };
+        assert_eq!(
+            written(at(0, 3, 30, 11, 2026)),
+            ["17:59", "Today", "Today 17:59"]
+        );
+        assert_eq!(
+            written(at(1, 2, 29, 11, 2026)),
+            ["Yesterday", "Yesterday", "Yesterday 17:59"]
+        );
+        assert_eq!(written(at(6, 4, 24, 11, 2026)), ["Thu", "Thu", "Thu 17:59"]);
+        assert_eq!(
+            written(at(70, 3, 21, 9, 2026)),
+            ["21 Oct", "21 Oct", "21 Oct 2026, 17:59"]
+        );
+        assert_eq!(
+            written(at(364, 3, 31, 11, 2025)),
+            ["31 Dec 2025", "31 Dec 2025", "31 Dec 2025, 17:59"]
+        );
     }
 
     #[test]

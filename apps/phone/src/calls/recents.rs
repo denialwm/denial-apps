@@ -196,7 +196,7 @@ impl Calls {
                     .flex_none()
                     .text_size(px(12.))
                     .text_color(solid(palette.secondary))
-                    .child(data::list_time(call.time, data::now())),
+                    .child(call.written.short.clone()),
             )
             .child(self.button(
                 ("dial", id as usize),

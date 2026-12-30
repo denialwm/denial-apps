@@ -41,7 +41,7 @@ use gpui::{
 use crate::calls::editor::{ContactEditor, KindTarget};
 use crate::calls::keypad::{KeyFeedback, KeyId};
 use crate::calls::parts::Fill;
-use crate::data::{self, Call};
+use crate::data::{self, Call, Today, Written};
 use crate::haptics::Haptics;
 use crate::instance::Asked;
 use crate::local::{Favourites, Flag, Tab};
@@ -322,6 +322,8 @@ pub struct Calls {
     /// The call log, newest first: dmail's, with the samples while they are
     /// shown.
     log: Rc<Vec<Call>>,
+    /// What the times shown were written for.
+    today: Today,
     /// The id of the next call on screen.
     next_id: u64,
     favourites: Favourites,
@@ -453,6 +455,7 @@ impl Calls {
         let (status_top, insets) =
             denial_look_gpui::under_status_bar(window, cx, |this: &mut Self| &mut this.status_top);
         subscriptions.extend(insets);
+        let today = Today::now();
         let samples_shown = Flag::load("samples-shown");
         let shown = samples_shown.on();
         let folder = Contacts::folder();
@@ -531,6 +534,7 @@ impl Calls {
             keypad_slot: None,
             sim_contacts: None,
             log,
+            today,
             next_id: 0,
             favourites: Favourites::load(samples::FAVOURITES),
             samples_shown,
@@ -821,6 +825,23 @@ impl Calls {
         let log = self.log.clone();
         self.messages
             .update(cx, |messages, cx| messages.take_log(log, cx));
+        self.turn_page(cx);
+    }
+
+    /// Writes the times shown again once the day, the clock's format or the
+    /// language is another.
+    fn follow_today(&mut self, cx: &mut Context<Self>) {
+        let today = Today::now();
+        if self.today == today {
+            return;
+        }
+        self.today = today;
+        for call in Rc::make_mut(&mut self.log) {
+            call.written = Written::new(call.time);
+        }
+        let log = self.log.clone();
+        self.messages
+            .update(cx, |messages, _| messages.rewrite_times(log));
         self.turn_page(cx);
     }
 
@@ -2271,6 +2292,7 @@ impl Render for Calls {
                 .then(|| self.layer(&Screen::Call, Layer::Shown, viewport, now, cx));
             return root.children(call);
         }
+        self.follow_today(cx);
         let leaving = self
             .arrival
             .leaving

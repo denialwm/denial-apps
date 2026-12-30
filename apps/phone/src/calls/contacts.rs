@@ -628,10 +628,7 @@ impl Calls {
             (Who::Contact(_), Some(index)) => {
                 let card = &self.people.all()[index];
                 let detail = match history.first() {
-                    Some(call) => fill(
-                        "Last call {time}",
-                        &[("time", &data::full_time(call.time, data::now()))],
-                    ),
+                    Some(call) => fill("Last call {time}", &[("time", &call.written.full)]),
                     None => tr("No calls yet").into(),
                 };
                 let mut lines = Vec::new();
@@ -710,11 +707,7 @@ impl Calls {
                         .child(self.row_text(
                             call.summary(),
                             missed.then_some(ink),
-                            div().child(format!(
-                                "{} · {}",
-                                data::full_time(call.time, data::now()),
-                                call.number
-                            )),
+                            div().child(format!("{} · {}", call.written.full, call.number)),
                         )),
                 );
             }
@@ -1015,12 +1008,12 @@ impl Calls {
         let count = self.page.talks.len();
         let mut island = island(&self.look).child(self.island_label(tr("Messages")));
         for (ix, talk) in self.page.talks.iter().enumerate() {
-            let when = data::full_time(talk.time, data::now());
+            let when = &talk.written.full;
             // Whose number it is matters once there are two.
             let detail = if count > 1 {
-                format!("{when} · {}", talk.peer)
+                format!("{when} · {}", talk.peer).into()
             } else {
-                when
+                when.clone()
             };
             let mut row = div()
                 .id(("talk", ix))

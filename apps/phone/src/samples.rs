@@ -7,7 +7,7 @@
 
 use denial_contacts::{Contact, Kind, Phone};
 
-use crate::data::{Call, Direction};
+use crate::data::{Call, Direction, Written};
 
 /// Sample call ids start here, far above any id dmail's log gives.
 const FIRST_ID: u64 = 1 << 62;
@@ -178,6 +178,7 @@ pub fn calls(now: i64) -> Vec<Call> {
             number: number.into(),
             direction,
             time: now - minutes * 60,
+            written: Written::new(now - minutes * 60),
             talked,
             slot: 0,
             sample: true,

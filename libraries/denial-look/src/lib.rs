@@ -7,8 +7,10 @@
 //! publishes in $XDG_RUNTIME_DIR/denial/settings.json, the accent taken from
 //! the wallpaper from Denial's ~/.local/state/denial/accent-color-v1, and
 //! `SettingsWatch` follows both.
-//! The language the apps' words are in comes from there too (`words`).
+//! The language the apps' words are in comes from there too (`words`), and
+//! the clock their times are written on (`clock`).
 
+pub mod clock;
 pub mod spring;
 mod watch;
 pub mod words;
@@ -510,6 +512,7 @@ impl Look {
     pub fn load() -> Self {
         let settings = settings();
         words::follow(&settings);
+        clock::follow(&settings);
         let wallpaper = wallpaper_accent_path()
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| wallpaper_accent(&bytes));

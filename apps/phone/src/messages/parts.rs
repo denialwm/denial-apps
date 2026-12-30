@@ -96,8 +96,8 @@ impl Messages {
             .or_else(|| {
                 self.blocked_messages
                     .iter()
-                    .find(|row| row.0 == id)
-                    .map(|row| row.1.clone())
+                    .find(|(row, _)| row.0 == id)
+                    .map(|(row, _)| row.1.clone())
             })
     }
 }

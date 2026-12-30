@@ -17,7 +17,6 @@ use gpui::{
 
 use super::parts::{Face, Fill, ICON, Pieces, place};
 use super::{Ask, Held, Layer, Messages, Screen};
-use crate::data;
 
 impl Messages {
     pub(super) fn settings(
@@ -187,7 +186,7 @@ impl Messages {
                 let Some(item) = this.blocked_item(ix, layer, now, cx) else {
                     return div().into_any_element();
                 };
-                let held = this.blocked_messages[ix].0;
+                let held = this.blocked_messages[ix].0.0;
                 let lifted = this.lift(&Held::Message(held), now).is_some();
                 place(
                     div()
@@ -214,7 +213,7 @@ impl Messages {
         now: Instant,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let (id, sender, text, time) = self.blocked_messages.get(ix)?;
+        let ((id, sender, text, _), written) = self.blocked_messages.get(ix)?;
         let held = Held::Message(*id);
         let lift = self.lift(&held, now);
         let mut bubble = island_run(&self.look)
@@ -238,11 +237,9 @@ impl Messages {
         }
         let under = match lift {
             Some(_) => self.action_group(now, self.copy_delete(*id, cx).into()),
-            None => chip(&self.look).child(format!(
-                "{} · {}",
-                self.people.name(sender),
-                data::full_time(*time, data::now())
-            )),
+            None => {
+                chip(&self.look).child(format!("{} · {}", self.people.name(sender), written.full))
+            }
         };
         Some(
             div()

@@ -44,7 +44,7 @@ profile changes.
 |---|---|
 | [`denial-clock`](libraries/denial-clock) | Alarm/timer data model, offline `/usr/share/zoneinfo` timezone reader, recurrence math, alarm tones (built in and from files) and D-Bus proxies |
 | [`denial-contacts`](libraries/denial-contacts) | The contacts folder of vCard files, number matching as dmail does, inotify following |
-| [`denial-look`](libraries/denial-look) | Denial's application look: dark and light palettes, floors, radii, motion timings, curves and springs, mobile layout tokens, live settings |
+| [`denial-look`](libraries/denial-look) | Denial's application look: dark and light palettes, floors, radii, motion timings, curves and springs, mobile layout tokens, live settings, the apps' language and how they write the time |
 | [`denial-packages`](libraries/denial-packages) | What `denial-packages` says over D-Bus and its client proxy, for Packages and the notifier |
 | [`denial-places`](libraries/denial-places) | Where files are, for Files and the file chooser: the user's folders, the mounted drives and the room on them, and paths as people read and type them |
 | [`denial-wallpaper`](libraries/denial-wallpaper) | The wallpapers of the home and lock screens, pictures and videos, as Settings and Gallery set them: what a pick changes, as pure functions, and carrying it out |

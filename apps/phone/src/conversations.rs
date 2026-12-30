@@ -7,7 +7,7 @@ use std::ops::Range;
 use ::phone::dmail::{ConversationPartRow, ConversationRow, MessageRow};
 use denial_look::Tween;
 
-use crate::data::{clock, full_time, now};
+use crate::data::{Written, now};
 use crate::detect::{self, Span};
 
 pub struct Message {
@@ -16,6 +16,7 @@ pub struct Message {
     pub outgoing: bool,
     /// Unix time.
     pub time: i64,
+    pub written: Written,
     /// received; or sending, sent, failed, delivered, undelivered or expired.
     pub state: String,
     /// The slot of the SIM it went over, 0 where unknown.
@@ -44,6 +45,7 @@ impl Message {
             text,
             outgoing,
             time,
+            written: Written::new(time),
             state,
             slot: 0,
             appear: None,
@@ -77,18 +79,18 @@ impl Message {
     /// The label under the last bubble of a run: what happened to a message
     /// going out, else its time. Errors are marked so they read as errors.
     pub fn label(&self) -> (String, bool) {
-        let time = clock(self.time);
+        let time = &self.written.clock;
         match self.state.as_str() {
             "sending" if self.outgoing => (tr("Sending…").into(), false),
             "failed" if self.outgoing => (tr("Not sent. Tap to try again").into(), true),
-            "delivered" if self.outgoing => (fill("{time} · Delivered", &[("time", &time)]), false),
+            "delivered" if self.outgoing => (fill("{time} · Delivered", &[("time", time)]), false),
             _ if self.undelivered() => (tr("Not delivered").into(), true),
-            _ => (time, false),
+            _ => (time.to_string(), false),
         }
     }
 
     /// The full time and state, shown while the message is held.
-    pub fn details(&self, now: i64) -> String {
+    pub fn details(&self) -> String {
         let state = match self.state.as_str() {
             _ if !self.outgoing => tr("Received"),
             "sending" => tr("Sending"),
@@ -98,7 +100,7 @@ impl Message {
             "expired" => tr("Expired"),
             _ => tr("Sent"),
         };
-        format!("{} · {state}", full_time(self.time, now))
+        format!("{} · {state}", self.written.full)
     }
 }
 
@@ -138,6 +140,8 @@ pub struct Conversation {
     pub peer: String,
     pub last_text: String,
     pub last_time: i64,
+    /// `last_time`, as the lists show it.
+    pub last_written: Written,
     pub last_outgoing: bool,
     /// Unread messages, as dmail counts them.
     pub unread: u32,
@@ -172,6 +176,7 @@ impl Conversation {
             peer,
             last_text,
             last_time,
+            last_written: Written::new(last_time),
             last_outgoing,
             unread,
             archived,

@@ -41,7 +41,7 @@ use gpui::{
 };
 
 use crate::conversations::{self, Conversation, Message};
-use crate::data::{self, Call};
+use crate::data::{self, Call, Written};
 use crate::detect::Kind;
 use crate::local::{Drafts, Peers};
 use crate::people::People;
@@ -126,7 +126,7 @@ pub(crate) struct Shared {
 pub(crate) struct Talk {
     pub peer: String,
     pub preview: String,
-    pub time: i64,
+    pub written: Written,
     pub unread: bool,
 }
 
@@ -228,7 +228,7 @@ pub(crate) struct Messages {
     /// The numbers and sender names dmail blocks.
     blocked: Vec<String>,
     /// The blocked folder, newest first: read for the settings screens.
-    blocked_messages: Vec<BlockedRow>,
+    blocked_messages: Vec<(BlockedRow, Written)>,
     /// The contacts, for names and photos.
     people: Rc<People>,
     /// The call log, newest first.
@@ -240,7 +240,7 @@ pub(crate) struct Messages {
     /// The search text dmail was last asked about.
     query: String,
     /// dmail's hits, newest first, and the text they were found for.
-    hits: (String, Vec<FoundRow>),
+    hits: (String, Vec<(FoundRow, Written)>),
     /// The number a new conversation goes to.
     recipient: Entity<TextInput>,
     composer: Entity<TextInput>,
@@ -547,6 +547,24 @@ impl Messages {
         cx.notify();
     }
 
+    /// Writes the times shown again: the day, the clock's format or the
+    /// language is another. `log` is Phone's, with its own written already.
+    pub fn rewrite_times(&mut self, log: Rc<Vec<Call>>) {
+        self.log = log;
+        for conversation in &mut self.conversations {
+            conversation.last_written = Written::new(conversation.last_time);
+            for message in &mut conversation.messages {
+                message.written = Written::new(message.time);
+            }
+        }
+        for (hit, written) in &mut self.hits.1 {
+            *written = Written::new(hit.4);
+        }
+        for (row, written) in &mut self.blocked_messages {
+            *written = Written::new(row.3);
+        }
+    }
+
     /// The conversation `number` belongs in: one there is, else the number as
     /// dmail takes it.
     pub fn peer_of(&self, number: &str) -> String {
@@ -566,7 +584,7 @@ impl Messages {
             .map(|c| Talk {
                 peer: c.peer.clone(),
                 preview: self.preview(c),
-                time: c.last_time,
+                written: c.last_written.clone(),
                 unread: self.unread(c),
             })
             .collect()
@@ -797,8 +815,8 @@ impl Messages {
         self.message(id).map(|m| m.text.clone()).or_else(|| {
             self.blocked_messages
                 .iter()
-                .find(|row| row.0 == id)
-                .map(|row| row.2.clone())
+                .find(|(row, _)| row.0 == id)
+                .map(|(row, _)| row.2.clone())
         })
     }
 
@@ -972,6 +990,7 @@ impl Messages {
         let conversation = &mut self.conversations[index];
         conversation.last_text.clone_from(&message.text);
         conversation.last_time = message.time;
+        conversation.last_written = message.written.clone();
         conversation.last_outgoing = true;
         conversation.messages.push(message);
         self.retime();
@@ -1272,7 +1291,7 @@ impl Messages {
 
     /// Removes a message dmail deleted, from its thread or the blocked folder.
     fn forget(&mut self, id: u64) {
-        self.blocked_messages.retain(|row| row.0 != id);
+        self.blocked_messages.retain(|(row, _)| row.0 != id);
         denial_look_gpui::keep_count(&self.blocked_list, self.blocked_messages.len());
         for conversation in &mut self.conversations {
             conversation.messages.retain(|m| m.id != id);
@@ -1304,7 +1323,13 @@ impl Messages {
                     return;
                 }
                 match hits {
-                    Ok(hits) => view.hits = (query, hits),
+                    Ok(hits) => {
+                        let written = |hit: FoundRow| {
+                            let written = Written::new(hit.4);
+                            (hit, written)
+                        };
+                        view.hits = (query, hits.into_iter().map(written).collect())
+                    }
                     Err(error) => eprintln!("phone: searching: {error}"),
                 }
                 view.found.reset(0);
@@ -1346,8 +1371,12 @@ impl Messages {
             let rows = dmail.list_blocked_messages(0, BLOCKED_PAGE).await;
             let _ = this.update(cx, |view, cx| match rows {
                 Ok(rows) => {
+                    let written = |row: BlockedRow| {
+                        let written = Written::new(row.3);
+                        (row, written)
+                    };
                     view.blocked_list.reset(rows.len());
-                    view.blocked_messages = rows;
+                    view.blocked_messages = rows.into_iter().map(written).collect();
                     cx.notify();
                 }
                 Err(error) => eprintln!("phone: reading blocked messages: {error}"),
@@ -2414,6 +2443,7 @@ mod tests {
             number: "+447700900123".into(),
             direction: Direction::Incoming,
             time,
+            written: Written::new(time),
             talked: 60,
             slot: 0,
             sample: false,

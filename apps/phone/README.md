@@ -35,6 +35,11 @@ call, Recents and the messages name their SIM, and the composer shows the one
 the next message goes out on, which a tap changes for that conversation. With
 one SIM none of this shows.
 
+Times are on the 24-hour or the 12-hour clock, as Settings' 24-hour clock
+says (Denial's `localization.twentyFourHourClock`) and the shell's clocks
+are. They are written as they come in (`Written` in `src/data.rs`), and again
+when the setting, the language or the day changes.
+
 It is drawn to Denial's mobile materials, Islands
 (denial/docs/MOBILE_APP_MATERIALS.md): one screen stack, the keyboard inset, and
 one Back action for Denial's Back gesture (`back`) and Escape. Content
