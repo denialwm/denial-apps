@@ -427,7 +427,8 @@ impl Settings {
 
     /// Draws Android apps at the size picked from `SIZES`.
     fn pick_android_size(&mut self, option: usize, cx: &mut Context<Self>) {
-        let (Some(density), Some(dpi)) = (self.android.density, size_dpi(self.scale, option))
+        let (Some(density), Some(dpi)) =
+            (self.android.density, size_dpi(self.screen_scale, option))
         else {
             return;
         };
@@ -604,7 +605,7 @@ impl Settings {
             let per_scale = self.densities.every.unwrap_or(DEFAULT_DPI);
             let dpi = android
                 .density
-                .map(|_| (per_scale * self.scale).round() as u32);
+                .map(|_| (per_scale * self.screen_scale).round() as u32);
             let picked = SIZE_SCALES
                 .iter()
                 .position(|share| dpi.is_some() && (DEFAULT_DPI * share - per_scale).abs() < 0.5)

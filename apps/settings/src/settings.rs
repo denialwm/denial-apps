@@ -947,8 +947,12 @@ pub struct Settings {
     /// The densities Droidloom gives Android apps by screen, read when the
     /// Monitor or Android page opens.
     densities: crate::droidloom::Densities,
-    /// Device pixels per pixel of the window, as the compositor scales it.
+    /// Device pixels per pixel of the window: the screen's scale times the
+    /// window's own zoom.
     scale: f32,
+    /// The scale of the screen the window is on, in the 120ths Wayland counts
+    /// it in.
+    screen_scale: f32,
     /// The window is wide enough for the list beside a page.
     wide: bool,
     /// The window in device pixels, wide by high: the phone's screen.
@@ -1316,6 +1320,7 @@ impl Settings {
                 Self::follow_monitor(this, cx).await
             }),
             scale: 1.0,
+            screen_scale: 1.0,
             wide: false,
             window_pixels: (0, 0),
             _bluetooth: cx.spawn_in(window, async move |this, cx| {
@@ -2634,6 +2639,7 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
         self.scale = window.scale_factor();
+        self.screen_scale = (self.scale / window.zoom() * 120.0).round() / 120.0;
         let viewport = window.viewport_size();
         self.window_pixels = (
             (f32::from(viewport.width) * self.scale).round() as u32,
