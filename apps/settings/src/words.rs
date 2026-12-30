@@ -191,7 +191,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Monitor", "显示器"),
     ("Scale, windows, wallpaper", "缩放、窗口、壁纸"),
     ("Sound and vibration", "声音和振动"),
-    ("Volume, ringtone, vibration", "音量、铃声、振动"),
+    ("Silent, volume, ringtone, vibration", "静音、音量、铃声、振动"),
     ("Notifications", "通知"),
     ("Do not disturb, lock screen", "勿扰、锁屏"),
     ("Power", "电源"),
@@ -2152,6 +2152,14 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Alarm sound", "闹钟铃声"),
     ("Notification volume", "通知音量"),
     ("Notification vibration", "通知振动"),
+    (
+        "Android apps, and every app in Silent",
+        "安卓应用；静音时为所有应用",
+    ),
+    (
+        "Calls and notifications vibrate and make no sound",
+        "来电和通知只振动，不响铃",
+    ),
     ("Messages and notifications", "短信和通知"),
     ("Alarm volume", "闹钟音量"),
     ("Alarms and timers", "闹钟和计时器"),

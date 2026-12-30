@@ -18,7 +18,7 @@ use crate::country;
 use crate::denial::{self, Refusal};
 use crate::fingerprint::{self, Opened};
 use crate::lock::{self, Outcome};
-use crate::{droidloom, tones, vibration, wallpaper};
+use crate::{tones, vibration, wallpaper};
 
 /// The manual's steps to encrypt a phone's data, in each language it has.
 const ENCRYPT_MANUAL: &str =
@@ -169,10 +169,6 @@ impl Settings {
         ) {
             return catalog::mobile() || self.call_volume.level().is_some();
         }
-        // Denial's own notifications do not vibrate.
-        if item.key == "sound.notificationVibration" && !droidloom::installed() {
-            return false;
-        }
         if item.key == "time.country" {
             return country::available();
         }
@@ -221,6 +217,7 @@ impl Settings {
                 | "security.shortcutRight"
                 | "apps.camera"
                 | "sound.notificationVibration"
+                | "sound.silent"
         ) && std::env::var("DENIAL_SHELL_PROFILE").as_deref() != Ok("mobile")
         {
             return false;

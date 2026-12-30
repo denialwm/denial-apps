@@ -556,8 +556,12 @@ pub static GROUPS: &[Group] = &[
                 id: "sound",
                 title: "Sound and vibration",
                 icon: Icon::Speaker,
-                summary: "Volume, ringtone, vibration",
+                summary: "Silent, volume, ringtone, vibration",
                 content: Content::Settings(&[
+                    lead(&[item("sound.silent", "Silent", Kind::Toggle(false))
+                        .detail("Calls and notifications vibrate and make no sound")
+                        .icon(Icon::BellOff)
+                        .denial("sound.silent")]),
                     section(
                         "Volume",
                         &[
@@ -622,7 +626,7 @@ pub static GROUPS: &[Group] = &[
                                 1.0,
                                 SliderUnit::Percent,
                             )
-                            .detail("Android apps"),
+                            .detail("Android apps, and every app in Silent"),
                             item("sound.alarmTone", "Alarm sound", Kind::Opens)
                                 .icon(Icon::Timer)
                                 .from(Source::Own),
@@ -666,7 +670,7 @@ pub static GROUPS: &[Group] = &[
                     lead(&[
                         item("notifications.dnd", "Do not disturb", Kind::Toggle(false))
                             .detail("No popups, sounds or vibration")
-                            .icon(Icon::Moon)
+                            .icon(Icon::DoNotDisturb)
                             .denial("notifications.doNotDisturb"),
                     ]),
                     section(

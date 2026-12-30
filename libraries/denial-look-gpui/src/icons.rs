@@ -17,6 +17,7 @@ pub enum Icon {
     Backspace,
     Battery,
     Bell,
+    BellOff,
     Block,
     Bluetooth,
     Chevron,
@@ -26,6 +27,7 @@ pub enum Icon {
     Delete,
     Delivered,
     Display,
+    DoNotDisturb,
     Fingerprint,
     Flip,
     Gamepad,
@@ -131,7 +133,7 @@ pub enum Icon {
     Aperture,
 }
 
-const ALL: [Icon; 122] = [
+const ALL: [Icon; 124] = [
     Icon::Accessibility,
     Icon::Airplane,
     Icon::Alert,
@@ -142,6 +144,7 @@ const ALL: [Icon; 122] = [
     Icon::Backspace,
     Icon::Battery,
     Icon::Bell,
+    Icon::BellOff,
     Icon::Block,
     Icon::Bluetooth,
     Icon::Chevron,
@@ -151,6 +154,7 @@ const ALL: [Icon; 122] = [
     Icon::Delete,
     Icon::Delivered,
     Icon::Display,
+    Icon::DoNotDisturb,
     Icon::Fingerprint,
     Icon::Flip,
     Icon::Gamepad,
@@ -269,6 +273,7 @@ impl Icon {
             Icon::Backspace => "backspace",
             Icon::Battery => "battery",
             Icon::Bell => "bell",
+            Icon::BellOff => "bell-off",
             Icon::Block => "block",
             Icon::Bluetooth => "bluetooth",
             Icon::Chevron => "chevron",
@@ -278,6 +283,7 @@ impl Icon {
             Icon::Delete => "delete",
             Icon::Delivered => "delivered",
             Icon::Display => "display",
+            Icon::DoNotDisturb => "do-not-disturb",
             Icon::Fingerprint => "fingerprint",
             Icon::Flip => "flip",
             Icon::Gamepad => "gamepad",
@@ -411,6 +417,9 @@ impl Icon {
             Icon::Bell => {
                 r#"<path d="M6 16v-5a6 6 0 0112 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 004 0"/>"#
             }
+            Icon::BellOff => {
+                r#"<path d="M8.5 6.1A6 6 0 0118 11v3.5M16.5 18h-12L6 16v-5a6 6 0 01.3-1.9"/><path d="M10 20.5a2 2 0 004 0M4 4l16 16"/>"#
+            }
             Icon::Block => r#"<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>"#,
             Icon::Bluetooth => r#"<path d="M7 7l10 10-5 4V3l5 4L7 17"/>"#,
             Icon::Chevron => r#"<path d="M9 5l7 7-7 7"/>"#,
@@ -426,6 +435,7 @@ impl Icon {
             Icon::Display => {
                 r#"<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>"#
             }
+            Icon::DoNotDisturb => r#"<circle cx="12" cy="12" r="8.5"/><path d="M8 12h8"/>"#,
             Icon::Fingerprint => {
                 r#"<path d="M4.5 9a8.5 8.5 0 0115 0M6 16.5c.6-1.5 1-3 1-4.5a5 5 0 0110 0c0 1.5-.1 3-.4 4.4M9.5 20.5c1-2 1.5-4.5 1.5-8.5a1 1 0 012 0c0 2-.2 3.8-.6 5.5"/>"#
             }
