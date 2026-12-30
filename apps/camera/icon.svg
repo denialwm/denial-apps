@@ -1,14 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>Camera</title>
+  <defs>
+    <filter id="under" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dy="12" result="b"/>
+      <feFlood flood-color="#000000" flood-opacity="0.5"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
   <rect x="14" y="14" width="996" height="996" rx="108" fill="#1d1b27"/>
-  <g fill="#ffffff">
-    <path d="M512.0 146.0A366 366 0 0 1 792.4 276.7Q741.7 437.4 636.2 543.0Q657.9 420.8 512.0 146.0Z"/>
-    <path d="M829.0 695.0A366 366 0 0 1 575.6 872.4Q461.8 748.3 423.1 604.1Q518.0 683.9 829.0 695.0Z"/>
-    <path d="M512.0 878.0A366 366 0 0 1 231.6 747.3Q282.3 586.6 387.8 481.0Q366.1 603.2 512.0 878.0Z"/>
-    <path d="M195.0 329.0A366 366 0 0 1 448.4 151.6Q562.2 275.7 600.9 419.9Q506.0 340.1 195.0 329.0Z"/>
-  </g>
-  <g fill="#ff9ecb">
-    <path d="M829.0 329.0A366 366 0 0 1 855.9 637.2Q691.5 673.6 547.3 635.0Q663.9 592.8 829.0 329.0Z"/>
-    <path d="M195.0 695.0A366 366 0 0 1 168.1 386.8Q332.5 350.4 476.7 389.0Q360.1 431.2 195.0 695.0Z"/>
+  <g filter="url(#under)">
+    <g fill="#ffffff">
+      <path d="M512.0 146.0A366 366 0 0 1 792.4 276.7Q741.7 437.4 636.2 543.0Q657.9 420.8 512.0 146.0Z"/>
+      <path d="M829.0 695.0A366 366 0 0 1 575.6 872.4Q461.8 748.3 423.1 604.1Q518.0 683.9 829.0 695.0Z"/>
+      <path d="M512.0 878.0A366 366 0 0 1 231.6 747.3Q282.3 586.6 387.8 481.0Q366.1 603.2 512.0 878.0Z"/>
+      <path d="M195.0 329.0A366 366 0 0 1 448.4 151.6Q562.2 275.7 600.9 419.9Q506.0 340.1 195.0 329.0Z"/>
+    </g>
+    <g fill="#c7b7fa">
+      <path d="M829.0 329.0A366 366 0 0 1 855.9 637.2Q691.5 673.6 547.3 635.0Q663.9 592.8 829.0 329.0Z"/>
+      <path d="M195.0 695.0A366 366 0 0 1 168.1 386.8Q332.5 350.4 476.7 389.0Q360.1 431.2 195.0 695.0Z"/>
+    </g>
   </g>
 </svg>

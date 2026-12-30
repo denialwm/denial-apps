@@ -1,10 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>Phone</title>
+  <defs>
+    <filter id="under" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dy="12" result="b"/>
+      <feFlood flood-color="#000000" flood-opacity="0.5"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
   <rect x="14" y="14" width="996" height="996" rx="108" fill="#1d1b27"/>
-  <g fill="#ffffff">
-    <path transform="translate(440 584) rotate(-135)" d="M-330 118C-322 -74 -170 -168 0 -168C170 -168 322 -74 330 118C274 152 200 144 154 98C120 64 128 22 100 -4C70 -30 -70 -30 -100 -4C-128 22 -120 64 -154 98C-200 144 -274 152 -330 118Z"/>
-  </g>
-  <g fill="#8fbcff">
-    <path d="M335.8 179.8A400 400 0 0 1 844.2 688.2A717.0 717.0 0 0 0 335.8 179.8Z"/>
+  <g filter="url(#under)">
+    <g fill="#ffffff">
+      <path transform="translate(440 584) rotate(-135)" d="M-330 118C-322 -74 -170 -168 0 -168C170 -168 322 -74 330 118C274 152 200 144 154 98C120 64 128 22 100 -4C70 -30 -70 -30 -100 -4C-128 22 -120 64 -154 98C-200 144 -274 152 -330 118Z"/>
+    </g>
+    <g fill="#c7b7fa">
+      <path d="M335.8 179.8A400 400 0 0 1 844.2 688.2A717.0 717.0 0 0 0 335.8 179.8Z"/>
+    </g>
   </g>
 </svg>

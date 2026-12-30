@@ -1,12 +1,30 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>Packages</title>
+  <defs>
+    <filter id="under" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dy="12" result="b"/>
+      <feFlood flood-color="#000000" flood-opacity="0.5"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
   <rect x="14" y="14" width="996" height="996" rx="108" fill="#1d1b27"/>
-  <g fill="#ffffff">
-    <g transform="translate(0 -52)"><path d="M196 468L492 604V868L262 764C216 742 196 714 196 666Z"/>
-    <path d="M828 468L532 604V868L762 764C808 742 828 714 828 666Z"/></g>
-  </g>
-  <g fill="#ff9a7a">
-    <g transform="translate(0 -52)"><path d="M488 556C372 520 232 466 116 372C220 372 304 340 372 268C410 340 456 392 488 412Z"/>
-    <path d="M536 556C652 520 792 466 908 372C804 372 720 340 652 268C614 340 568 392 536 412Z"/></g>
+  <g filter="url(#under)">
+    <g fill="#ffffff">
+      <g transform="translate(0 -52)">
+        <path d="M196 468L492 604V868L262 764C216 742 196 714 196 666Z"/>
+        <path d="M828 468L532 604V868L762 764C808 742 828 714 828 666Z"/>
+      </g>
+    </g>
+    <g fill="#c7b7fa">
+      <g transform="translate(0 -52)">
+        <path d="M488 556C372 520 232 466 116 372C220 372 304 340 372 268C410 340 456 392 488 412Z"/>
+        <path d="M536 556C652 520 792 466 908 372C804 372 720 340 652 268C614 340 568 392 536 412Z"/>
+      </g>
+    </g>
   </g>
 </svg>

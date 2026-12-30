@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Settings</title>
+  <defs>
+    <clipPath id="l">
+      <path d="M-124.0 1529.8L1112.0 -527.4L-259.4 -1351.5L-1495.5 705.7Z"/>
+    </clipPath>
+    <clipPath id="r">
+      <path d="M-88.0 1551.4L1148.0 -505.8L2519.5 318.3L1283.4 2375.5Z"/>
+    </clipPath>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <path fill="#fff" d="M0 0H1024V1024H0Z"/>
+      <g fill="#000" stroke="#000">
+        <circle cx="512" cy="512" r="116"/>
+      </g>
+    </mask>
+    <filter id="under" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dy="12" result="b"/>
+      <feFlood flood-color="#1d1b27" flood-opacity="0.18"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect x="14" y="14" width="996" height="996" rx="108" fill="#ffffff"/>
+  <g filter="url(#under)">
+    <g fill="#1d1b27">
+      <g transform="translate(-15.5 25.7)">
+        <g clip-path="url(#l)">
+          <g mask="url(#m)">
+            <path stroke="#1d1b27" stroke-width="20" stroke-linejoin="round" d="M451.0 257.2L460.6 171.9L563.4 171.9L573.0 257.2L649.0 288.7L716.2 235.1L788.9 307.8L735.3 375.0L766.8 451.0L852.1 460.6L852.1 563.4L766.8 573.0L735.3 649.0L788.9 716.2L716.2 788.9L649.0 735.3L573.0 766.8L563.4 852.1L460.6 852.1L451.0 766.8L375.0 735.3L307.8 788.9L235.1 716.2L288.7 649.0L257.2 573.0L171.9 563.4L171.9 460.6L257.2 451.0L288.7 375.0L235.1 307.8L307.8 235.1L375.0 288.7Z"/>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g fill="#c7b7fa">
+      <g transform="translate(15.5 -25.7)">
+        <g clip-path="url(#r)">
+          <g mask="url(#m)">
+            <path stroke="#c7b7fa" stroke-width="20" stroke-linejoin="round" d="M451.0 257.2L460.6 171.9L563.4 171.9L573.0 257.2L649.0 288.7L716.2 235.1L788.9 307.8L735.3 375.0L766.8 451.0L852.1 460.6L852.1 563.4L766.8 573.0L735.3 649.0L788.9 716.2L716.2 788.9L649.0 735.3L573.0 766.8L563.4 852.1L460.6 852.1L451.0 766.8L375.0 735.3L307.8 788.9L235.1 716.2L288.7 649.0L257.2 573.0L171.9 563.4L171.9 460.6L257.2 451.0L288.7 375.0L235.1 307.8L307.8 235.1L375.0 288.7Z"/>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

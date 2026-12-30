@@ -87,12 +87,15 @@ their READMEs. Output goes to `target/` here.
 
 ## Icons
 
-An app's launcher icon is `apps/<name>/org.denialwm.<Name>.png`, 512 px. Its
-source, where we have one, is `apps/<name>/icon.svg`:
+An app's launcher icon is `apps/<name>/org.denialwm.<Name>.png`, 512 px,
+rendered from `apps/<name>/icon.svg`:
 
 ```sh
 rsvg-convert -w 512 -h 512 apps/files/icon.svg -o apps/files/org.denialwm.Files.png
 ```
+
+`icon-light.svg` beside it is the same icon for light surroundings. Nothing
+installs it yet.
 
 Phone's PNG is `org.denialwm.Calls.png`. The icon on its message notifications
 is `apps/phone/packaging/org.denialwm.Messages.png`, from `messages-icon.svg`
@@ -101,15 +104,21 @@ beside it.
 They are one set, in the language of Vector5's logo and Denial's mark, and a
 new app's icon follows it:
 
-- The 1024-unit canvas holds one flat tile, `#1d1b27`, the same in every file.
-- The symbol is two flat pieces: one white, one in the app's own color. No
-  gradients, shadows, outlines or highlights.
-- The pieces are blades and crescents: thick in the middle, running out to a
-  point, with an even gap of about 40 units where they meet.
-- Its outline alone says which app it is at 32 px, and its color is no other
-  app's. Taken: lavender Vector5, blue Phone, green Messages, pink Camera, amber
-  Files, coral Packages, slate Settings, teal Sensors, lime Clock, orchid
-  Gallery.
+- The 1024-unit canvas holds one flat tile, the same in every file.
+- The symbol is flat pieces in two colors: lavender `#c7b7fa`, and white on the
+  dark tile or `#1d1b27` on the light one. No gradients, outlines or highlights.
+- The pieces are blades and crescents, thick in the middle and running out to a
+  point, or a shape cut in two along the slant of Vector5's bolt, 59 degrees, as
+  Settings' gear. An even gap of about 40 units parts them.
+- One shadow under all the pieces together, the `under` filter, so faint that
+  nobody notices it. It falls on the tile, never on a piece.
+- Its outline alone says which app it is at 32 px: every icon has the same
+  colors.
+
+| | Tile | Pieces | Shadow |
+|---|---|---|---|
+| `icon.svg` | `#1d1b27` | `#ffffff`, `#c7b7fa` | black, 50% |
+| `icon-light.svg` | `#ffffff` | `#1d1b27`, `#c7b7fa` | `#1d1b27`, 18% |
 
 Calculator is not in the set: its icon is coffeecode's drawing, under the app's
 license (see its README).

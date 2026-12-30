@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Messages</title>
+  <defs>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <path fill="#fff" d="M0 0H1024V1024H0Z"/>
+      <g fill="#000" stroke="#000">
+        <path stroke-width="80" d="M430 196C592 196 702 296 702 430C702 566 590 664 436 664C402 664 370 660 340 651C296 700 238 728 172 736C206 696 224 652 226 602C182 560 158 500 158 430C158 296 268 196 430 196Z"/>
+      </g>
+    </mask>
+    <filter id="under" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dy="12" result="b"/>
+      <feFlood flood-color="#1d1b27" flood-opacity="0.18"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect x="14" y="14" width="996" height="996" rx="108" fill="#ffffff"/>
+  <g filter="url(#under)">
+    <g fill="#1d1b27">
+      <path d="M430 196C592 196 702 296 702 430C702 566 590 664 436 664C402 664 370 660 340 651C296 700 238 728 172 736C206 696 224 652 226 602C182 560 158 500 158 430C158 296 268 196 430 196Z"/>
+    </g>
+    <g fill="#c7b7fa">
+      <path mask="url(#m)" d="M620 330C770 340 866 440 866 566C866 628 844 682 806 724C808 770 826 808 856 842C796 836 744 812 706 772C672 784 636 790 598 790C500 790 416 744 372 670Z"/>
+    </g>
+  </g>
+</svg>
