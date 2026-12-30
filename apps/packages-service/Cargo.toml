@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 # Without checkver, which runs libalpm at build time: no cross build.
 alpm = { version = "5.0", default-features = false, features = ["pkg-config"] }
+# For the cache servers and file conflicts alpm 5.0 does not wrap.
+alpm-sys = "5.0"
 pacmanconf = "3.1"
 zbus = "5.19"
 futures-lite = "2.6"

@@ -38,6 +38,13 @@ plan shows that removal before anything runs. Replacements are taken,
 packages are never skipped past a dependency, and an install leaves what is
 installed as it is (`--needed`). A removal is `pacman -Rs`.
 
+pacman.conf counts as it does for pacman, `CacheServer` included: Droidloom's
+packages are only on one. Two lines do not: downloads never go through
+`XferCommand`, and a removal does not ask about `HoldPkg`.
+
+When a change fails, Finished names what could not be downloaded or what is
+in the way, Message carries libalpm's own errors, and the journal has both.
+
 ## D-Bus
 
 `org.denialwm.Packages1` at `/org/denialwm/Packages1`, on the system bus.
@@ -99,7 +106,8 @@ daily look, a running `deniald` whose program was replaced on disk makes
 with phonewave-boot it also checks the list of boot images, and says once
 of each kernel or init_boot release that it is there, and once when the
 phone put an update back by itself; those are in the same file. Tapping a
-notification opens Packages when it is installed.
+notification opens Packages when it is installed. A change that fails while
+Packages is closed makes a notification with the reason.
 
 ## Types
 

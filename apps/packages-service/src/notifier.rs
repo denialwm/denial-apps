@@ -4,11 +4,11 @@
 //! notification when a package of Denial's own repositories has a version
 //! it has not announced yet. After a change, or at that daily look, a
 //! running Denial whose program was replaced on disk posts "Restart Denial
-//! to finish the update". On a phone with Phonewave's phonewave-boot, the
-//! daily look checks Denial's list of boot images too and posts once for
-//! each new kernel or init_boot release, and once when the phone put an
-//! update back by itself. Tapping a notification opens Packages, when it
-//! is installed.
+//! to finish the update"; one that failed while Packages is closed posts
+//! why. On a phone with Phonewave's phonewave-boot, the daily look checks
+//! Denial's list of boot images too and posts once for each new kernel or
+//! init_boot release, and once when the phone put an update back by
+//! itself. Tapping a notification opens Packages, when it is installed.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -18,6 +18,8 @@ use std::time::Duration;
 use async_io::Timer;
 use denial_look::words::{fill, tr};
 use futures_lite::{FutureExt, StreamExt};
+use zbus::fdo::DBusProxy;
+use zbus::names::WellKnownName;
 use zbus::zvariant::Value;
 use zbus::{Connection, proxy};
 
@@ -26,6 +28,8 @@ use denial_packages::{Boot, OURS, Packages1Proxy};
 const FIRST_LOOK: Duration = Duration::from_secs(5 * 60);
 const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const APP: &str = "/usr/lib/denial-apps/packages";
+/// An open Packages' name on the session bus.
+const APP_NAME: &str = "org.denialwm.Packages";
 
 pub static CHINESE: &[(&str, &str)] = &[
     ("Denial updates", "Denial 更新"),
@@ -34,6 +38,7 @@ pub static CHINESE: &[(&str, &str)] = &[
         "Denial was updated. Restart it to finish the update.",
         "Denial 已更新。重启以完成更新。",
     ),
+    ("The change failed", "更改失败"),
     ("{list} and {count} more", "{list} 及另外 {count} 个"),
     ("Updates for {device}", "{device} 的更新"),
     ("Kernel {version}", "内核 {version}"),
@@ -79,7 +84,8 @@ trait Notifications {
 
 enum Wake {
     Look,
-    Finished,
+    /// A change is over: why it failed, None when it did not.
+    Finished(Option<String>),
     Invoked(u32),
 }
 
@@ -103,7 +109,10 @@ pub async fn run() -> zbus::Result<()> {
         }
         .or(async {
             match finished.next().await {
-                Some(_) => Wake::Finished,
+                Some(signal) => {
+                    let failed = signal.args().ok().filter(|args| !args.ok);
+                    Wake::Finished(failed.map(|args| args.text))
+                }
                 None => std::future::pending().await,
             }
         })
@@ -141,7 +150,16 @@ pub async fn run() -> zbus::Result<()> {
                 }
                 restart(&notifications, &mut restart_told, &mut ours).await;
             }
-            Wake::Finished => restart(&notifications, &mut restart_told, &mut ours).await,
+            Wake::Finished(failed) => {
+                // An open Packages says it itself.
+                if let Some(why) = failed
+                    && !app_open(&session).await
+                    && let Ok(id) = notify(&notifications, tr("The change failed"), &why).await
+                {
+                    ours.insert(id);
+                }
+                restart(&notifications, &mut restart_told, &mut ours).await;
+            }
             Wake::Invoked(id) if ours.contains(&id) => {
                 if std::path::Path::new(APP).exists() {
                     let _ = std::process::Command::new(APP).spawn();
@@ -150,6 +168,14 @@ pub async fn run() -> zbus::Result<()> {
             Wake::Invoked(_) => {}
         }
     }
+}
+
+async fn app_open(session: &Connection) -> bool {
+    let Ok(bus) = DBusProxy::new(session).await else {
+        return false;
+    };
+    let name = WellKnownName::from_static_str_unchecked(APP_NAME);
+    bus.name_has_owner(name.into()).await.unwrap_or(false)
 }
 
 /// The new versions of Denial's packages, as one line; None when there is

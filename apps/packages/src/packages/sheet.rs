@@ -591,7 +591,9 @@ impl Render for Sheet {
             }
         }
         if !self.lines.is_empty() {
-            // The last lines pacman printed; the change has them all.
+            // The last lines pacman printed; the change has them all. After a
+            // failure whole: why a download failed is at a line's end.
+            let failed = matches!(self.state, State::Done { ok: false, .. });
             let from = self.lines.len().saturating_sub(LINES_SHOWN);
             body = body.child(
                 div()
@@ -600,7 +602,7 @@ impl Render for Sheet {
                     .children(
                         self.lines[from..]
                             .iter()
-                            .map(|line| div().truncate().child(line.clone())),
+                            .map(|line| div().when(!failed, Div::truncate).child(line.clone())),
                     ),
             );
         }

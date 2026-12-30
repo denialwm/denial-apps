@@ -19,14 +19,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use futures_lite::future;
-use pacmanconf::Config;
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedFd, Value};
 use zbus::{Connection, fdo, interface, proxy};
 
 use crate::boot;
-use crate::pacman::{self, Reader, Report};
+use crate::pacman::{self, Conf, Reader, Report};
 use denial_packages::{Boot, Details, Found, Kind, Plan};
 
 pub use denial_packages::{NAME, PATH};
@@ -40,7 +39,7 @@ type Work = Box<dyn FnOnce(Arc<Emitter>) -> Result<Vec<String>, String> + Send>;
 type Job = Box<dyn FnOnce(&mut Reader) + Send>;
 
 pub struct Service {
-    conf: Config,
+    conf: Conf,
     reader: async_channel::Sender<Job>,
     busy: Arc<AtomicBool>,
     /// The session service plans and never changes anything.
@@ -51,7 +50,7 @@ pub struct Service {
 impl Service {
     /// Starts the thread that owns the copy's libalpm handle.
     pub fn new(
-        conf: Config,
+        conf: Conf,
         copy: PathBuf,
         session: bool,
         busy: Arc<AtomicBool>,
@@ -158,7 +157,10 @@ impl Service {
                 let report = Arc::new(Emitter::new(connection.clone()));
                 let (ok, text, changed) = match work(report) {
                     Ok(changed) => (true, String::new(), changed),
-                    Err(error) => (false, error, Vec::new()),
+                    Err(error) => {
+                        eprintln!("denial-packages: the change failed: {error}");
+                        (false, error, Vec::new())
+                    }
                 };
                 future::block_on(async {
                     let _ = Service::finished(&emitter, ok, &text, changed).await;

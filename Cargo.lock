@@ -3883,6 +3883,7 @@ name = "packages-service"
 version = "0.1.0"
 dependencies = [
  "alpm",
+ "alpm-sys",
  "async-channel",
  "async-io",
  "denial-look",
