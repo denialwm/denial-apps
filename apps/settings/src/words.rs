@@ -284,7 +284,6 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("The shell and everything it draws", "外壳及其绘制的一切"),
     ("The compositor's Wayland building blocks", "合成器的 Wayland 基础组件"),
     ("The native apps, this one among them", "原生应用，包括本应用"),
-    ("App icons, under CC BY-SA 4.0", "应用图标，采用 CC BY-SA 4.0 许可"),
     ("About phone", "关于手机"),
     ("Name, model, versions", "名称、型号、版本"),
     ("Nothing found", "没有找到"),
