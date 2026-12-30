@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Clock</title>
+  <rect x="14" y="14" width="996" height="996" rx="108" fill="#1d1b27"/>
+  <g fill="#ffffff">
+    <path fill-rule="evenodd" d="M512 146A366 366 0 1 1 512 878A366 366 0 1 1 512 146ZM548 184A292 292 0 1 0 548 768A292 292 0 1 0 548 184Z"/>
+  </g>
+  <g fill="#d9f06e">
+    <path d="M548 226C588 312 598 392 588 466L742 574C648 586 566 570 508 534C498 528 494 518 495 506C500 400 516 306 548 226Z"/>
+  </g>
+</svg>

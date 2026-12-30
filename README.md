@@ -108,11 +108,11 @@ new app's icon follows it:
   point, with an even gap of about 40 units where they meet.
 - Its outline alone says which app it is at 32 px, and its color is no other
   app's. Taken: lavender Vector5, blue Phone, green Messages, pink Camera, amber
-  Files, coral Packages, slate Settings, teal Sensors.
+  Files, coral Packages, slate Settings, teal Sensors, lime Clock, orchid
+  Gallery.
 
-Calculator, Clock and Gallery are not in the set. Calculator's is coffeecode's
-drawing, under the app's license (see its README); Clock and Gallery have only
-their PNGs.
+Calculator is not in the set: its icon is coffeecode's drawing, under the app's
+license (see its README).
 
 On the phone, an app's `.desktop` file goes in `~/.local/share/applications`
 and its icon in `~/.local/share/icons/hicolor/512x512/apps`; the `Icon=` key
