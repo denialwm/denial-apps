@@ -613,6 +613,16 @@ pub static GROUPS: &[Group] = &[
                             item("sound.notificationTone", "Notification sound", Kind::Opens)
                                 .icon(Icon::Bell)
                                 .from(Source::Own),
+                            measured(
+                                "sound.notificationVibration",
+                                "Notification vibration",
+                                "sound.notificationVibration",
+                                1.0,
+                                0.0,
+                                1.0,
+                                SliderUnit::Percent,
+                            )
+                            .detail("Android apps"),
                             item("sound.alarmTone", "Alarm sound", Kind::Opens)
                                 .icon(Icon::Timer)
                                 .from(Source::Own),

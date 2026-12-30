@@ -18,7 +18,7 @@ use crate::country;
 use crate::denial::{self, Refusal};
 use crate::fingerprint::{self, Opened};
 use crate::lock::{self, Outcome};
-use crate::{tones, wallpaper};
+use crate::{droidloom, tones, vibration, wallpaper};
 
 /// The manual's steps to encrypt a phone's data, in each language it has.
 const ENCRYPT_MANUAL: &str =
@@ -169,6 +169,10 @@ impl Settings {
         ) {
             return catalog::mobile() || self.call_volume.level().is_some();
         }
+        // Denial's own notifications do not vibrate.
+        if item.key == "sound.notificationVibration" && !droidloom::installed() {
+            return false;
+        }
         if item.key == "time.country" {
             return country::available();
         }
@@ -216,6 +220,7 @@ impl Settings {
                 | "security.shortcutLeft"
                 | "security.shortcutRight"
                 | "apps.camera"
+                | "sound.notificationVibration"
         ) && std::env::var("DENIAL_SHELL_PROFILE").as_deref() != Ok("mobile")
         {
             return false;
@@ -417,6 +422,7 @@ impl Settings {
             _ => None,
         };
         if let Some((path, value)) = number {
+            let strength = f64::from(value);
             let value = if matches!(
                 item.slider_unit,
                 Some(SliderUnit::Count | SliderUnit::WholePixels)
@@ -428,6 +434,11 @@ impl Settings {
             let edit = move |document: &mut Value| denial::put(document, path, value.clone());
             if done {
                 self.change(item.title, edit, cx);
+                if item.key == "sound.notificationVibration" {
+                    // A phone without a motor has nothing to play it.
+                    cx.background_spawn(vibration::notification(strength))
+                        .detach();
+                }
             } else if let Some(document) = self.denial.document.as_mut() {
                 edit(document);
                 cx.notify();

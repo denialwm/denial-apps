@@ -30,6 +30,7 @@ mod push;
 mod settings;
 mod tones;
 mod values;
+mod vibration;
 mod wallhaven;
 mod wallpaper;
 mod weather;

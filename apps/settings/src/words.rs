@@ -2151,6 +2151,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Notification sound", "通知提示音"),
     ("Alarm sound", "闹钟铃声"),
     ("Notification volume", "通知音量"),
+    ("Notification vibration", "通知振动"),
     ("Messages and notifications", "短信和通知"),
     ("Alarm volume", "闹钟音量"),
     ("Alarms and timers", "闹钟和计时器"),
