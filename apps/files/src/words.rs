@@ -71,6 +71,8 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Could not reserve space in Trash", "无法在回收站中保留位置"),
     ("Original location is unknown", "原始位置未知"),
     ("Another operation is already running", "另一项操作正在进行中"),
+    ("Not enough space: needs {size}, {free} free", "空间不足：需要 {size}，可用 {free}"),
+    ("It changed during the move, so the original stays too", "移动期间内容有变化，因此原件也已保留"),
     // Actions & options.
     ("Open", "打开"),
     ("Preview", "预览"),
@@ -150,6 +152,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Restoring", "正在还原"),
     ("Deleting", "正在删除"),
     ("Emptying Trash", "正在清空回收站"),
+    ("Writing to the drive", "正在写入磁盘"),
     ("Copied {count} items", "已复制 {count} 个项目"),
     ("Moved {count} items", "已移动 {count} 个项目"),
     ("Ready to move {count} items", "准备移动 {count} 个项目"),

@@ -44,6 +44,9 @@ search and clipboard state intact across resizes:
   text previews, FreeDesktop Trash (`~/.local/share/Trash`), copy/move (with
   cross-device fallback and collision-safe naming), and deletion all run off
   the main thread.
+- A copy is called `NAME.part` until all of it is on the disk, then takes its
+  name; one that fails or is cancelled is removed. A move to another drive
+  deletes the original only after that. Copies keep the original's dates.
 - The active directory is watched with Linux `inotify`, refreshing
   automatically when external apps write or remove files.
 - List and Grid views use virtual GPUI lists (`denial_look_gpui::island_list`

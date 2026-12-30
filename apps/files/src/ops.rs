@@ -4,28 +4,38 @@
 //! copy/move/trash/restore/delete transfers with progress.
 
 use std::collections::{HashSet, VecDeque};
-use std::fs::{self, File, OpenOptions};
+use std::ffi::CString;
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use denial_look::words::{fill, tr};
+use denial_places::statvfs_bytes;
 use gpui::SharedString;
 
 use crate::extract;
 use crate::model::{
     DateClock, Entry, TrashInfo, data_dir, decode_file_uri, decode_percent, encode_uri_path,
-    shown_path, valid_name,
+    format_size, shown_path, valid_name,
 };
 
 const COPY_BUF: usize = 64 * 1024;
+/// How much of a file is copied before the drive starts writing it.
+const WRITE_STEP: u64 = 2 * 1024 * 1024;
+/// How long copies gather before they wait for the disk together.
+const SETTLE: Duration = Duration::from_secs(1);
+/// How many characters of its name an unfinished copy shows, so that a very
+/// long name still has room for `.part`.
+const PART_NAME: usize = 32;
 const MAX_SEARCH_HITS: usize = 400;
 const PROGRESS_STEP: Duration = Duration::from_millis(60);
 
@@ -641,10 +651,21 @@ pub fn run_transfer(
     } else {
         (sources.len().max(1), 0)
     };
+    if kind == TransferKind::Copy
+        && let Some(folder) = destination.as_deref()
+        && let Err(summary) = check_space(folder, total_bytes)
+    {
+        return TransferOutcome {
+            ok: false,
+            cancelled: false,
+            summary,
+            created: Vec::new(),
+        };
+    }
     let mut reporter = Reporter::new(&tx, total_items, total_bytes);
-    let mut errors = Vec::new();
-    let mut created = Vec::new();
-    let mut completed = 0usize;
+    let mut done = Done::default();
+    let mut waiting: Vec<Copied> = Vec::new();
+    let mut since = Instant::now();
 
     for source in sources {
         if cancel.load(Ordering::Relaxed) {
@@ -655,39 +676,59 @@ pub fn run_transfer(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| source.display().to_string());
         reporter.tick(&name, true);
-        let res: Result<Option<PathBuf>, String> = match kind {
+        if waiting.is_empty() {
+            since = Instant::now();
+        }
+        let res = match kind {
             TransferKind::Copy => match destination.as_deref() {
-                Some(dest_dir) => copy_into(&source, dest_dir, &cancel, &mut reporter).map(Some),
+                Some(dest_dir) => copy_into(&source, dest_dir, &cancel, &mut reporter),
                 None => Err(tr("No destination folder").to_owned()),
             },
             TransferKind::Move => match destination.as_deref() {
-                Some(dest_dir) => move_into(&source, dest_dir, &cancel, &mut reporter).map(Some),
+                Some(dest_dir) => move_into(&source, dest_dir, &cancel, &mut reporter),
                 None => Err(tr("No destination folder").to_owned()),
             },
-            TransferKind::Trash => move_to_trash(&source, &cancel, &mut reporter).map(|()| None),
-            TransferKind::Restore => {
-                restore_from_trash(&source, &cancel, &mut reporter).map(Some)
-            }
-            TransferKind::Delete => delete_path(&source, &cancel).map(|()| None),
-            TransferKind::EmptyTrash => Ok(None),
+            TransferKind::Trash => move_to_trash(&source, &cancel, &mut reporter),
+            TransferKind::Restore => restore_from_trash(&source, &cancel, &mut reporter),
+            TransferKind::Delete => delete_path(&source).map(|()| Placed::There(None)),
+            TransferKind::EmptyTrash => Ok(Placed::There(None)),
             TransferKind::Extract => {
-                extract::extract(&source, &cancel, &mut reporter, &mut created).map(Some)
+                extract::extract(&source, &cancel, &mut reporter, &mut done.created)
+                    .map(|folder| Placed::There(Some(folder)))
             }
         };
         match res {
-            Ok(Some(path)) => {
-                created.push(path);
-                completed += 1;
+            Ok(Placed::There(path)) => done.add(&name, Ok(path)),
+            Ok(Placed::Waiting(copy)) => {
+                if waiting
+                    .first()
+                    .is_some_and(|first| first.folder != copy.folder)
+                {
+                    settle(&mut waiting, &cancel, &mut reporter, &mut done);
+                }
+                waiting.push(copy);
             }
-            Ok(None) => completed += 1,
-            Err(error) => errors.push(format!("{name}: {error}")),
+            Err(error) => done.add(&name, Err(error)),
+        }
+        if since.elapsed() >= SETTLE {
+            settle(&mut waiting, &cancel, &mut reporter, &mut done);
         }
         if !matches!(kind, TransferKind::Copy) {
-            reporter.state.done_items = completed;
+            reporter.state.done_items = done.completed + waiting.len();
             reporter.tick(&name, true);
         }
     }
+    settle(&mut waiting, &cancel, &mut reporter, &mut done);
+    if kind == TransferKind::Trash {
+        // Nothing of it is in the folder shown.
+        done.created.clear();
+    }
 
+    let Done {
+        created,
+        errors,
+        completed,
+    } = done;
     let cancelled = cancel.load(Ordering::Relaxed);
     let ok = !cancelled && errors.is_empty();
     let summary = if cancelled {
@@ -731,6 +772,44 @@ pub fn run_transfer(
     }
 }
 
+/// What came of a transfer so far.
+#[derive(Default)]
+struct Done {
+    created: Vec<PathBuf>,
+    errors: Vec<String>,
+    completed: usize,
+}
+
+impl Done {
+    fn add(&mut self, name: &str, result: Result<Option<PathBuf>, String>) {
+        match result {
+            Ok(path) => {
+                self.created.extend(path);
+                self.completed += 1;
+            }
+            Err(error) => self.errors.push(format!("{name}: {error}")),
+        }
+    }
+}
+
+/// Where a transferred item is.
+enum Placed {
+    /// Where it belongs, or gone.
+    There(Option<PathBuf>),
+    Waiting(Copied),
+}
+
+/// A complete copy that may not be on the disk yet. Until it is, it is called
+/// `NAME.part`: one that stops half way, even with the power, never looks
+/// complete.
+struct Copied {
+    part: PathBuf,
+    folder: PathBuf,
+    name: String,
+    /// What a move deletes once the copy is safe.
+    original: Option<PathBuf>,
+}
+
 fn estimate_totals(sources: &[PathBuf], cancel: &AtomicBool) -> (usize, u64) {
     let mut items = 0usize;
     let mut bytes = 0u64;
@@ -759,6 +838,19 @@ fn estimate_totals(sources: &[PathBuf], cancel: &AtomicBool) -> (usize, u64) {
     (items.max(1), bytes)
 }
 
+/// Refuses what cannot fit before any of it is copied. It is only a hint: some
+/// drives do not say what is free, and one that fills up on the way is found
+/// by the copy itself.
+fn check_space(folder: &Path, needed: u64) -> Result<(), String> {
+    match statvfs_bytes(folder) {
+        Some((_, free)) if free > 0 && needed > free => Err(fill(
+            "Not enough space: needs {size}, {free} free",
+            &[("size", &format_size(needed)), ("free", &format_size(free))],
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn is_self_or_descendant(source: &Path, dest_dir: &Path) -> bool {
     let src = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
     let dst = fs::canonicalize(dest_dir).unwrap_or_else(|_| dest_dir.to_path_buf());
@@ -783,12 +875,50 @@ pub fn unique_dest(dest_dir: &Path, name: &str) -> PathBuf {
     candidate
 }
 
+/// Renames `from` to `to`, unless something has that name by now: a plain
+/// rename would replace it.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let old = CString::new(from.as_os_str().as_bytes())?;
+    let new = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both paths are NUL-terminated and outlive the call.
+    let renamed = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            old.as_ptr(),
+            libc::AT_FDCWD,
+            new.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if renamed == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    // Some network drives cannot do that; `to` was free a moment ago.
+    if error.raw_os_error() == Some(libc::EINVAL) {
+        return fs::rename(from, to);
+    }
+    Err(error)
+}
+
+/// Moves `from` into `dest_dir` as `name`, or as `name (1)` and on when it is
+/// taken.
+fn rename_into(from: &Path, dest_dir: &Path, name: &str) -> io::Result<PathBuf> {
+    loop {
+        let target = unique_dest(dest_dir, name);
+        match rename_new(from, &target) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            renamed => return renamed.map(|()| target),
+        }
+    }
+}
+
 fn copy_into(
     source: &Path,
     dest_dir: &Path,
     cancel: &AtomicBool,
     reporter: &mut Reporter<'_>,
-) -> Result<PathBuf, String> {
+) -> Result<Placed, String> {
     let meta = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
     if !meta.file_type().is_symlink() && meta.is_dir() && is_self_or_descendant(source, dest_dir) {
         return Err(tr("Cannot copy a folder into itself").to_owned());
@@ -797,20 +927,97 @@ fn copy_into(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| tr("Invalid name").to_owned())?;
-    let target = unique_dest(dest_dir, &name);
-    copy_recursive(source, &target, cancel, reporter)?;
-    Ok(target)
+    copy_part(source, dest_dir, name, cancel, reporter).map(Placed::Waiting)
 }
 
+fn copy_part(
+    source: &Path,
+    dest_dir: &Path,
+    name: String,
+    cancel: &AtomicBool,
+    reporter: &mut Reporter<'_>,
+) -> Result<Copied, String> {
+    let short: String = name.chars().take(PART_NAME).collect();
+    let part = unique_dest(dest_dir, &format!("{short}.part"));
+    copy_recursive(source, &part, cancel, reporter)?;
+    Ok(Copied {
+        part,
+        folder: dest_dir.to_path_buf(),
+        name,
+        original: None,
+    })
+}
+
+/// Waits until `copies`, all in one folder, are on the disk, then gives them
+/// their names, or `NAME (1)` and on when those are taken, and deletes the
+/// originals of a move. Copies that are not safe go, and their originals stay.
+fn settle(
+    copies: &mut Vec<Copied>,
+    cancel: &AtomicBool,
+    reporter: &mut Reporter<'_>,
+    done: &mut Done,
+) {
+    let Some(folder) = copies.first().map(|copy| copy.folder.clone()) else {
+        return;
+    };
+    let written = wait_for_disk(copies, cancel, reporter);
+    let mut moved = Vec::new();
+    for copy in copies.drain(..) {
+        let named = written.clone().and_then(|()| {
+            rename_into(&copy.part, &copy.folder, &copy.name).map_err(|error| error.to_string())
+        });
+        match (named, copy.original) {
+            (Ok(target), Some(original)) => moved.push((copy.name, target, original)),
+            (Ok(target), None) => done.add(&copy.name, Ok(Some(target))),
+            (Err(error), _) => {
+                discard(&copy.part);
+                forget_trashed(&copy.folder.join(&copy.name));
+                done.add(&copy.name, Err(error));
+            }
+        }
+    }
+    if moved.is_empty() {
+        return;
+    }
+    // The names have to be on the disk as well before the originals go.
+    let safe = File::open(&folder)
+        .and_then(|folder| sync(&folder))
+        .map_err(|error| error.to_string());
+    for (name, target, original) in moved {
+        let gone = safe
+            .clone()
+            .and_then(|()| remove_copied(&original, &target).map_err(|error| error.to_string()));
+        let result = match gone {
+            Ok(true) => {
+                forget_trashed(&original);
+                Ok(Some(target))
+            }
+            Ok(false) => {
+                Err(tr("It changed during the move, so the original stays too").to_owned())
+            }
+            Err(error) => Err(error),
+        };
+        done.add(&name, result);
+    }
+}
+
+fn go_on(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(tr("Cancelled").to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+/// Copies `source` to `target`, which must not exist, and takes away what it
+/// made when it fails or is cancelled.
 fn copy_recursive(
     source: &Path,
     target: &Path,
     cancel: &AtomicBool,
     reporter: &mut Reporter<'_>,
 ) -> Result<(), String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(tr("Cancelled").to_owned());
-    }
+    go_on(cancel)?;
     let meta = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
     let label = source
         .file_name()
@@ -819,50 +1026,213 @@ fn copy_recursive(
     if meta.file_type().is_symlink() {
         let link_target = fs::read_link(source).map_err(|error| error.to_string())?;
         symlink(&link_target, target).map_err(|error| error.to_string())?;
+        keep_dates(target, &meta);
         reporter.state.done_items += 1;
         reporter.tick(&label, false);
         return Ok(());
     }
     if meta.is_dir() {
-        fs::create_dir(target).map_err(|error| error.to_string())?;
-        let _ = fs::set_permissions(target, meta.permissions());
+        // Its own permissions may forbid writing into it, and what is written
+        // into it changes its date: both come last.
+        DirBuilder::new()
+            .mode(meta.mode() | 0o700)
+            .create(target)
+            .map_err(|error| error.to_string())?;
         reporter.state.done_items += 1;
         reporter.tick(&label, false);
-        let entries: Vec<PathBuf> = fs::read_dir(source)
-            .map_err(|error| error.to_string())?
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        for child in entries {
-            if let Some(child_name) = child.file_name() {
-                copy_recursive(&child, &target.join(child_name), cancel, reporter)?;
-            }
+        if let Err(error) = copy_children(source, target, cancel, reporter) {
+            discard(target);
+            return Err(error);
         }
+        keep_dates(target, &meta);
+        let _ = fs::set_permissions(target, meta.permissions());
         return Ok(());
     }
     let mut input = File::open(source).map_err(|error| error.to_string())?;
-    let mut output = File::create(target).map_err(|error| error.to_string())?;
-    let mut buf = vec![0u8; COPY_BUF];
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            drop(output);
-            let _ = fs::remove_file(target);
-            return Err(tr("Cancelled").to_owned());
-        }
-        let read = input.read(&mut buf).map_err(|error| error.to_string())?;
-        if read == 0 {
-            break;
-        }
-        output
-            .write_all(&buf[..read])
-            .map_err(|error| error.to_string())?;
-        reporter.state.done_bytes = reporter.state.done_bytes.saturating_add(read as u64);
-        reporter.tick(&label, false);
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|error| error.to_string())?;
+    let copied = copy_contents(&mut input, &mut output, &label, cancel, reporter)
+        .and_then(|()| close(output).map_err(|error| error.to_string()));
+    if let Err(error) = copied {
+        let _ = fs::remove_file(target);
+        return Err(error);
     }
+    keep_dates(target, &meta);
     let _ = fs::set_permissions(target, meta.permissions());
     reporter.state.done_items += 1;
     reporter.tick(&label, false);
     Ok(())
+}
+
+fn copy_children(
+    source: &Path,
+    target: &Path,
+    cancel: &AtomicBool,
+    reporter: &mut Reporter<'_>,
+) -> Result<(), String> {
+    let entries = fs::read_dir(source)
+        .and_then(|read| read.collect::<io::Result<Vec<_>>>())
+        .map_err(|error| error.to_string())?;
+    for entry in entries {
+        let copy = target.join(entry.file_name());
+        copy_recursive(&entry.path(), &copy, cancel, reporter)?;
+    }
+    Ok(())
+}
+
+fn copy_contents(
+    input: &mut File,
+    output: &mut File,
+    label: &str,
+    cancel: &AtomicBool,
+    reporter: &mut Reporter<'_>,
+) -> Result<(), String> {
+    let mut buf = vec![0u8; COPY_BUF];
+    let mut waiting = 0u64;
+    let mut started = 0u64;
+    loop {
+        go_on(cancel)?;
+        let read = input.read(&mut buf).map_err(|error| error.to_string())?;
+        if read == 0 {
+            return Ok(());
+        }
+        output
+            .write_all(&buf[..read])
+            .map_err(|error| error.to_string())?;
+        waiting += read as u64;
+        if waiting >= WRITE_STEP {
+            start_writing(output, started, waiting);
+            started += waiting;
+            waiting = 0;
+        }
+        reporter.state.done_bytes = reporter.state.done_bytes.saturating_add(read as u64);
+        reporter.tick(label, false);
+    }
+}
+
+/// Has the drive write this part while the next one is read, so that the
+/// progress is the drive's and little is left to wait for at the end. That
+/// wait also tells of a write that fails here.
+fn start_writing(file: &File, from: u64, len: u64) {
+    // SAFETY: the call takes a live descriptor and numbers.
+    unsafe {
+        libc::sync_file_range(
+            file.as_raw_fd(),
+            from as libc::off64_t,
+            len as libc::off64_t,
+            libc::SYNC_FILE_RANGE_WRITE,
+        );
+    }
+}
+
+/// Waits until `copies` are on the disk: a file by itself, and more than that
+/// with all that was written to the drive. A wait for each of a thousand small
+/// files takes far longer than copying them.
+fn wait_for_disk(
+    copies: &[Copied],
+    cancel: &AtomicBool,
+    reporter: &mut Reporter<'_>,
+) -> Result<(), String> {
+    go_on(cancel)?;
+    let first = &copies[0];
+    let copy = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&first.part)
+        .or_else(|_| File::open(&first.folder))
+        .map_err(|error| error.to_string())?;
+    let alone = copies.len() == 1 && copy.metadata().is_ok_and(|meta| meta.is_file());
+    let (tx, rx) = mpsc::channel();
+    // A slow drive may take minutes over a call that nothing can stop. A
+    // cancel leaves the thread to it.
+    thread::spawn(move || {
+        let written = if alone {
+            Ok(())
+        } else {
+            // SAFETY: the descriptor is open for the whole call.
+            result(unsafe { libc::syncfs(copy.as_raw_fd()) })
+        };
+        // Also has the drive empty its own cache, which `syncfs` does not on
+        // every file system.
+        let _ = tx.send(written.and_then(|()| sync(&copy)));
+    });
+    loop {
+        go_on(cancel)?;
+        match rx.recv_timeout(PROGRESS_STEP) {
+            Ok(written) => return written.map_err(|error| error.to_string()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                reporter.tick(tr("Writing to the drive"), false)
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+/// Waits until a file, or the names in a folder, are on the disk. A drive that
+/// has no such call writes at once or cannot promise it.
+fn sync(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EOPNOTSUPP)) => {
+            Ok(())
+        }
+        synced => synced,
+    }
+}
+
+/// Closes a written file. Network drives may only now say that a write failed,
+/// and dropping the file would not tell.
+fn close(file: File) -> io::Result<()> {
+    // SAFETY: the descriptor was the file's own and is not used again.
+    result(unsafe { libc::close(file.into_raw_fd()) })
+}
+
+fn result(code: libc::c_int) -> io::Result<()> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Gives a copy the dates of its original. A drive that cannot keep them still
+/// holds a whole copy.
+fn keep_dates(copy: &Path, original: &Metadata) {
+    let Ok(path) = CString::new(copy.as_os_str().as_bytes()) else {
+        return;
+    };
+    let times = [
+        (original.atime(), original.atime_nsec()),
+        (original.mtime(), original.mtime_nsec()),
+    ]
+    .map(|(secs, nanos)| libc::timespec {
+        tv_sec: secs as _,
+        tv_nsec: nanos as _,
+    });
+    // SAFETY: `path` is NUL-terminated and `times` holds the two it reads.
+    unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        );
+    }
+}
+
+/// Takes away an unfinished copy, whose folders may already forbid it.
+fn discard(copy: &Path) {
+    if !copy.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        let _ = fs::remove_file(copy);
+        return;
+    }
+    let _ = fs::set_permissions(copy, Permissions::from_mode(0o700));
+    for entry in fs::read_dir(copy).into_iter().flatten().flatten() {
+        discard(&entry.path());
+    }
+    let _ = fs::remove_dir(copy);
 }
 
 fn move_into(
@@ -870,9 +1240,9 @@ fn move_into(
     dest_dir: &Path,
     cancel: &AtomicBool,
     reporter: &mut Reporter<'_>,
-) -> Result<PathBuf, String> {
+) -> Result<Placed, String> {
     if source.parent() == Some(dest_dir) {
-        return Ok(source.to_path_buf());
+        return Ok(Placed::There(Some(source.to_path_buf())));
     }
     let meta = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
     if !meta.file_type().is_symlink() && meta.is_dir() && is_self_or_descendant(source, dest_dir) {
@@ -882,23 +1252,66 @@ fn move_into(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| tr("Invalid name").to_owned())?;
-    let target = unique_dest(dest_dir, &name);
-    match fs::rename(source, &target) {
-        Ok(()) => Ok(target),
-        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            copy_recursive(source, &target, cancel, reporter)?;
-            delete_path(source, cancel)?;
-            Ok(target)
+    move_as(source, dest_dir, name, cancel, reporter)
+}
+
+/// Moves `source` into `dest_dir` as `name`, or as `name (1)` and on when it is
+/// taken. To another drive it is copied: `settle` finishes that.
+fn move_as(
+    source: &Path,
+    dest_dir: &Path,
+    name: String,
+    cancel: &AtomicBool,
+    reporter: &mut Reporter<'_>,
+) -> Result<Placed, String> {
+    match rename_into(source, dest_dir, &name) {
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {}
+        renamed => {
+            return renamed
+                .map(|target| Placed::There(Some(target)))
+                .map_err(|error| error.to_string());
         }
-        Err(error) => Err(error.to_string()),
     }
+    check_space(dest_dir, estimate_totals(&[source.to_path_buf()], cancel).1)?;
+    let copy = copy_part(source, dest_dir, name, cancel, reporter)?;
+    Ok(Placed::Waiting(Copied {
+        original: Some(source.to_path_buf()),
+        ..copy
+    }))
+}
+
+/// Deletes from `source` what `copy` has whole, and says whether that was all.
+/// What came or grew after it was read stays, such as a photo taken into the
+/// folder meanwhile.
+fn remove_copied(source: &Path, copy: &Path) -> io::Result<bool> {
+    let original = fs::symlink_metadata(source)?;
+    let Ok(copied) = fs::symlink_metadata(copy) else {
+        return Ok(false);
+    };
+    if copied.file_type() != original.file_type()
+        || (original.is_file() && copied.len() != original.len())
+    {
+        return Ok(false);
+    }
+    if !original.is_dir() {
+        return fs::remove_file(source).map(|()| true);
+    }
+    let mut all = true;
+    for entry in fs::read_dir(source)? {
+        let name = entry?.file_name();
+        all &= remove_copied(&source.join(&name), &copy.join(&name))?;
+    }
+    if all {
+        fs::remove_dir(source)?;
+    }
+    Ok(all)
 }
 
 fn move_to_trash(
     source: &Path,
     cancel: &AtomicBool,
     reporter: &mut Reporter<'_>,
-) -> Result<(), String> {
+) -> Result<Placed, String> {
     let root = trash_root().ok_or_else(|| tr("Trash is unavailable").to_owned())?;
     let files_dir = root.join("files");
     let info_dir = root.join("info");
@@ -929,20 +1342,25 @@ fn move_to_trash(
         return Err(error.to_string());
     }
 
-    let dest = files_dir.join(&trash_name);
-    let moved = match fs::rename(source, &dest) {
-        Ok(()) => Ok(()),
-        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            copy_recursive(source, &dest, cancel, reporter)
-                .and_then(|()| delete_path(source, cancel))
-        }
-        Err(error) => Err(error.to_string()),
-    };
-    if let Err(error) = moved {
+    let moved = move_as(source, &files_dir, trash_name, cancel, reporter);
+    if moved.is_err() {
         let _ = fs::remove_file(&info_path);
-        return Err(error);
     }
-    Ok(())
+    moved
+}
+
+/// Deletes the `.trashinfo` of `path`, if it was directly inside `Trash/files`
+/// and is not there any more.
+fn forget_trashed(path: &Path) {
+    if let Some(root) = trash_root()
+        && path.parent() == Some(root.join("files").as_path())
+        && path.symlink_metadata().is_err()
+        && let Some(file_name) = path.file_name()
+    {
+        let mut info_name = file_name.to_os_string();
+        info_name.push(".trashinfo");
+        let _ = fs::remove_file(root.join("info").join(info_name));
+    }
 }
 
 fn reserve_trash_slot(
@@ -1003,7 +1421,7 @@ fn restore_from_trash(
     trashed_file: &Path,
     cancel: &AtomicBool,
     reporter: &mut Reporter<'_>,
-) -> Result<PathBuf, String> {
+) -> Result<Placed, String> {
     let root = trash_root().ok_or_else(|| tr("Trash is unavailable").to_owned())?;
     let mut info_name = trashed_file
         .file_name()
@@ -1024,38 +1442,19 @@ fn restore_from_trash(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| tr("Invalid name").to_owned())?;
-    let target = unique_dest(dest_dir, &orig_name);
-    match fs::rename(trashed_file, &target) {
-        Ok(()) => {}
-        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            copy_recursive(trashed_file, &target, cancel, reporter)?;
-            delete_path(trashed_file, cancel)?;
-        }
-        Err(error) => return Err(error.to_string()),
-    }
-    let _ = fs::remove_file(&info_file);
-    Ok(target)
+    let restored = move_as(trashed_file, dest_dir, orig_name, cancel, reporter)?;
+    forget_trashed(trashed_file);
+    Ok(restored)
 }
 
-fn delete_path(path: &Path, cancel: &AtomicBool) -> Result<(), String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(tr("Cancelled").to_owned());
-    }
+fn delete_path(path: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     if !meta.file_type().is_symlink() && meta.is_dir() {
         fs::remove_dir_all(path).map_err(|error| error.to_string())?;
     } else {
         fs::remove_file(path).map_err(|error| error.to_string())?;
     }
-    // If deleting a file directly inside Trash/files, clean up its .trashinfo too.
-    if let Some(root) = trash_root()
-        && path.parent() == Some(root.join("files").as_path())
-        && let Some(file_name) = path.file_name()
-    {
-        let mut info_name = file_name.to_os_string();
-        info_name.push(".trashinfo");
-        let _ = fs::remove_file(root.join("info").join(info_name));
-    }
+    forget_trashed(path);
     Ok(())
 }
 
@@ -1087,7 +1486,7 @@ fn empty_trash(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         reporter.tick(&name, true);
-        if let Err(error) = delete_path(&path, cancel) {
+        if let Err(error) = delete_path(&path) {
             errors.push(format!("{name}: {error}"));
         }
         reporter.state.done_items = idx + 1;
@@ -1188,6 +1587,316 @@ mod tests {
         assert_eq!(folders, 1);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    const LONG_AGO: i64 = 1_000_000_000;
+
+    fn date(path: &Path) -> i64 {
+        fs::symlink_metadata(path).unwrap().mtime()
+    }
+
+    /// A folder with a file, a link and a folder in it, all from long ago.
+    fn old_album(parent: &Path) -> PathBuf {
+        let album = parent.join("Album");
+        fs::create_dir_all(album.join("Trip")).unwrap();
+        fs::write(album.join("Trip/photo.jpg"), b"a photo").unwrap();
+        symlink("Trip/photo.jpg", album.join("best.jpg")).unwrap();
+        let dated = Command::new("touch")
+            .args(["-h", "-d", &format!("@{LONG_AGO}")])
+            .args(["Trip/photo.jpg", "best.jpg", "Trip", "."].map(|name| album.join(name)))
+            .status();
+        assert!(dated.unwrap().success());
+        album
+    }
+
+    fn assert_old_album(album: &Path) {
+        assert_eq!(fs::read(album.join("best.jpg")).unwrap(), b"a photo");
+        for name in ["Trip/photo.jpg", "best.jpg", "Trip", "."] {
+            assert_eq!(date(&album.join(name)), LONG_AGO, "{name}");
+        }
+    }
+
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn transfer(
+        kind: TransferKind,
+        source: &Path,
+        destination: Option<&Path>,
+        cancel: &Arc<AtomicBool>,
+    ) -> TransferOutcome {
+        run_transfer(
+            kind,
+            vec![source.to_path_buf()],
+            destination.map(Path::to_path_buf),
+            cancel.clone(),
+            async_channel::unbounded().0,
+        )
+    }
+
+    #[test]
+    fn copies_keep_their_dates() {
+        let root = temp_dir("dates");
+        let album = old_album(&root);
+        let to = create_folder(&root, "To").unwrap();
+        let copied = transfer(TransferKind::Copy, &album, Some(&to), &Arc::default());
+        assert!(copied.ok, "{}", copied.summary);
+        assert_old_album(&to.join("Album"));
+        let photo = album.join("Trip/photo.jpg");
+        let copied = transfer(TransferKind::Copy, &photo, Some(&to), &Arc::default());
+        assert!(copied.ok, "{}", copied.summary);
+        assert_eq!(date(&to.join("photo.jpg")), LONG_AGO);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_that_forbids_writing_is_copied_and_taken_away() {
+        let root = temp_dir("forbids");
+        let album = old_album(&root);
+        fs::set_permissions(album.join("Trip"), Permissions::from_mode(0o555)).unwrap();
+        let to = create_folder(&root, "To").unwrap();
+        let copied = transfer(TransferKind::Copy, &album, Some(&to), &Arc::default());
+        assert!(copied.ok, "{}", copied.summary);
+        let trip = to.join("Album/Trip");
+        assert_eq!(fs::metadata(&trip).unwrap().mode() & 0o777, 0o555);
+        assert_eq!(date(&trip), LONG_AGO);
+        discard(&root);
+        assert!(!root.exists());
+    }
+
+    /// The source is a pipe, so the test says how far the copy is.
+    #[test]
+    fn an_unfinished_copy_never_has_the_name() {
+        let root = temp_dir("unfinished");
+        let to = create_folder(&root, "To").unwrap();
+        let source = root.join("photo.jpg");
+        let made = Command::new("mkfifo").arg(&source).status();
+        assert!(made.unwrap().success());
+        let cancel = Arc::new(AtomicBool::new(false));
+        // More than a pipe holds: once written, the copy is under way.
+        let data = vec![7u8; 1024 * 1024];
+
+        thread::scope(|scope| {
+            let copy = scope.spawn(|| transfer(TransferKind::Copy, &source, Some(&to), &cancel));
+            let mut pipe = OpenOptions::new().write(true).open(&source).unwrap();
+            pipe.write_all(&data).unwrap();
+            assert_eq!(names(&to), ["photo.jpg.part"]);
+            // Someone else takes the name meanwhile, and keeps it.
+            fs::write(to.join("photo.jpg"), b"other").unwrap();
+            drop(pipe);
+            let outcome = copy.join().unwrap();
+            assert!(outcome.ok, "{}", outcome.summary);
+        });
+        assert_eq!(names(&to), ["photo (1).jpg", "photo.jpg"]);
+        assert_eq!(fs::read(to.join("photo.jpg")).unwrap(), b"other");
+        assert_eq!(fs::read(to.join("photo (1).jpg")).unwrap(), data);
+
+        thread::scope(|scope| {
+            let copy = scope.spawn(|| transfer(TransferKind::Copy, &source, Some(&to), &cancel));
+            let mut pipe = OpenOptions::new().write(true).open(&source).unwrap();
+            pipe.write_all(&data).unwrap();
+            cancel.store(true, Ordering::Relaxed);
+            drop(pipe);
+            assert!(copy.join().unwrap().cancelled);
+        });
+        assert_eq!(names(&to), ["photo (1).jpg", "photo.jpg"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_name_as_long_as_can_be_is_copied() {
+        let root = temp_dir("long");
+        let to = create_folder(&root, "To").unwrap();
+        let name = format!("{}.txt", "x".repeat(251));
+        fs::write(root.join(&name), b"text").unwrap();
+        let copied = transfer(
+            TransferKind::Copy,
+            &root.join(&name),
+            Some(&to),
+            &Arc::default(),
+        );
+        assert!(copied.ok, "{}", copied.summary);
+        assert_eq!(names(&to), [name]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_move_deletes_only_what_was_copied() {
+        let root = temp_dir("copied");
+        let album = old_album(&root);
+        let to = create_folder(&root, "To").unwrap();
+        fs::write(album.join("growing.mp4"), b"half").unwrap();
+        assert!(transfer(TransferKind::Copy, &album, Some(&to), &Arc::default()).ok);
+        fs::write(album.join("growing.mp4"), b"half and more").unwrap();
+        fs::write(album.join("new.jpg"), b"new").unwrap();
+        assert!(!remove_copied(&album, &to.join("Album")).unwrap());
+        assert_eq!(names(&album), ["growing.mp4", "new.jpg"]);
+        assert!(!remove_copied(&album, &root.join("nothing")).unwrap());
+        assert_eq!(names(&album), ["growing.mp4", "new.jpg"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Runs the tests in `drives` where `one`, `two` and `small`, which holds
+    /// 1 MB, are drives. A user namespace mounts them without root.
+    #[test]
+    fn between_drives() {
+        let namespace = ["--user", "--map-root-user", "--mount"];
+        let allowed = Command::new("unshare").args(namespace).arg("true").status();
+        if !allowed.is_ok_and(|status| status.success()) {
+            eprintln!("no user namespaces here: nothing tested between drives");
+            return;
+        }
+        let root = temp_dir("drives");
+        let tests = Command::new("unshare")
+            .args(namespace)
+            .args(["sh", "-ec"])
+            .arg(
+                "cd \"$TMPDIR\"; mkdir one two small
+                mount -t tmpfs one one; mount -t tmpfs two two
+                mount -t tmpfs -o size=1m small small
+                exec \"$@\"",
+            )
+            .arg("sh")
+            .arg(std::env::current_exe().unwrap())
+            .args(["--ignored", "ops::tests::drives::"])
+            .env("TMPDIR", &root)
+            .env("XDG_DATA_HOME", root.join("two/data"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&tests.stdout);
+        assert!(tests.status.success(), "{said}");
+        assert!(said.contains("4 passed"), "{said}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    mod drives {
+        use super::*;
+
+        fn drive(name: &str) -> PathBuf {
+            std::env::temp_dir().join(name)
+        }
+
+        #[test]
+        #[ignore = "between_drives runs it"]
+        fn a_move_keeps_the_dates() {
+            let album = old_album(&drive("one"));
+            let to = create_folder(&drive("two"), "To").unwrap();
+            let moved = transfer(TransferKind::Move, &album, Some(&to), &Arc::default());
+            assert!(moved.ok, "{}", moved.summary);
+            assert_eq!(names(&to), ["Album"]);
+            assert_old_album(&to.join("Album"));
+            assert!(!album.exists());
+        }
+
+        #[test]
+        #[ignore = "between_drives runs it"]
+        fn many_move_together_and_none_is_lost_to_a_cancel() {
+            let from = create_folder(&drive("one"), "Many").unwrap();
+            let to = create_folder(&drive("two"), "Many").unwrap();
+            let mut photos: Vec<PathBuf> =
+                (100..150).map(|n| from.join(format!("{n}.jpg"))).collect();
+            for photo in &photos {
+                fs::write(photo, b"a photo").unwrap();
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            let tx = async_channel::unbounded().0;
+            let moved = run_transfer(
+                TransferKind::Move,
+                photos.clone(),
+                Some(to.clone()),
+                cancel.clone(),
+                tx.clone(),
+            );
+            assert!(moved.ok, "{}", moved.summary);
+            assert_eq!(moved.created.len(), 50);
+            assert_eq!(names(&to).len(), 50);
+            assert!(names(&to).iter().all(|name| name.ends_with(".jpg")));
+            assert!(names(&from).is_empty());
+
+            // The photo waits for the disk when the pipe after it is cancelled.
+            photos = vec![from.join("last.jpg"), from.join("pipe")];
+            fs::write(&photos[0], b"a photo").unwrap();
+            let made = Command::new("mkfifo").arg(&photos[1]).status();
+            assert!(made.unwrap().success());
+            thread::scope(|scope| {
+                let sources = photos.clone();
+                let run = scope.spawn(|| {
+                    run_transfer(
+                        TransferKind::Move,
+                        sources,
+                        Some(to.clone()),
+                        cancel.clone(),
+                        tx,
+                    )
+                });
+                let mut pipe = OpenOptions::new().write(true).open(&photos[1]).unwrap();
+                pipe.write_all(&vec![7u8; 1024 * 1024]).unwrap();
+                cancel.store(true, Ordering::Relaxed);
+                drop(pipe);
+                assert!(run.join().unwrap().cancelled);
+            });
+            assert!(photos[0].exists() != to.join("last.jpg").exists());
+            assert!(photos[1].symlink_metadata().is_ok());
+            assert!(!names(&to).iter().any(|name| name.ends_with(".part")));
+        }
+
+        #[test]
+        #[ignore = "between_drives runs it"]
+        fn trash_and_restore_keep_the_dates() {
+            let from = create_folder(&drive("one"), "From").unwrap();
+            let album = old_album(&from);
+            let trashed = transfer(TransferKind::Trash, &album, None, &Arc::default());
+            assert!(trashed.ok, "{}", trashed.summary);
+            assert!(names(&from).is_empty());
+            let trash = trash_root().unwrap();
+            assert_eq!(names(&trash.join("info")), ["Album.trashinfo"]);
+            let in_trash = trash.join("files/Album");
+            assert_old_album(&in_trash);
+
+            let restored = transfer(TransferKind::Restore, &in_trash, None, &Arc::default());
+            assert!(restored.ok, "{}", restored.summary);
+            assert_old_album(&album);
+            assert!(names(&trash.join("info")).is_empty());
+            assert!(names(&trash.join("files")).is_empty());
+        }
+
+        #[test]
+        #[ignore = "between_drives runs it"]
+        fn a_drive_that_fills_up_keeps_nothing_and_costs_nothing() {
+            let small = drive("small");
+            let video = drive("one").join("video.mp4");
+            fs::write(&video, vec![7u8; 2 * 1024 * 1024]).unwrap();
+            for kind in [TransferKind::Copy, TransferKind::Move] {
+                let refused = transfer(kind, &video, Some(&small), &Arc::default());
+                assert!(
+                    refused.summary.contains("Not enough space"),
+                    "{}",
+                    refused.summary
+                );
+            }
+            // Each of these takes a whole page, which their sizes do not say:
+            // the drive fills up on the way.
+            let notes = create_folder(&drive("one"), "Notes").unwrap();
+            for n in 0..400 {
+                fs::write(notes.join(format!("{n}.txt")), b"note").unwrap();
+            }
+            for kind in [TransferKind::Copy, TransferKind::Move] {
+                let failed = transfer(kind, &notes, Some(&small), &Arc::default());
+                assert!(
+                    failed.summary.contains("No space left"),
+                    "{}",
+                    failed.summary
+                );
+                assert!(names(&small).is_empty());
+                assert_eq!(names(&notes).len(), 400);
+            }
+        }
     }
 
     #[test]

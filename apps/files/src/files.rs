@@ -1899,14 +1899,14 @@ impl Files {
         let Some(dest) = self.location.folder().map(PathBuf::from) else {
             return;
         };
-        let Some(clip) = self.clipboard.take() else {
-            return;
+        let (kind, sources) = match self.clipboard.clone() {
+            Some(FileClipboard::Copy(paths)) => (TransferKind::Copy, paths),
+            Some(FileClipboard::Cut(paths)) => (TransferKind::Move, paths),
+            None => return,
         };
-        let (kind, sources) = match clip {
-            FileClipboard::Copy(paths) => (TransferKind::Copy, paths),
-            FileClipboard::Cut(paths) => (TransferKind::Move, paths),
-        };
-        self.start_transfer(kind, sources, Some(dest), cx);
+        if self.start_transfer(kind, sources, Some(dest), cx) {
+            self.clipboard = None;
+        }
     }
 
     pub(super) fn trash_selected(&mut self, cx: &mut Context<Self>) {
@@ -1947,16 +1947,17 @@ impl Files {
         }
     }
 
+    /// Starts a transfer, and says whether it did: only one runs at a time.
     pub(super) fn start_transfer(
         &mut self,
         kind: TransferKind,
         sources: Vec<PathBuf>,
         destination: Option<PathBuf>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.transfer.is_some() {
             self.show_notice(tr("Another operation is already running"), true, cx);
-            return;
+            return false;
         }
         let look = self.look.clone();
         let wide = self.wide;
@@ -1980,6 +1981,7 @@ impl Files {
         .detach();
         self.transfer = Some(entity);
         cx.notify();
+        true
     }
 
     // --- Modal Sheets ---
