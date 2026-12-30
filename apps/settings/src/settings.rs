@@ -14,6 +14,7 @@ mod bound;
 mod call_volume;
 mod cellular;
 mod color;
+mod color_pick;
 mod cursor;
 mod default_apps;
 mod developer;
@@ -474,6 +475,12 @@ enum Dialog {
         valid: Rc<dyn Fn(&str) -> bool>,
         save: Rc<dyn Fn(&mut Settings, String, &mut Context<Settings>)>,
     },
+    /// A colour, or `none`, by its name, where that can be chosen too.
+    Color {
+        title: SharedString,
+        none: SharedString,
+        save: color_pick::OnColor,
+    },
     /// Waits for the shortcut the user presses, for a new one or to change
     /// `existing`. Denial records it while `_recording` lives, so closing
     /// the dialog any way stops it.
@@ -901,6 +908,8 @@ pub struct Settings {
     display_controls: display_controls::DisplayControls,
     output_modes: output_modes::OutputModes,
     color: color::ColorPage,
+    /// The colour in the dialog that asks for one.
+    color_picked: Option<color_pick::Picked>,
     lock: Lock,
     fingers: Fingers,
     about: About,
@@ -1265,6 +1274,7 @@ impl Settings {
             display_controls: display_controls::DisplayControls::default(),
             output_modes: output_modes::OutputModes::default(),
             color: color::ColorPage::default(),
+            color_picked: None,
             lock: Lock::default(),
             fingers: Fingers::default(),
             // The home screen names the model under About.

@@ -6,15 +6,16 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use denial_look::words::tr;
-use denial_look_gpui::{Icon, island};
+use denial_look_gpui::{Icon, color, island, solid};
 use gpui::{
-    AsyncApp, Context, Div, Focusable, SharedString, Stateful, Task, WeakEntity, Window, prelude::*,
+    AsyncApp, Context, Div, Focusable, SharedString, Stateful, Task, WeakEntity, Window, div,
+    prelude::*, px,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Dialog, Layer, Screen, Settings};
-use crate::catalog;
+use crate::{catalog, lights};
 
 /// How often the pages are read while they show: a rebuild of the desktop
 /// changes them.
@@ -63,6 +64,12 @@ enum Kind {
         choices: Vec<Choice>,
     },
     Text,
+    /// A colour, kept as `#rrggbb`; without one, nothing, which is called
+    /// `none`.
+    Color {
+        #[serde(default)]
+        none: String,
+    },
     /// Opens a page of its own.
     Page {
         on: Option<On>,
@@ -399,6 +406,32 @@ impl Settings {
                     },
                 )
             }
+            Kind::Color { none } => {
+                let now = kept.as_str().and_then(lights::parse);
+                let shown = match now {
+                    Some(rgb) => div()
+                        .flex_none()
+                        .size(px(26.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(color(self.look.palette.foreground, 0.3))
+                        .bg(solid(rgb)),
+                    None => self.value(none.clone()),
+                };
+                let (title, none) = (
+                    SharedString::from(row.label.clone()),
+                    SharedString::from(none.clone()),
+                );
+                self.live(line(detail).child(shown), live, cx, move |this, _, cx| {
+                    let id = id.clone();
+                    let save =
+                        move |this: &mut Self, picked: Option<u32>, cx: &mut Context<Self>| {
+                            let value = picked.map(lights::hex).unwrap_or_default();
+                            this.keep_plugin_option(id.clone(), json!(value), cx)
+                        };
+                    this.ask_color(title.clone(), none.clone(), now, Rc::new(save), cx)
+                })
+            }
             Kind::Text => {
                 let text = kept.as_str().or(row.initial.as_str()).unwrap_or_default();
                 let (title, text) = (row.label.clone(), text.to_owned());
@@ -466,12 +499,13 @@ mod tests {
                 row("slider", json!({"min": 0.0, "max": 10.0, "unit": " px"})),
                 row("choice", json!({"choices": [{"value": "x", "label": "X"}]})),
                 row("text", json!({})),
+                row("color", json!({"none": "Accent color"})),
             ]},
             {"id": "b.page", "title": "B", "rows": [row("hologram", json!({}))]},
         ]});
         let pages = pages(&answer);
         assert_eq!(pages.len(), 1);
-        assert_eq!(pages[0].rows.len(), 4);
+        assert_eq!(pages[0].rows.len(), 5);
     }
 
     #[test]

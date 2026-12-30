@@ -307,6 +307,11 @@ impl Settings {
                     valid(self.output_field.read(cx).text()),
                     cx,
                 )),
+            Dialog::Color { title, none, .. } => self
+                .form(island)
+                .child(self.dialog_title(title.clone()))
+                .child(self.color_controls(none, cx))
+                .child(self.answers("Save", Fill::Accent, true, cx)),
             Dialog::RecordShortcut { .. } => self
                 .form(island)
                 .child(self.dialog_title("Press the shortcut"))
@@ -672,6 +677,11 @@ impl Settings {
                     self.dismiss(window, cx);
                     save(self, text, cx);
                 }
+            }
+            Dialog::Color { save, .. } => {
+                let picked = self.picked_color();
+                self.dismiss(window, cx);
+                save(self, picked, cx);
             }
             Dialog::RecordShortcut { existing, .. } => {
                 self.type_shortcut_chord(existing, window, cx)
