@@ -2,15 +2,22 @@
 //! keyboard-shortcut inhibition on the Permissions page, location on the
 //! Location page, remote control through the RemoteDesktop portal on the
 //! Remote control page.
+//!
+//! An app can also be let back in without a question, to share the same
+//! screens or to control the same devices. The portal frontend keeps that in
+//! the store too, one entry for each token it gives an app, with what
+//! denial-portal let the app do. Those are listed on the Permissions and the
+//! Remote control page; back to "Ask" deletes them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use denial_look::words::tr;
 use denial_look_gpui::{Icon, island, say};
 use futures_lite::{FutureExt, StreamExt};
 use gpui::{Context, Div, SharedString, Task, prelude::*};
-use zbus::zvariant::OwnedValue;
+use zbus::zvariant::{OwnedValue, Value};
 use zbus::{Connection, MatchRule, MessageStream};
 
 use super::{Dialog, Layer, Settings};
@@ -41,6 +48,77 @@ const REMOTE_CONTROL: Entry = Entry {
     id: "remote-desktop",
     title: "Remote control",
 };
+
+/// What apps are let back in for without a question: its table in the store
+/// and what the user calls it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Lasting {
+    table: &'static str,
+    title: &'static str,
+}
+
+const SCREENS: Lasting = Lasting {
+    table: "screencast",
+    title: "Screen sharing",
+};
+const DEVICES: Lasting = Lasting {
+    table: "remote-desktop",
+    title: "Remote control",
+};
+
+/// An app that is let back in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Kept {
+    /// Empty when the portal does not know which app it is.
+    app: String,
+    what: String,
+    /// The store's entries that say so.
+    tokens: Vec<String>,
+}
+
+/// What denial-portal let an app do, from the data it had the frontend keep:
+/// `(suv)`, who wrote it, a version and what is allowed. Other backends'
+/// data lets nobody in here.
+fn what(data: OwnedValue) -> Option<String> {
+    let (vendor, version, allowed) = <(String, u32, OwnedValue)>::try_from(inner(data)?).ok()?;
+    if vendor != "Denial" || version != 1 {
+        return None;
+    }
+    let allowed = inner(allowed)?;
+    if let Ok(devices) = u32::try_from(&allowed) {
+        return Some(
+            tr(match devices {
+                1 => "Keyboard",
+                2 => "Mouse",
+                _ => "Keyboard and mouse",
+            })
+            .to_owned(),
+        );
+    }
+    let sources = Vec::<(String, String, String)>::try_from(allowed).ok()?;
+    let names: Vec<String> = sources
+        .into_iter()
+        .map(|(kind, name, identity)| {
+            // A display by its EDID's maker and model, before the serial
+            // number, or else by its connector.
+            let words: Vec<&str> = identity.split('/').take(2).collect();
+            match kind.as_str() {
+                "window" => tr("A window").to_owned(),
+                _ if identity.is_empty() => name,
+                _ => words.join(" "),
+            }
+        })
+        .collect();
+    Some(names.join(", "))
+}
+
+/// A value out of the variants around it.
+fn inner(value: OwnedValue) -> Option<OwnedValue> {
+    match Value::from(value) {
+        Value::Value(value) => OwnedValue::try_from(*value).ok(),
+        value => OwnedValue::try_from(value).ok(),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Answer {
@@ -82,6 +160,7 @@ pub(super) struct Permissions {
     /// The permission the page shows, while it shows one.
     entry: Option<Entry>,
     answers: Option<BTreeMap<String, Answer>>,
+    kept: Vec<Kept>,
     unavailable: bool,
     following: Option<Task<()>>,
     saving: HashSet<String>,
@@ -109,6 +188,40 @@ async fn lookup(bus: &Connection, id: &str) -> zbus::Result<BTreeMap<String, Ans
     }
 }
 
+/// The apps that are let back in, each once for the same thing.
+async fn lookup_kept(bus: &Connection, table: &str) -> zbus::Result<Vec<Kept>> {
+    let tokens: Vec<String> = bus
+        .call_method(Some(SERVICE), PATH, Some(SERVICE), "List", &table)
+        .await?
+        .body()
+        .deserialize()?;
+    let mut kept = BTreeMap::<(String, String), Vec<String>>::new();
+    for token in tokens {
+        // It may be gone since: an app that comes back gets another token.
+        let Ok(reply) = bus
+            .call_method(
+                Some(SERVICE),
+                PATH,
+                Some(SERVICE),
+                "Lookup",
+                &(table, &token),
+            )
+            .await
+        else {
+            continue;
+        };
+        let (apps, data): (HashMap<String, Vec<String>>, OwnedValue) =
+            reply.body().deserialize()?;
+        if let (Some(app), Some(what)) = (apps.into_keys().next(), what(data)) {
+            kept.entry((app, what)).or_default().push(token);
+        }
+    }
+    Ok(kept
+        .into_iter()
+        .map(|((app, what), tokens)| Kept { app, what, tokens })
+        .collect())
+}
+
 async fn with_timeout<T>(operation: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
     operation
         .or(async {
@@ -118,7 +231,7 @@ async fn with_timeout<T>(operation: impl Future<Output = zbus::Result<T>>) -> zb
         .await
 }
 
-async fn store_updates(id: &str) -> zbus::Result<(Connection, MessageStream)> {
+async fn store_updates() -> zbus::Result<(Connection, MessageStream)> {
     let bus = Connection::session().await?;
     let rule = MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
@@ -126,8 +239,6 @@ async fn store_updates(id: &str) -> zbus::Result<(Connection, MessageStream)> {
         .interface(SERVICE)?
         .path(PATH)?
         .member("Changed")?
-        .arg(0, TABLE)?
-        .arg(1, id)?
         .build();
     let changes = MessageStream::for_match_rule(rule, &bus, Some(32)).await?;
     Ok((bus, changes))
@@ -135,14 +246,14 @@ async fn store_updates(id: &str) -> zbus::Result<(Connection, MessageStream)> {
 
 impl Settings {
     pub(super) fn follow_permissions(&mut self, cx: &mut Context<Self>) {
-        let entry = if self.screen.is_page("permissions") {
-            Some(SHORTCUTS)
+        let (entry, lasting) = if self.screen.is_page("permissions") {
+            (Some(SHORTCUTS), Some(SCREENS))
         } else if self.screen.is_page("location") {
-            Some(LOCATION)
+            (Some(LOCATION), None)
         } else if self.screen.is_page("remote-control") {
-            Some(REMOTE_CONTROL)
+            (Some(REMOTE_CONTROL), Some(DEVICES))
         } else {
-            None
+            (None, None)
         };
         if entry != self.permissions.entry {
             self.permissions = Permissions {
@@ -158,11 +269,19 @@ impl Settings {
         }
         self.permissions.following = Some(cx.spawn(async move |this, cx| {
             loop {
-                if let Ok((bus, mut changes)) = with_timeout(store_updates(id)).await {
-                    while let Ok(answers) = with_timeout(lookup(&bus, id)).await {
+                if let Ok((bus, mut changes)) = with_timeout(store_updates()).await {
+                    let read = async || {
+                        let kept = match lasting {
+                            Some(lasting) => lookup_kept(&bus, lasting.table).await?,
+                            None => Vec::new(),
+                        };
+                        Ok((lookup(&bus, id).await?, kept))
+                    };
+                    while let Ok((answers, kept)) = with_timeout(read()).await {
                         if this
                             .update(cx, |view, cx| {
                                 view.permissions.answers = Some(answers);
+                                view.permissions.kept = kept;
                                 view.permissions.unavailable = false;
                                 cx.notify();
                             })
@@ -201,6 +320,21 @@ impl Settings {
             (true, true),
         )));
         parts.extend(self.permission_answers(layer, cx));
+        parts.push(self.chip_row(SCREENS.title));
+        let description = "An app can ask to share the same screens again. Apps that no longer have to ask are listed here.";
+        parts.push(island(&self.look).child(self.row(
+            "screen-sharing-status",
+            Some(Icon::Display),
+            match &self.permissions {
+                state if state.unavailable => "Permission store unavailable",
+                state if state.answers.is_none() => "Loading permissions…",
+                state if state.kept.is_empty() => "Every app asks first",
+                _ => "Shared without asking",
+            },
+            Some(say(description)),
+            (true, true),
+        )));
+        parts.extend(self.kept_apps(SCREENS, layer, cx));
         parts
     }
 
@@ -209,17 +343,126 @@ impl Settings {
     pub(super) fn remote_control_apps(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
         let mut parts = vec![self.chip_row("Apps")];
         let description = "Denial asks the first time an app wants to control the keyboard and pointer. Apps that asked are listed here.";
+        let kept = self.kept_apps(DEVICES, layer, cx);
         match self.permission_status() {
-            Some(status) => parts.push(island(&self.look).child(self.row(
+            Some(status) if kept.is_none() => parts.push(island(&self.look).child(self.row(
                 "remote-control-apps",
                 Some(Icon::Shield),
                 status,
                 Some(say(description)),
                 (true, true),
             ))),
-            None => parts.extend(self.permission_answers(layer, cx)),
+            _ => {
+                parts.extend(self.permission_answers(layer, cx));
+                parts.extend(kept);
+            }
         }
         parts
+    }
+
+    /// The apps that are let back in without a question, each opening the
+    /// choice to be asked again.
+    fn kept_apps(&self, lasting: Lasting, layer: Layer, cx: &mut Context<Self>) -> Option<Div> {
+        let state = &self.permissions;
+        let mut apps: Vec<_> = state
+            .kept
+            .iter()
+            .map(|kept| {
+                let name = match kept.app.as_str() {
+                    "" => tr("Unknown app"),
+                    app => self.permission_app(app),
+                };
+                (kept, name)
+            })
+            .collect();
+        apps.sort_by_cached_key(|(_, name)| name.to_lowercase());
+        (!apps.is_empty()).then(|| {
+            self.rows_island(apps.into_iter(), 0., |(kept, name), ends| {
+                let row = self
+                    .row(
+                        SharedString::from(format!("kept:{}:{}", kept.app, kept.what)),
+                        None,
+                        name.to_owned(),
+                        Some(kept.what.clone().into()),
+                        ends,
+                    )
+                    .child(self.value(say(Answer::Allow.label())))
+                    .child(self.chevron());
+                let live = layer.live()
+                    && !state.unavailable
+                    && !kept.tokens.iter().any(|token| state.saving.contains(token));
+                let tokens = kept.tokens.clone();
+                self.live(row, live, cx, move |this, _, cx| {
+                    const CHOICES: [Answer; 2] = [Answer::Ask, Answer::Allow];
+                    let tokens = tokens.clone();
+                    this.show(
+                        Dialog::Pick {
+                            title: lasting.title.into(),
+                            options: CHOICES.map(|choice| choice.label().into()).into(),
+                            picked: 1,
+                            pick: Rc::new(move |this, choice, _, cx| {
+                                if CHOICES.get(choice) == Some(&Answer::Ask) {
+                                    this.ask_again(lasting, tokens.clone(), cx);
+                                }
+                            }),
+                        },
+                        cx,
+                    );
+                })
+            })
+        })
+    }
+
+    /// Deletes what lets an app back in, so that it has to ask.
+    fn ask_again(&mut self, lasting: Lasting, tokens: Vec<String>, cx: &mut Context<Self>) {
+        if self.permissions.unavailable {
+            return;
+        }
+        self.permissions.saving.extend(tokens.iter().cloned());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = with_timeout(async {
+                let bus = Connection::session().await?;
+                for token in &tokens {
+                    bus.call_method(
+                        Some(SERVICE),
+                        PATH,
+                        Some(SERVICE),
+                        "Delete",
+                        &(lasting.table, token),
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                for token in &tokens {
+                    view.permissions.saving.remove(token);
+                }
+                if let Err(error) = result {
+                    eprintln!("settings: deleting a lasting permission: {error}");
+                    view.note("Could not save the permission", cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The name of the installed app `id`, or `id` itself.
+    fn permission_app<'a>(&'a self, id: &'a str) -> &'a str {
+        let app = self.installed.apps.iter().find(|app| {
+            app.id
+                .strip_suffix(".desktop")
+                .unwrap_or(&app.id)
+                .eq_ignore_ascii_case(id)
+                || app
+                    .startup_wm_class
+                    .as_ref()
+                    .is_some_and(|class| class.eq_ignore_ascii_case(id))
+        });
+        app.map_or(id, |app| app.name.as_str())
     }
 
     /// What there is instead of answers to list: none yet, or no store.
@@ -242,23 +485,7 @@ impl Settings {
             .filter(|answers| !answers.is_empty())?;
         let mut apps: Vec<_> = answers
             .iter()
-            .map(|(id, answer)| {
-                let app = self.installed.apps.iter().find(|app| {
-                    app.id
-                        .strip_suffix(".desktop")
-                        .unwrap_or(&app.id)
-                        .eq_ignore_ascii_case(id)
-                        || app
-                            .startup_wm_class
-                            .as_ref()
-                            .is_some_and(|class| class.eq_ignore_ascii_case(id))
-                });
-                (
-                    id,
-                    *answer,
-                    app.map_or(id.as_str(), |app| app.name.as_str()),
-                )
-            })
+            .map(|(id, answer)| (id, *answer, self.permission_app(id)))
             .collect();
         apps.sort_by_cached_key(|(id, _, name)| (name.to_lowercase(), *id));
         Some(
@@ -350,5 +577,44 @@ impl Settings {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zbus::zvariant::{Value, serialized::Context, to_bytes};
+
+    use super::*;
+
+    /// `data` as the store sends it.
+    fn sent(data: Value<'_>) -> OwnedValue {
+        let context = Context::new_dbus(zbus::zvariant::LE, 0);
+        let bytes = to_bytes(context, &data).unwrap();
+        bytes.deserialize::<OwnedValue>().unwrap().0
+    }
+
+    #[test]
+    fn what_an_app_is_let_back_in_for() {
+        let screens = vec![
+            ("screen", "DP-1", "AOC/Q27G3XMN/123"),
+            ("screen", "DSI-1", ""),
+        ];
+        let data = |allowed: Value<'static>| sent(Value::from(("Denial", 1u32, allowed)));
+        assert_eq!(
+            what(data(Value::from(screens))).as_deref(),
+            Some("AOC Q27G3XMN, DSI-1")
+        );
+        assert_eq!(
+            what(data(Value::from(vec![("window", "a1b2c3", "")]))).as_deref(),
+            Some("A window")
+        );
+        assert_eq!(
+            what(data(Value::from(3u32))).as_deref(),
+            Some("Keyboard and mouse")
+        );
+        assert_eq!(what(data(Value::from(1u32))).as_deref(), Some("Keyboard"));
+        // Another desktop's.
+        let other = Value::from(("wlroots", 1u32, Value::from(3u32)));
+        assert_eq!(what(sent(other)), None);
     }
 }

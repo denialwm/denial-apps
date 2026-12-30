@@ -1321,6 +1321,17 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Allow", "允许"),
     ("Deny", "拒绝"),
     ("Could not save the permission", "无法保存权限"),
+    ("Keyboard shortcuts, screen sharing", "键盘快捷键、屏幕共享"),
+    ("Screen sharing", "屏幕共享"),
+    ("Every app asks first", "每个应用都会先询问"),
+    ("Shared without asking", "无需询问即可共享"),
+    (
+        "An app can ask to share the same screens again. Apps that no longer have to ask are listed here.",
+        "应用可以请求再次共享相同的屏幕。无需再询问的应用会列在这里。",
+    ),
+    ("Unknown app", "未知应用"),
+    ("A window", "一个窗口"),
+    ("Keyboard and mouse", "键盘和鼠标"),
     ("Location access", "位置访问权限"),
     ("Remote control", "远程控制"),
     (

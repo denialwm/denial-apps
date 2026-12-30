@@ -1269,7 +1269,7 @@ pub static GROUPS: &[Group] = &[
                 id: "permissions",
                 title: "Permissions",
                 icon: Icon::Key,
-                summary: "Keyboard shortcut access",
+                summary: "Keyboard shortcuts, screen sharing",
                 content: Content::Permissions,
             },
             // The apps' remote-control answers follow the switch.
