@@ -120,9 +120,6 @@ new app's icon follows it:
 | `icon.svg` | `#1d1b27` | `#ffffff`, `#c7b7fa` | black, 50% |
 | `icon-light.svg` | `#ffffff` | `#1d1b27`, `#c7b7fa` | `#1d1b27`, 18% |
 
-Calculator is not in the set: its icon is coffeecode's drawing, under the app's
-license (see its README).
-
 On the phone, an app's `.desktop` file goes in `~/.local/share/applications`
 and its icon in `~/.local/share/icons/hicolor/512x512/apps`; the `Icon=` key
 names it.

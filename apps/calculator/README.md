@@ -39,5 +39,4 @@ apps (see the top-level README).
 
 ## Icon
 
-`org.denialwm.Calculator.png` is coffeecode's own drawing, made in Yaru's
-style for this app, under the app's license.
+The launcher icon is `icon.svg`; see "Icons" in the repository's README.
