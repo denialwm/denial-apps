@@ -108,10 +108,10 @@ They are one set, in the language of Vector5's logo and Denial's mark, and a
 new app's icon follows it:
 
 - The 1024-unit canvas holds one flat tile, the same in every file.
-- The symbol is flat pieces in two colors: lavender `#c7b7fa`, and `#1d1b27` on
-  the light tile or white on the dark one. No gradients, outlines or highlights.
-  The shell can put the accent in place of the lavender, so an icon has no other
-  color.
+- The symbol is flat pieces in two colors: lavender `#c7b7fa`, and a strong
+  purple `#8b6ad6` on the light tile or white on the dark one. No black, which is
+  too heavy on white, and no gradients, outlines or highlights. The shell puts
+  shades of the accent in place of the purples, so an icon has no other color.
 - The pieces are blades and crescents, thick in the middle and running out to a
   point, or a shape cut in two: Settings' gear along the slant of Vector5's bolt,
   59 degrees, and Clock's dial down the middle. An even gap of about 40 units
@@ -123,7 +123,7 @@ new app's icon follows it:
 
 | | Tile | Pieces | Shadow |
 |---|---|---|---|
-| `icon.svg` | `#ffffff` | `#1d1b27`, `#c7b7fa` | `#1d1b27`, 18% |
+| `icon.svg` | `#ffffff` | `#8b6ad6`, `#c7b7fa` | `#8b6ad6`, 22% |
 | `icon-dark.svg` | `#1d1b27` | `#ffffff`, `#c7b7fa` | black, 50% |
 
 On the phone, an app's `.desktop` file goes in `~/.local/share/applications`
