@@ -1696,7 +1696,7 @@ impl Camera {
         out.extend(
             self.facing
                 .cameras(&self.cameras)
-                .filter(|camera| camera.id != own.id)
+                .filter(|camera| camera.id != own.id && camera.role != "macro")
                 .filter_map(|camera| Some((camera.id.clone(), camera.zoom?))),
         );
         out.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -1706,7 +1706,8 @@ impl Camera {
     /// The lens buttons facing this way, widest first: this way's own
     /// camera at each of `ZOOMS`, and each other camera the device places
     /// against the main one. Each is `(camera_id, digital_crop, effective_zoom)`.
-    fn lenses(&self) -> Vec<(String, f32, f32)> {
+    /// A dedicated macro has no effective zoom.
+    fn lenses(&self) -> Vec<(String, f32, Option<f32>)> {
         let Some(own) = self.facing.camera(&self.cameras) else {
             return Vec::new();
         };
@@ -1714,11 +1715,12 @@ impl Camera {
         let extras: Vec<(String, f32, f32)> = self
             .facing
             .cameras(&self.cameras)
-            .filter(|camera| camera.id != own.id)
+            .filter(|camera| camera.id != own.id && camera.role != "macro")
             .filter_map(|camera| Some((camera.id.clone(), 1.0, camera.zoom?)))
             .collect();
-        let mut lenses: Vec<(String, f32, f32)> = ZOOMS
+        let mut lenses: Vec<_> = ZOOMS
             .iter()
+            .filter(|_| own.role != "macro")
             .filter_map(|&crop| {
                 let effective = base * crop;
                 // Avoid duplicating a stop when a dedicated optical lens sits there.
@@ -1726,11 +1728,17 @@ impl Camera {
                     && extras
                         .iter()
                         .any(|(_, _, oz)| (*oz - effective).abs() < 0.15);
-                (!covered_by_optical).then(|| (own.id.clone(), crop, effective))
+                (!covered_by_optical).then(|| (own.id.clone(), crop, Some(effective)))
             })
             .collect();
-        lenses.extend(extras);
-        lenses.sort_by(|a, b| a.2.total_cmp(&b.2));
+        lenses.extend(extras.into_iter().map(|(id, crop, zoom)| (id, crop, Some(zoom))));
+        lenses.sort_by(|a, b| a.2.unwrap_or_default().total_cmp(&b.2.unwrap_or_default()));
+        lenses.extend(
+            self.facing
+                .cameras(&self.cameras)
+                .filter(|camera| camera.role == "macro")
+                .map(|camera| (camera.id.clone(), 1.0, None)),
+        );
         lenses
     }
 
@@ -2736,7 +2744,7 @@ impl Camera {
                         button.bg(color(look.palette.glass, ZOOM_TINT + 0.12))
                     })
                     .child(rotated_label(
-                        zoom_label(zoom, chosen),
+                        zoom.map_or_else(|| tr("Macro").to_string(), |z| zoom_label(z, chosen)),
                         self.font.clone(),
                         if chosen { 13.0 } else { 12.0 },
                         FontWeight::SEMIBOLD,

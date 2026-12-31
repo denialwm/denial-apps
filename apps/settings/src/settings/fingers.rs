@@ -174,18 +174,24 @@ impl Settings {
     }
 
     /// The ring around the sensor under the screen, while a finger is added
-    /// and the reader is there; `size` is the window's, which fills the
-    /// panel.
+    /// and the reader is there. A portrait phone window spans the width
+    /// of the panel but can start below the status bar. Anchor the circle
+    /// to the bottom, using the same scale on both axes.
     pub(super) fn sensor_ring(&self, size: gpui::Size<gpui::Pixels>) -> Option<Div> {
         let [left, top, width, height] = self.fingers.adding.as_ref()?.sensor?;
         let (window_width, window_height) = (f32::from(size.width), f32::from(size.height));
+        let panel_height = if window_height > window_width && height > 0. && width > 0. {
+            window_width * width / height
+        } else {
+            window_height
+        };
         Some(
             div()
                 .absolute()
                 .left(px(left * window_width))
-                .top(px(top * window_height))
+                .top(px(window_height - (1. - top) * panel_height))
                 .w(px(width * window_width))
-                .h(px(height * window_height))
+                .h(px(height * panel_height))
                 .rounded_full()
                 .border(px(3.))
                 .border_color(solid(self.look.accent)),
