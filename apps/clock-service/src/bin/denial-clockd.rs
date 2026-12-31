@@ -1256,6 +1256,8 @@ async fn post_ringing_notif(
         ("x-denial-alert", Value::from(true)),
         ("x-denial-clearable", Value::from(false)),
     ]);
+    // Pass -1 (server default) rather than 0: Denial treats expire_timeout == 0
+    // as history-only, while critical urgency (2) keeps the banner up until closed.
     if let Ok(nid) = notifs
         .notify(
             "Clock",
@@ -1265,7 +1267,7 @@ async fn post_ringing_notif(
             &body,
             &actions,
             hints,
-            0,
+            -1,
         )
         .await
     {

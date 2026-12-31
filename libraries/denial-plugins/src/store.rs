@@ -3,7 +3,9 @@
 //! record is a JSON object with `schema: 1`, the same files the Dart manager
 //! wrote. What runs is deniald's record, never one kept here.
 
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -319,19 +321,40 @@ pub fn validate_id(id: &str) -> Result<()> {
 /// acceleration for trusted local inputs, not a security boundary.
 pub struct DigestCache {
     store: Store,
-    entries: Map,
+    candidates_root: PathBuf,
+    entries: HashMap<String, (String, String)>,
     dirty: bool,
 }
 
+const DIGEST_CACHE_FILE: &str = "cache/file-digests.v2";
+const LEGACY_DIGEST_CACHE_FILE: &str = "cache/file-digests.json";
+const DIGEST_CACHE_PRUNE_THRESHOLD: usize = 20_000;
+
 impl DigestCache {
     pub fn new(store: &Store) -> Self {
-        let entries = store
-            .read("cache/file-digests.json")
-            .ok()
-            .and_then(|record| record.get("files").and_then(Value::as_object).cloned())
-            .unwrap_or_default();
+        let store_root = canonical(&store.root).unwrap_or_else(|_| util::absolute(&store.root));
+        let candidates_root = store_root.join("candidates");
+        let mut entries = HashMap::new();
+        let path = store.file(DIGEST_CACHE_FILE);
+        if let Ok(file) = File::open(&path) {
+            for line in BufReader::new(file)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                let mut parts = line.splitn(3, '\t');
+                if let (Some(digest), Some(stamp), Some(key)) =
+                    (parts.next(), parts.next(), parts.next())
+                    && !digest.is_empty()
+                    && !stamp.is_empty()
+                    && !key.is_empty()
+                {
+                    entries.insert(key.to_owned(), (stamp.to_owned(), digest.to_owned()));
+                }
+            }
+        }
         Self {
             store: store.clone(),
+            candidates_root,
             entries,
             dirty: false,
         }
@@ -340,23 +363,41 @@ impl DigestCache {
     pub fn digest(&mut self, file: &Path) -> Result<String> {
         use std::os::unix::fs::MetadataExt;
         let canonical = canonical(file)?;
+        // Candidate trees are single-use copies; never persist them into the
+        // long-lived digest cache or it grows without bound across applies.
+        let ephemeral = util::is_within(&self.candidates_root, &canonical);
         let stamp = |path: &Path| -> Result<String> {
             let stat = std::fs::metadata(path).map_err(|error| Error::file(path, &error))?;
-            Ok(format!(
-                "{}:{}:{}:{}",
-                stat.size(),
-                stat.mtime() * 1_000_000 + stat.mtime_nsec() / 1000,
-                stat.ctime() * 1_000_000 + stat.ctime_nsec() / 1000,
-                stat.mode()
-            ))
+            let mtime_us = stat.mtime() * 1_000_000 + stat.mtime_nsec() / 1000;
+            // Read-only cached files (such as hardlinked base_shell.dill) see
+            // ctime bumps on every link(2)/unlink(2) without changing bytes;
+            // key them on (dev, ino, size, mtime, mode) instead.
+            if stat.mode() & 0o222 == 0 {
+                Ok(format!(
+                    "ro:{}:{}:{}:{}:{}",
+                    stat.dev(),
+                    stat.ino(),
+                    stat.size(),
+                    mtime_us,
+                    stat.mode()
+                ))
+            } else {
+                Ok(format!(
+                    "{}:{}:{}:{}",
+                    stat.size(),
+                    mtime_us,
+                    stat.ctime() * 1_000_000 + stat.ctime_nsec() / 1000,
+                    stat.mode()
+                ))
+            }
         };
         let before = stamp(&canonical)?;
         let key = canonical.display().to_string();
-        if let Some(cached) = self.entries.get(&key).and_then(Value::as_object)
-            && cached.get("stamp").and_then(Value::as_str) == Some(before.as_str())
-            && let Some(digest) = cached.get("digest").and_then(Value::as_str)
+        if !ephemeral
+            && let Some((cached_stamp, cached_digest)) = self.entries.get(&key)
+            && cached_stamp == &before
         {
-            return Ok(digest.to_owned());
+            return Ok(cached_digest.clone());
         }
         let result = file_digest(&canonical)?;
         if stamp(&canonical)? != before {
@@ -365,11 +406,10 @@ impl DigestCache {
                 canonical.display()
             ));
         }
-        self.entries.insert(
-            key,
-            Value::Object(object! {"stamp" => before, "digest" => result.clone()}),
-        );
-        self.dirty = true;
+        if !ephemeral && !key.contains(['\t', '\n', '\r']) {
+            self.entries.insert(key, (before, result.clone()));
+            self.dirty = true;
+        }
         Ok(result)
     }
 
@@ -377,12 +417,35 @@ impl DigestCache {
         util::tree_digest(directory, ignored, &mut |path| self.digest(path))
     }
 
-    pub fn save(&self) -> Result<()> {
-        if self.dirty {
-            self.store.write(
-                "cache/file-digests.json",
-                object! {"files" => self.entries.clone()},
-            )?;
+    pub fn save(&mut self) -> Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        if self.entries.len() > DIGEST_CACHE_PRUNE_THRESHOLD {
+            self.entries.retain(|path, _| Path::new(path).exists());
+        }
+        let path = self.store.file(DIGEST_CACHE_FILE);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| Error::file(parent, &error))?;
+        }
+        let temporary = PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
+        {
+            let file = File::create(&temporary).map_err(|error| Error::file(&temporary, &error))?;
+            let mut writer = BufWriter::new(file);
+            for (key, (stamp, digest)) in &self.entries {
+                writeln!(writer, "{digest}\t{stamp}\t{key}")?;
+            }
+            writer.flush()?;
+            writer
+                .into_inner()
+                .map_err(|error| error.into_error())?
+                .sync_all()?;
+        }
+        std::fs::rename(&temporary, &path).map_err(|error| Error::file(&path, &error))?;
+        self.dirty = false;
+        let legacy = self.store.file(LEGACY_DIGEST_CACHE_FILE);
+        if legacy.exists() {
+            let _ = std::fs::remove_file(&legacy);
         }
         Ok(())
     }
@@ -391,4 +454,37 @@ impl DigestCache {
 /// The identity of a source description, as Dart's manager computed it.
 pub fn identity(value: &Value) -> String {
     sha256(encode(value).as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digest_cache_skips_candidates_persists_compactly_and_clears_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("state"));
+        let external = dir.path().join("shared.txt");
+        let candidate_file = store.root.join("candidates/c1/app/main.dart");
+        std::fs::create_dir_all(candidate_file.parent().unwrap()).unwrap();
+        std::fs::write(&external, b"stable-content").unwrap();
+        std::fs::write(&candidate_file, b"ephemeral-content").unwrap();
+        std::fs::create_dir_all(store.file("cache")).unwrap();
+        std::fs::write(store.file(LEGACY_DIGEST_CACHE_FILE), b"{}").unwrap();
+
+        let mut cache = DigestCache::new(&store);
+        let d_ext = cache.digest(&external).unwrap();
+        let d_cand = cache.digest(&candidate_file).unwrap();
+        assert_eq!(d_ext, file_digest(&external).unwrap());
+        assert_eq!(d_cand, file_digest(&candidate_file).unwrap());
+        assert_eq!(cache.entries.len(), 1);
+        cache.save().unwrap();
+        assert!(!store.file(LEGACY_DIGEST_CACHE_FILE).exists());
+        assert!(store.file(DIGEST_CACHE_FILE).is_file());
+
+        let mut reloaded = DigestCache::new(&store);
+        assert_eq!(reloaded.entries.len(), 1);
+        assert_eq!(reloaded.digest(&external).unwrap(), d_ext);
+        assert!(!reloaded.dirty);
+    }
 }

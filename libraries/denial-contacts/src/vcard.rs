@@ -75,6 +75,12 @@ pub fn split_cards(text: &str) -> Vec<Vec<String>> {
 
 /// Parses one raw card block (lines between BEGIN:VCARD and END:VCARD).
 pub fn parse_block(lines: &[String]) -> Option<Contact> {
+    Some(parse_draft(lines)).filter(|contact| !contact.name.is_empty())
+}
+
+/// Parses one raw card block for a contact that is yet to be saved: its name
+/// is empty when the card has none.
+pub fn parse_draft(lines: &[String]) -> Contact {
     let mut card = Card::default();
     for line in lines {
         if let Some(property) = Property::parse(line) {
@@ -136,7 +142,7 @@ pub fn block_uid(lines: &[String]) -> Option<String> {
 }
 
 /// Updates an existing card's lines with `contact`, keeping its version,
-/// untouched `N` / `PHOTO`, and all unmanaged properties (such as `ADR`,
+/// untouched `N` / `CLASS` / `PHOTO`, and all unmanaged properties (such as `ADR`,
 /// `URL`, `X-*`). Passing `&[]` builds a fresh vCard 3.0.
 pub fn update_block(existing: &[String], contact: &Contact) -> Vec<String> {
     let old = (!existing.is_empty())
@@ -154,6 +160,7 @@ pub fn update_block(existing: &[String], contact: &Contact) -> Vec<String> {
 
     let name = contact.name.trim();
     let name_changed = old.as_ref().is_none_or(|old| old.name != name);
+    let class_changed = parse_draft(existing).private != contact.private;
     let photo_unchanged = old.as_ref().is_some_and(|old| old.photo == contact.photo);
     let has_n = existing
         .iter()
@@ -167,6 +174,7 @@ pub fn update_block(existing: &[String], contact: &Contact) -> Vec<String> {
         let drop = match prop.name.as_str() {
             "VERSION" | "UID" | "FN" | "TEL" | "EMAIL" | "ORG" | "BDAY" | "NOTE" | "REV" => true,
             "N" => name_changed,
+            "CLASS" => class_changed,
             "PHOTO" => !photo_unchanged,
             _ => false,
         };
@@ -237,6 +245,9 @@ pub fn update_block(existing: &[String], contact: &Contact) -> Vec<String> {
         .filter(|s| !s.is_empty())
     {
         out.push(format!("NOTE:{}", escape_text(note)));
+    }
+    if class_changed && contact.private {
+        out.push("CLASS:PRIVATE".to_owned());
     }
     if !photo_unchanged && let Some(bytes) = contact.photo.as_deref().filter(|b| !b.is_empty()) {
         let encoded = BASE64.encode(bytes);
@@ -545,6 +556,7 @@ struct Card {
     organization: Option<String>,
     birthday: Option<String>,
     note: Option<String>,
+    private: bool,
     photo: Option<Vec<u8>>,
 }
 
@@ -612,12 +624,17 @@ impl Card {
                 let note = unescape(property.value).trim().to_owned();
                 self.note = (!note.is_empty()).then_some(note);
             }
+            "CLASS" => {
+                let class = property.value.trim();
+                self.private = class.eq_ignore_ascii_case("PRIVATE")
+                    || class.eq_ignore_ascii_case("CONFIDENTIAL");
+            }
             "PHOTO" if self.photo.is_none() => self.photo = photo(&property),
             _ => {}
         }
     }
 
-    fn finish(self) -> Option<Contact> {
+    fn finish(self) -> Contact {
         let name = if self.full_name.is_empty() {
             // Prefixes, given, additional, family, suffixes.
             [3, 1, 2, 0, 4]
@@ -629,7 +646,7 @@ impl Card {
         } else {
             self.full_name
         };
-        (!name.is_empty()).then_some(Contact {
+        Contact {
             uid: self.uid,
             name,
             phones: self.phones,
@@ -637,10 +654,11 @@ impl Card {
             organization: self.organization,
             birthday: self.birthday,
             note: self.note,
+            private: self.private,
             photo: self.photo,
             source: None,
             sim: None,
-        })
+        }
     }
 }
 
@@ -845,6 +863,7 @@ mod tests {
             organization: Some("Café Lumière".into()),
             birthday: Some("--0514".into()),
             note: Some(long_note.clone()),
+            private: false,
             photo: None,
             source: None,
             sim: None,

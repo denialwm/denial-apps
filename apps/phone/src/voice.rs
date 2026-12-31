@@ -3,6 +3,8 @@
 //! moves it to the loudspeaker. See
 //! Phonewave's services/modem/dmail/DESIGN.md and services/audio/callaudio.
 
+use std::collections::HashMap;
+
 use zbus::proxy;
 
 /// Id, number (empty when withheld), direction (`in` or `out`), state, and
@@ -12,6 +14,8 @@ pub type CallRow = (u8, String, String, String, i64);
 /// `out`), outcome (answered, missed, declined, unanswered), and the Unix
 /// times it started, connected (0 if it never did) and ended.
 pub type LoggedCall = (u64, String, String, String, i64, i64, i64);
+/// A logged call's id and the slot of the SIM it was on, 0 where unknown.
+pub type LoggedSlot = (u64, u8);
 
 #[proxy(
     interface = "org.dmail.Voice1",
@@ -24,8 +28,16 @@ pub trait Voice1 {
     #[zbus(property)]
     fn calls(&self) -> zbus::Result<Vec<CallRow>>;
 
+    /// The slot of the SIM each call is on, by the call's id. Announced
+    /// before Calls.
+    #[zbus(property)]
+    fn call_slots(&self) -> zbus::Result<HashMap<u8, u8>>;
+
     /// Returns the new call's id. A number is digits, +, * and #.
     fn dial(&self, number: &str) -> zbus::Result<u8>;
+
+    /// Dial on the SIM in `slot`, never on another one.
+    fn dial_from(&self, slot: u8, number: &str) -> zbus::Result<u8>;
 
     fn answer(&self, id: u8) -> zbus::Result<()>;
 
@@ -45,6 +57,10 @@ pub trait Voice1 {
     /// Up to `limit` logged calls with ids below `before` (0 for the newest),
     /// newest first.
     fn list_call_log(&self, before: u64, limit: u32) -> zbus::Result<Vec<LoggedCall>>;
+
+    /// The SIM of each call ListCallLog has for the same arguments, in the
+    /// same order.
+    fn list_call_log_slots(&self, before: u64, limit: u32) -> zbus::Result<Vec<LoggedSlot>>;
 
     /// CallLogDeleted follows.
     fn delete_logged_call(&self, id: u64) -> zbus::Result<()>;

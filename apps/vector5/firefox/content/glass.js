@@ -7,7 +7,8 @@
  * Denial's window, whose blur does not reach this one: the page is blurred
  * here, right under it, as it is drawn, so that what moves goes on moving.
  *
- * In: {cmd: "glass", name, pane: {x, y, width, height, radius, blur, shown}},
+ * In: {cmd: "glass", name, pane: {x, y, width, height, radius, blur, dark,
+ *     shadow, shadowY, shadowBlur, shown}},
  *     without a pane once it is gone; {cmd: "press", x, y} (a right click there
  *     that Denial's window got). All in the screen's pixels: Firefox rounds
  *     how many of them one of its own is, such as 1.1 to 1.09.
@@ -37,7 +38,16 @@ function setGlass(name, pane) {
   style.width = own(pane.width);
   style.height = own(pane.height);
   style.borderRadius = own(pane.radius);
-  style.backdropFilter = `blur(${own(pane.blur)})`;
+  const blur = `blur(${own(pane.blur)})`;
+  style.backdropFilter =
+    pane.dark === true
+      ? `${blur} saturate(1.9) brightness(0.6)`
+      : pane.dark === false
+        ? `${blur} saturate(1.5) brightness(1.06)`
+        : blur;
+  style.boxShadow = pane.shadow
+    ? `0 ${own(pane.shadowY)} ${own(pane.shadowBlur)} rgba(0, 0, 0, ${Math.min(1, pane.shadow * 1.3)})`
+    : "";
   style.opacity = pane.shown;
 }
 

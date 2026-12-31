@@ -31,6 +31,14 @@ pub fn keep_count(state: &ListState, count: usize) {
     }
 }
 
+/// [`keep_count`] for a list with a scroll bar: its items are about `height`
+/// tall, so the bar is right before the list has laid them all out.
+pub fn keep_count_of(state: &ListState, count: usize, height: f32) {
+    if state.item_count() != count {
+        state.reset_with_uniform_height(count, px(height));
+    }
+}
+
 /// Brings `state` to `count` items by adding or taking them at its end, so
 /// what is on screen stays: for a list that grows as its things are found.
 pub fn grow_count(state: &ListState, count: usize) {

@@ -65,12 +65,12 @@ The arc on the last photo turns while photos develop.
 
 ## Raw frames for tuning
 
-While `~/Pictures/Camera/raw` exists, every photo also keeps the raw frame
-the preview showed when the shutter was pressed, as braun keeps it:
-`<photo name>.raw`, packed RAW10 as the sensor sends it, and
-`<photo name>.txt` with the sensor, size, stride, Bayer order, black level,
-exposure, white balance gains, colour temperature and matrix. Remove the
-folder to stop.
+Enable "Save raw burst (tuning)" in Camera settings to keep the full captured
+sensor burst and metadata beside each photo in `~/Pictures/Camera/raw/`:
+`<photo name>.raw` (concatenated raw frames as the sensor sends them) and
+`<photo name>.txt` with the sensor, camera ID, size, stride, Bayer order, black
+and clip levels, rotation, pipeline, burst group layout, exposure, white
+balance gains, colour temperature, and matrix. Turn the toggle off to stop.
 
 ## Build
 

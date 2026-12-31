@@ -77,22 +77,35 @@ impl Calls {
 
     /// The question asked before `confirm` is done.
     pub(super) fn dialog(&self, confirm: &Confirm, cx: &mut Context<Self>) -> Div {
-        let asked = match confirm {
+        let delete = (Icon::Delete, tr("Delete"));
+        let (asked, action) = match confirm {
             Confirm::DeleteCall(_) => (
-                tr("Delete this call?").into(),
-                tr("It is removed from Recents on this phone.").into(),
+                (
+                    tr("Delete this call?").into(),
+                    tr("It is removed from Recents on this phone.").into(),
+                ),
+                delete,
             ),
             Confirm::DeleteContact { name, on_sim, .. } => (
-                fill("Delete {name}?", &[("name", name)]).into(),
-                if *on_sim {
-                    tr("It is removed from the SIM card.").into()
-                } else {
-                    tr("Its card is removed from your contacts on this phone.").into()
-                },
+                (
+                    fill("Delete {name}?", &[("name", name)]).into(),
+                    if *on_sim {
+                        tr("It is removed from the SIM card.").into()
+                    } else {
+                        tr("Its card is removed from your contacts on this phone.").into()
+                    },
+                ),
+                delete,
+            ),
+            Confirm::Import { count, .. } => (
+                (
+                    fill("Import {count} contacts?", &[("count", &count.to_string())]).into(),
+                    tr("Those you do not have yet are added to your contacts.").into(),
+                ),
+                (Icon::Plus, tr("Import")),
             ),
         };
         let confirm = confirm.clone();
-        let action = (Icon::Delete, tr("Delete"));
         self.question(asked, action, cx, move |this, window, cx| {
             this.confirmed(confirm.clone(), window, cx)
         })

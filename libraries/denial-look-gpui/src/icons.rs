@@ -114,9 +114,24 @@ pub enum Icon {
     ChevronDown,
     PictureInPicture,
     Microphone,
+    Flash,
+    FlashAuto,
+    FlashOff,
+    Torch,
+    Hdr,
+    Night,
+    Sliders,
+    Level,
+    Histogram,
+    Unlock,
+    Raw,
+    Play,
+    Stop,
+    Camera,
+    Aperture,
 }
 
-const ALL: [Icon; 107] = [
+const ALL: [Icon; 122] = [
     Icon::Accessibility,
     Icon::Airplane,
     Icon::Alert,
@@ -224,6 +239,21 @@ const ALL: [Icon; 107] = [
     Icon::ChevronDown,
     Icon::PictureInPicture,
     Icon::Microphone,
+    Icon::Flash,
+    Icon::FlashAuto,
+    Icon::FlashOff,
+    Icon::Torch,
+    Icon::Hdr,
+    Icon::Night,
+    Icon::Sliders,
+    Icon::Level,
+    Icon::Histogram,
+    Icon::Unlock,
+    Icon::Raw,
+    Icon::Play,
+    Icon::Stop,
+    Icon::Camera,
+    Icon::Aperture,
 ];
 
 impl Icon {
@@ -336,6 +366,21 @@ impl Icon {
             Icon::ChevronDown => "chevron-down",
             Icon::PictureInPicture => "picture-in-picture",
             Icon::Microphone => "microphone",
+            Icon::Flash => "flash",
+            Icon::FlashAuto => "flash-auto",
+            Icon::FlashOff => "flash-off",
+            Icon::Torch => "torch",
+            Icon::Hdr => "hdr",
+            Icon::Night => "night",
+            Icon::Sliders => "sliders",
+            Icon::Level => "level",
+            Icon::Histogram => "histogram",
+            Icon::Unlock => "unlock",
+            Icon::Raw => "raw",
+            Icon::Play => "play",
+            Icon::Stop => "stop",
+            Icon::Camera => "camera",
+            Icon::Aperture => "aperture",
         }
     }
 
@@ -583,11 +628,62 @@ impl Icon {
             Icon::Microphone => {
                 r#"<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0013 0M12 18v3"/>"#
             }
+            Icon::Flash => r#"<path d="M13 3L5.5 13H12l-1 8 7.5-10H12z"/>"#,
+            Icon::FlashAuto => {
+                r#"<path d="M11 3L4 12.5h5.5L8.5 21l6.5-9.5H9.5z"/><path stroke-width="1.8" d="M15 21l2.8-7.5L20.6 21M15.8 19.1h4"/>"#
+            }
+            Icon::FlashOff => {
+                r#"<path d="M10.5 6.3L13 3l-.7 5.5M15.6 11h2.9l-1.8 2.4M6.8 11.3L5.5 13H12l-1 8 2.8-3.7M3 3l18 18"/>"#
+            }
+            Icon::Torch => {
+                r#"<path d="M12 2.5v2M6.5 3.8l1.2 1.5M17.5 3.8l-1.2 1.5M7 8h10v2l-2 2.5V20a1.5 1.5 0 01-1.5 1.5h-3A1.5 1.5 0 019 20v-7.5L7 10zM12 15v1"/>"#
+            }
+            Icon::Hdr => {
+                r#"<path stroke-width="1.8" d="M2.5 7.5v9M7 7.5v9M2.5 12H7M10 7.5v9h1.5a3.5 4.5 0 000-9zM17.2 16.5v-9h2a2.2 2.2 0 010 4.4h-2M19.2 11.9l2 4.6"/>"#
+            }
+            Icon::Night => {
+                r#"<path d="M18 15.5A7.5 7.5 0 118.5 6a6.4 6.4 0 009.5 9.5z"/><path fill="black" stroke="none" d="M17 3.2l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/><circle cx="20.5" cy="10.2" r="1" fill="black" stroke="none"/>"#
+            }
+            Icon::Sliders => {
+                r#"<path d="M5.5 4v9M5.5 17v3M12 4v2.5M12 10.5v9.5M18.5 4v8M18.5 16v4"/><circle cx="5.5" cy="15" r="2"/><circle cx="12" cy="8.5" r="2"/><circle cx="18.5" cy="14" r="2"/>"#
+            }
+            Icon::Level => {
+                r#"<path d="M2.5 12H7M17 12h4.5M9.5 8.5a4.2 4.2 0 000 7M14.5 8.5a4.2 4.2 0 010 7"/><circle cx="12" cy="12" r="1.5" fill="black" stroke="none"/>"#
+            }
+            Icon::Histogram => {
+                r#"<path d="M3 19h18M4.5 19c1.5 0 2-7 3.8-7s2 3 3.4 3 2.2-9 4-9 2.3 13 3.8 13"/>"#
+            }
+            Icon::Unlock => {
+                r#"<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7.5a4 4 0 017.7-1.5"/>"#
+            }
+            Icon::Raw => {
+                r#"<path stroke-width="1.7" d="M2.2 16.5v-9h1.9a1.9 1.9 0 010 3.8H2.2M4.1 11.3L5.8 16.5M8.2 16.5L10.4 7.5l2.2 9M9 14.2h2.8M14.8 7.5l1.7 9 1.7-6 1.7 6 1.7-9"/>"#
+            }
+            Icon::Play => r#"<path d="M7.5 5.5v13l11-6.5z"/>"#,
+            Icon::Stop => r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#,
+            Icon::Camera => {
+                r#"<path d="M3 9a2 2 0 012-2h2.5L9 4.5h6L16.5 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><circle cx="12" cy="13.5" r="3.2"/>"#
+            }
+            Icon::Aperture => {
+                r#"<circle cx="12" cy="12" r="9"/><path stroke-width="1.6" d="M15.8 12L10.7 20.8M13.9 15.3H3.8M10.1 15.3L5 6.5M8.2 12L13.3 3.2M10.1 8.7h10.1M13.9 8.7L19 17.5"/>"#
+            }
         }
     }
 
     fn path(self) -> String {
         format!("icons/{}.svg", self.name())
+    }
+
+    /// The icon inside another SVG, `size` square at `x`, `y`, in `rgb`: for
+    /// a picture that GPUI does not paint, as a drag's.
+    pub fn in_svg(self, x: f32, y: f32, size: f32, rgb: u32) -> String {
+        let shapes = self
+            .shapes()
+            .replace("\"black\"", &format!("\"#{rgb:06x}\""));
+        let scale = size / 24.0;
+        format!(
+            r##"<g transform="translate({x} {y}) scale({scale})" fill="none" stroke="#{rgb:06x}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{shapes}</g>"##
+        )
     }
 }
 
@@ -629,5 +725,44 @@ impl AssetSource for Assets {
             .map(|icon| SharedString::from(icon.path()))
             .filter(|icon_path| icon_path.starts_with(path))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn all_icons_have_unique_names_and_valid_svg() {
+        let mut names = HashSet::new();
+        for icon in ALL {
+            let name = icon.name();
+            assert!(!name.is_empty(), "empty icon name for {icon:?}");
+            assert!(
+                name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
+                "non-kebab icon name: {name}"
+            );
+            assert!(names.insert(name), "duplicate icon name: {name}");
+
+            let bytes = Assets
+                .load(&icon.path())
+                .expect("asset load failed")
+                .expect("icon asset missing");
+            let svg = std::str::from_utf8(&bytes).expect("svg must be valid utf-8");
+            assert!(svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24""#));
+            assert!(svg.ends_with("</svg>"));
+
+            let embedded = icon.in_svg(0.0, 0.0, 24.0, 0xabcdef);
+            assert!(embedded.contains("#abcdef"));
+            assert!(
+                !embedded.contains("\"black\""),
+                "unreplaced black color in in_svg for {icon:?}"
+            );
+        }
+
+        let listed = Assets.list("icons/").expect("asset list failed");
+        assert_eq!(listed.len(), ALL.len());
     }
 }

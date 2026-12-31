@@ -426,7 +426,7 @@ impl Browser {
             .top_0()
             .left_0()
             .right_0()
-            .h(px(top + self.bar_height()))
+            .h(px(self.page_top()))
             .child(ground)
             .child(shape.absolute().inset_0())
             .child(self.tab_strip(cx))

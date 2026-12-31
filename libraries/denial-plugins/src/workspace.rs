@@ -2,14 +2,17 @@
 //! local plugins, Pub's resolution, discovery and the generated shell. A
 //! plan is never edited in place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use crate::available::Available;
 use crate::boundary;
-use crate::discovery::{Discovery, Runner, TypeId};
+use crate::discovery::{
+    Discovery, PackageDiscovery, Runner, TypeId, eligible_packages, merge_packages,
+    partition_by_package,
+};
 use crate::generator::Plan;
 use crate::graph::Graph;
 use crate::object;
@@ -376,10 +379,12 @@ impl Planner<'_> {
         }
         progress("Resolving packages with Pub");
         let flutter = display(request.flutter);
-        let mut arguments = request.flutter_arguments.to_vec();
-        arguments.push("pub".into());
-        arguments.push(if request.update { "upgrade" } else { "get" }.into());
-        util::run(&flutter, &arguments, Some(&app), None)?;
+        resolve_pub(
+            request.flutter,
+            request.flutter_arguments,
+            &app,
+            request.update,
+        )?;
         let graph = Graph::read(&app)?;
         boundary::validate(&graph)?;
         validate_sdk_constraints(
@@ -418,14 +423,18 @@ impl Planner<'_> {
         }
         let runner = Runner::new(request.runtime, request.flutter, store.file("cache"))?;
         let sdk_path = runner.sdk();
+        let script_identity = runner.identity()?;
+        let sdk_version = std::fs::read_to_string(sdk_path.join("version"))
+            .map_err(|error| Error::file(&sdk_path, &error))?;
+        let sdk_libraries = digests.tree(&sdk_path.join("lib"), &[])?;
         let discovery_key = content_key(&Value::Object(object! {
             "format" => 4,
-            "script" => runner.identity()?,
-            "packages" => package_digests,
-            "languages" => languages,
+            "script" => script_identity.clone(),
+            "packages" => package_digests.clone(),
+            "languages" => languages.clone(),
             "chains" => graph.chains.iter().map(|(name, chain)| (name.clone(), Value::from(chain.clone()))).collect::<Map>(),
-            "sdkVersion" => std::fs::read_to_string(sdk_path.join("version")).map_err(|error| Error::file(&sdk_path, &error))?,
-            "sdkLibraries" => digests.tree(&sdk_path.join("lib"), &[])?,
+            "sdkVersion" => sdk_version.clone(),
+            "sdkLibraries" => sdk_libraries.clone(),
         }));
         digests.save()?;
         let cached = store
@@ -438,15 +447,21 @@ impl Planner<'_> {
                 progress("Reusing checked plugin contributions");
                 discovery
             }
-            None => {
-                progress("Discovering typed plugin contributions");
-                let discovery = runner.discover(&graph, progress)?;
-                store.write(
-                    &format!("cache/discovery/{discovery_key}.json"),
-                    object! {"discovery" => discovery.to_json()},
-                )?;
-                discovery
-            }
+            None => discover_with_package_cache(
+                store,
+                &runner,
+                &graph,
+                &DiscoveryInputs {
+                    runtime: request.runtime,
+                    script_identity: &script_identity,
+                    sdk_version: &sdk_version,
+                    sdk_libraries: &sdk_libraries,
+                    package_digests: &package_digests,
+                    languages: &languages,
+                    discovery_key: &discovery_key,
+                },
+                progress,
+            )?,
         };
         for root in roots.keys() {
             if !discovery.plugins.contains(root) {
@@ -501,12 +516,7 @@ impl Planner<'_> {
         let lock = request
             .runtime
             .join("prebuilt/flutter-engine/SOURCE_LOCK.json");
-        let mut version_arguments = request.flutter_arguments.to_vec();
-        version_arguments.push("--version".into());
-        version_arguments.push("--machine".into());
-        let flutter_version: Value =
-            serde_json::from_str(&util::run(&flutter, &version_arguments, None, None)?)
-                .map_err(|error| Error::new(format!("Flutter did not say its version: {error}")))?;
+        let flutter_version = read_flutter_version(request.flutter, request.flutter_arguments)?;
         let unchanged = base
             .as_ref()
             .is_none_or(|base| same_composition(&selection, base));
@@ -595,4 +605,204 @@ fn validate_sdk_constraints(graph: &Graph, sdks: &[(&str, &Path)]) -> Result<()>
         }
     }
     Ok(())
+}
+
+/// Resolves the generated workspace's Pub graph. When not explicitly updating,
+/// invokes the SDK's `dart pub get --offline` directly (skipping the `flutter`
+/// CLI wrapper and network round-trips), falling back to online `flutter pub`
+/// whenever a dependency is not yet in the local pub cache.
+fn resolve_pub(
+    flutter: &Path,
+    flutter_arguments: &[String],
+    app: &Path,
+    update: bool,
+) -> Result<()> {
+    if !update && let Some(flutter_root) = flutter_sdk_root(flutter) {
+        let dart = flutter_root.join("bin/cache/dart-sdk/bin/dart");
+        if dart.is_file() {
+            let root_text = display(&flutter_root);
+            let args = vec!["pub".into(), "get".into(), "--offline".into()];
+            let env = [
+                ("FLUTTER_ROOT", root_text.as_str()),
+                ("PUB_ENVIRONMENT", "flutter_cli:get"),
+            ];
+            if util::run_env(&display(&dart), &args, Some(app), &env, None).is_ok()
+                && app.join(".dart_tool/package_config.json").is_file()
+                && app.join("pubspec.lock").is_file()
+            {
+                return Ok(());
+            }
+        }
+    }
+    let flutter = display(flutter);
+    let mut arguments = flutter_arguments.to_vec();
+    arguments.push("pub".into());
+    arguments.push(if update { "upgrade" } else { "get" }.into());
+    util::run(&flutter, &arguments, Some(app), None)?;
+    Ok(())
+}
+
+/// Reads the Flutter SDK version record directly from
+/// `bin/cache/flutter.version.json` when available, avoiding a `flutter
+/// --version --machine` subprocess on every apply.
+fn read_flutter_version(flutter: &Path, flutter_arguments: &[String]) -> Result<Value> {
+    if let Some(flutter_root) = flutter_sdk_root(flutter) {
+        let version_file = flutter_root.join("bin/cache/flutter.version.json");
+        if version_file.is_file()
+            && let Ok(map) = read_json_map(&version_file)
+            && text(&map, "frameworkRevision").is_some_and(|rev| !rev.is_empty())
+        {
+            return Ok(Value::Object(map));
+        }
+    }
+    let mut version_arguments = flutter_arguments.to_vec();
+    version_arguments.push("--version".into());
+    version_arguments.push("--machine".into());
+    serde_json::from_str(&util::run(
+        &display(flutter),
+        &version_arguments,
+        None,
+        None,
+    )?)
+    .map_err(|error| Error::new(format!("Flutter did not say its version: {error}")))
+}
+
+fn flutter_sdk_root(flutter: &Path) -> Option<PathBuf> {
+    let real = canonical(flutter).ok()?;
+    Some(real.parent()?.parent()?.to_path_buf())
+}
+
+struct DiscoveryInputs<'a> {
+    runtime: &'a Path,
+    script_identity: &'a str,
+    sdk_version: &'a str,
+    sdk_libraries: &'a str,
+    package_digests: &'a Map,
+    languages: &'a Map,
+    discovery_key: &'a str,
+}
+
+fn prebuilt_discovery_dirs(runtime: &Path) -> Vec<PathBuf> {
+    [
+        runtime
+            .parent()
+            .map(|parent| parent.join("jit-base/discovery-pkg")),
+        Some(runtime.join("jit-base/discovery-pkg")),
+        Some(PathBuf::from(
+            "/usr/lib/denial/plugin-build-kit/jit-base/discovery-pkg",
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|dir| dir.is_dir())
+    .collect()
+}
+
+/// Resolves typed plugin contributions using a per-package cache so toggling,
+/// removing, or reusing unchanged plugins avoids re-running Dart's analyzer.
+fn discover_with_package_cache(
+    store: &Store,
+    runner: &Runner,
+    graph: &Graph,
+    inputs: &DiscoveryInputs<'_>,
+    progress: &dyn Fn(&str),
+) -> Result<Discovery> {
+    let eligible = eligible_packages(graph)?;
+    let seed_dirs = prebuilt_discovery_dirs(inputs.runtime);
+    let mut pkg_keys = BTreeMap::new();
+    let mut parts: BTreeMap<String, PackageDiscovery> = BTreeMap::new();
+    let mut uncached = BTreeSet::new();
+
+    for name in &eligible {
+        let closure = graph.dependency_closure([name.clone()]);
+        let mut closure_digests = Map::new();
+        let mut closure_languages = Map::new();
+        for dep in &closure {
+            if let Some(digest) = inputs.package_digests.get(dep) {
+                closure_digests.insert(dep.clone(), digest.clone());
+            }
+            if let Some(language) = inputs.languages.get(dep) {
+                closure_languages.insert(dep.clone(), language.clone());
+            }
+        }
+        let pkg_key = content_key(&Value::Object(object! {
+            "format" => 1,
+            "package" => name.clone(),
+            "script" => inputs.script_identity,
+            "sdkVersion" => inputs.sdk_version,
+            "sdkLibraries" => inputs.sdk_libraries,
+            "packages" => closure_digests,
+            "languages" => closure_languages,
+        }));
+        let hit = store
+            .read(&format!("cache/discovery-pkg/{pkg_key}.json"))
+            .ok()
+            .and_then(|record| record.get("package").cloned())
+            .and_then(|value| PackageDiscovery::from_json(&value).ok())
+            .or_else(|| {
+                seed_dirs.iter().find_map(|dir| {
+                    let record = read_json_map(&dir.join(format!("{pkg_key}.json"))).ok()?;
+                    PackageDiscovery::from_json(record.get("package")?).ok()
+                })
+            });
+        pkg_keys.insert(name.clone(), pkg_key);
+        match hit {
+            Some(part) => {
+                parts.insert(name.clone(), part);
+            }
+            None => {
+                uncached.insert(name.clone());
+            }
+        }
+    }
+
+    if uncached.is_empty() {
+        progress("Reusing checked plugin contributions");
+    } else {
+        progress("Discovering typed plugin contributions");
+        let fresh = runner.discover_subset(graph, &uncached, progress)?;
+        for (name, part) in partition_by_package(&fresh, &uncached) {
+            if let Some(pkg_key) = pkg_keys.get(&name) {
+                let _ = store.write(
+                    &format!("cache/discovery-pkg/{pkg_key}.json"),
+                    object! {"package" => part.to_json()},
+                );
+            }
+            parts.insert(name, part);
+        }
+    }
+
+    let discovery = match merge_packages(&parts, graph.chains.clone()) {
+        Ok(merged) => merged,
+        Err(_) => {
+            progress("Discovering typed plugin contributions");
+            runner.discover(graph, progress)?
+        }
+    };
+    store.write(
+        &format!("cache/discovery/{}.json", inputs.discovery_key),
+        object! {"discovery" => discovery.to_json()},
+    )?;
+    Ok(discovery)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_cached_flutter_version_without_running_flutter() {
+        let dir = tempfile::tempdir().unwrap();
+        let flutter = dir.path().join("bin/flutter");
+        let version_file = dir.path().join("bin/cache/flutter.version.json");
+        std::fs::create_dir_all(version_file.parent().unwrap()).unwrap();
+        std::fs::write(&flutter, "#!/bin/sh\nexit 99\n").unwrap();
+        std::fs::write(
+            &version_file,
+            r#"{"frameworkRevision":"abc123","frameworkVersion":"3.50.3"}"#,
+        )
+        .unwrap();
+        let version = read_flutter_version(&flutter, &[]).unwrap();
+        assert_eq!(version["frameworkRevision"], "abc123");
+    }
 }

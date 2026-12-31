@@ -103,6 +103,7 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Remove bookmark", "移除书签"),
     ("Added to bookmarks", "已添加到书签"),
     ("Removed from bookmarks", "已从书签移除"),
+    ("Extract here", "解压到此处"),
     ("Copy path", "复制路径"),
     ("Path copied", "已复制路径"),
     ("Move to Trash", "移到回收站"),
@@ -156,6 +157,13 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Restored {count} items", "已还原 {count} 个项目"),
     ("Deleted {count} items", "已删除 {count} 个项目"),
     ("Trash emptied", "已清空回收站"),
+    ("Extracting", "正在解压"),
+    ("Extracted to {name}", "已解压到 {name}"),
+    ("Extracted {count} archives", "已解压 {count} 个压缩包"),
+    ("The archive has a password", "压缩包有密码"),
+    ("Not a readable archive", "无法读取此压缩包"),
+    ("Some files did not come out: {error}", "部分文件未能解压：{error}"),
+    ("Extracting needs bsdtar, from the package libarchive", "解压需要 libarchive 软件包中的 bsdtar"),
     ("{current} of {total}", "第 {current} 个，共 {total} 个"),
 ];
 

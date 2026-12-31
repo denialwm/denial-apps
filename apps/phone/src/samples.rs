@@ -160,6 +160,7 @@ pub fn contacts() -> Vec<Contact> {
             organization: None,
             birthday: None,
             note: None,
+            private: false,
             photo: None,
             source: None,
             sim: None,
@@ -178,6 +179,7 @@ pub fn calls(now: i64) -> Vec<Call> {
             direction,
             time: now - minutes * 60,
             talked,
+            slot: 0,
             sample: true,
         })
         .collect()

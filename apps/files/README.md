@@ -21,6 +21,10 @@ search and clipboard state intact across resizes:
     (arrows, `Enter`, `Backspace`/`Alt+Up`, `F2` rename, `Ctrl+C`/`X`/`V`,
     `Delete` trash, `Shift+Delete` permanent delete, `Ctrl+H` hidden files,
     `Ctrl+A` select all, `F5`/`Ctrl+R` refresh).
+  - A scroll bar at the list's right, also in a narrow window with a mouse:
+    drag it, or press beside it to go there.
+  - Files dragged onto a folder or Trash move there; dragged out of the
+    window, the app under the pointer takes them (`files/carried.rs`).
   - Toggleable right-hand Preview and Properties inspector showing decoded
     image previews, UTF-8 text/code previews, async recursive folder totals,
     permissions, and symlink targets.
@@ -46,6 +50,12 @@ search and clipboard state intact across resizes:
   and `grid_row`). The main screens are wrapped in a `.cached(...)` view, and
   active file transfers run in their own `Transfer` entity so progress ticks
   never redraw the file list underneath.
+- Copy and Cut put the files themselves on the clipboard, so another app
+  pastes the files. Copy path puts their paths there as text.
+- Extract here, on an archive (zip, 7z, rar, cpio, tar and its compressed
+  forms), takes it out into a new folder beside it, named as the archive
+  without its ending, with libarchive's `bsdtar` (`extract.rs`). An archive
+  with a password, or one that cannot be read, says so and leaves no folder.
 - Image thumbnails (PNG, JPEG, WebP, GIF, BMP, EXIF-oriented) are decoded once
   at up to 240 px on a dedicated worker thread and cached on disk in
   `~/.cache/denial-files/thumbnails`.

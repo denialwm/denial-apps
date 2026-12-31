@@ -11,6 +11,7 @@ mod sample_messages;
 mod samples;
 mod segments;
 mod session;
+mod sims;
 mod stage;
 mod voice;
 
@@ -119,6 +120,7 @@ fn forward(asked: Asked) {
             Asked::Keypad(number) => phone.open(number, &token).await,
             Asked::Messages => phone.open_messages("", &token).await,
             Asked::Conversation(peer) => phone.open_messages(peer, &token).await,
+            Asked::Cards(file) => phone.open_cards(file, &token).await,
         }
     });
     if let Err(error) = opened {

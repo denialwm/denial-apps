@@ -3,6 +3,7 @@
 //! watching, debounced recursive search, thumbnails, previews, keyboard
 //! shortcuts, and file transfer operations.
 
+mod carried;
 mod chrome;
 mod content;
 mod parts;
@@ -23,15 +24,16 @@ use denial_look::words::{fill, tr};
 use denial_look::{Look, SettingsWatch, Tween, decelerate, ease_out_cubic, motion};
 use denial_look_gpui::input::{Submitted, TextInput};
 use denial_look_gpui::motion::{ContentEnter, Indicator, Launch, Notice, Overlay, Reveal};
-use denial_look_gpui::{Icon, backing, color, glass_group, grid_rows, icon, keep_count, list_state, solid};
+use denial_look_gpui::{Icon, backing, color, glass_group, grid_rows, icon, keep_count_of, list_state, solid};
 use gpui::{
-    AnyElement, AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Entity,
-    FocusHandle, Focusable, Font, FontWeight, KeyboardInset, ListState, MouseButton,
+    AnyElement, AnyView, App, AsyncApp, Bounds, ClickEvent, ClipboardEntry, Context, Entity,
+    ExternalPaths, FocusHandle, Focusable, Font, FontWeight, KeyboardInset, ListState, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, RenderImage,
     ScrollHandle, SharedString, StyleRefinement, Subscription, Task, WeakEntity, Window,
     WindowVisibility, actions, canvas, div, point, prelude::*, px,
 };
 
+use crate::instance::OpenKind;
 use crate::model::{
     Entry, Location, Mount, Place, Preferences, SortField, ViewMode, VolumeInfo, breadcrumbs,
     expand_path, format_size, home_dir, mounts, shown_path, sort_indices, user_places, volume_info,
@@ -205,7 +207,8 @@ impl DropTarget {
     }
 }
 
-/// Active desktop drag of one or more files/folders to move into a drop target.
+/// Active desktop drag of one or more files/folders to move into a drop target,
+/// or into another app (`carried`).
 struct FileDrag {
     origin: Point<Pixels>,
     current: Point<Pixels>,
@@ -214,6 +217,8 @@ struct FileDrag {
     label: SharedString,
     glyph: Icon,
     hover: Option<DropTarget>,
+    /// The pointer is off the window with them.
+    outside: bool,
 }
 
 /// Active desktop pointer drag: either rubber-band selection on empty space or
@@ -283,7 +288,9 @@ pub struct Files {
     selected: HashSet<PathBuf>,
     focused_index: Option<usize>,
     selection_mode: bool,
-    pending_select: Option<PathBuf>,
+    pending_select: Vec<PathBuf>,
+    pending_inspect: bool,
+    last_click_path: Option<PathBuf>,
     item_bounds: Rc<RefCell<HashMap<PathBuf, Bounds<Pixels>>>>,
     drop_targets: DropTargets,
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -354,7 +361,7 @@ impl Focusable for Files {
 }
 
 impl Files {
-    pub fn new(initial: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(initial: OpenKind, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let look = Look::load();
         let font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
         let prefs = Preferences::load();
@@ -407,14 +414,8 @@ impl Files {
             }
         }));
 
-        let (start_folder, pending_select) = match initial {
-            Some(path) if path.is_dir() => (path, None),
-            Some(path) if path.parent().is_some_and(Path::is_dir) => {
-                let parent = path.parent().unwrap().to_path_buf();
-                (parent, Some(path))
-            }
-            _ => (home.clone(), None),
-        };
+        let (start_folder, pending_select, pending_inspect) =
+            resolve_open_target(initial, &home).unwrap_or_else(|| (home.clone(), Vec::new(), false));
 
         let (thumb_tx, thumb_rx) = thumbs::spawn();
         let viewport = window.viewport_size();
@@ -479,6 +480,8 @@ impl Files {
             focused_index: None,
             selection_mode: false,
             pending_select,
+            pending_inspect,
+            last_click_path: None,
             item_bounds: Rc::new(RefCell::new(HashMap::new())),
             drop_targets: Rc::new(RefCell::new(Vec::new())),
             viewport_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -700,17 +703,110 @@ impl Files {
             || self.sheet_input.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    pub fn open_external_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if path.is_dir() {
-            self.navigate(Location::Folder(path), cx);
-        } else if let Some(parent) = path.parent() {
-            self.pending_select = Some(path.clone());
-            self.navigate(Location::Folder(parent.to_path_buf()), cx);
+    pub fn open_external(
+        &mut self,
+        kind: OpenKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu.close_with(100, &self.look);
+        if self.sheet.is_open() {
+            self.sheet.close(&self.look);
+            self.sheet_error = None;
         }
+        self.editing_path = false;
+        self.last_click_path = None;
+        window.focus(&self.focus_handle, cx);
+
+        let Some((folder, targets, inspect)) = resolve_open_target(kind, &self.home) else {
+            cx.notify();
+            return;
+        };
+
         if !self.wide {
             self.mobile_tab = MobileTab::Files;
             self.tab_indicator.set(MobileTab::Files.index(), Instant::now());
         }
+
+        let target_location = Location::Folder(folder);
+        if self.location == target_location && !self.searching {
+            if targets.is_empty() {
+                cx.notify();
+                return;
+            }
+            let all_loaded = targets
+                .iter()
+                .all(|target| self.entries.iter().any(|entry| entry.path == *target));
+            if all_loaded && self.apply_selection_and_reveal(&targets, inspect, cx) {
+                cx.notify();
+            } else {
+                // Reload first so a newly downloaded or created file is picked up
+                // and then selected, focused, and scrolled into view.
+                self.pending_select = targets;
+                self.pending_inspect = inspect;
+                self.load_location(true, cx);
+            }
+            return;
+        }
+
+        self.pending_select = targets;
+        self.pending_inspect = inspect;
+        self.navigate(target_location, cx);
+    }
+
+    fn reveal_shown_index(&self, shown_ix: usize) {
+        let has_mobile_crumbs =
+            !self.wide && !self.searching && matches!(self.location, Location::Folder(_));
+        let extra = usize::from(has_mobile_crumbs);
+        match self.prefs.view_mode {
+            ViewMode::List => self.list_state.scroll_to_reveal_item(shown_ix + extra),
+            ViewMode::Grid => {
+                let row = shown_ix / self.grid_columns.max(2);
+                self.grid_state.scroll_to_reveal_item(row + extra);
+            }
+        }
+    }
+
+    fn apply_selection_and_reveal(
+        &mut self,
+        targets: &[PathBuf],
+        inspect: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut matched: Vec<Entry> = Vec::new();
+        for target in targets {
+            if let Some(entry) = self.entries.iter().find(|entry| entry.path == *target) {
+                matched.push(entry.clone());
+            }
+        }
+        if matched.is_empty() {
+            return false;
+        }
+        // If another app explicitly asks to reveal a hidden file, show hidden
+        // entries so the target is visible and can be focused.
+        if !self.prefs.show_hidden && matched.iter().any(|entry| entry.hidden) {
+            self.prefs.show_hidden = true;
+            self.restock(false);
+        }
+        self.selected.clear();
+        for entry in &matched {
+            self.selected.insert(entry.path.clone());
+        }
+        let first = matched[0].clone();
+        self.focused_index = self
+            .shown
+            .iter()
+            .position(|&ix| self.entries[ix].path == first.path);
+        if let Some(idx) = self.focused_index {
+            self.reveal_shown_index(idx);
+        }
+        self.restock_status();
+        if inspect {
+            self.inspect_entry(first, cx);
+        } else if self.inspector_reveal.is_shown() {
+            self.load_preview(first, cx);
+        }
+        true
     }
 
     pub(super) fn active_place_index(&self) -> Option<usize> {
@@ -839,6 +935,7 @@ impl Files {
         self.editing_path = false;
         self.selected.clear();
         self.focused_index = None;
+        self.last_click_path = None;
         self.selection_mode = false;
         self.sync_selection_chrome();
         if was_special_top {
@@ -958,20 +1055,27 @@ impl Files {
                         {
                             view.banner_enter.rise(&view.look);
                         }
-                        if let Some(pending) = view.pending_select.take()
-                            && view.entries.iter().any(|e| e.path == pending)
+                        let pending = std::mem::take(&mut view.pending_select);
+                        let inspect = std::mem::take(&mut view.pending_inspect);
+                        if !pending.is_empty()
+                            && view.apply_selection_and_reveal(&pending, inspect, cx)
                         {
-                            view.selected.clear();
-                            view.selected.insert(pending.clone());
-                            view.focused_index = view
-                                .shown
-                                .iter()
-                                .position(|&ix| view.entries[ix].path == pending);
-                            view.restock_status();
+                            // Selection, focus, scroll reveal and status updated.
                         } else {
                             let existing: HashSet<&PathBuf> =
                                 view.entries.iter().map(|e| &e.path).collect();
                             view.selected.retain(|p| existing.contains(p));
+                            let focus_valid = view
+                                .focused_index
+                                .and_then(|idx| view.shown.get(idx))
+                                .and_then(|&entry_ix| view.entries.get(entry_ix))
+                                .is_some_and(|entry| view.selected.contains(&entry.path));
+                            if !focus_valid {
+                                view.focused_index = view
+                                    .shown
+                                    .iter()
+                                    .position(|&ix| view.selected.contains(&view.entries[ix].path));
+                            }
                             view.restock_status();
                         }
                     }
@@ -1076,12 +1180,16 @@ impl Files {
         let extra = usize::from(has_mobile_crumbs);
         let list_count = count + extra;
         let grid_count = grid_rows(count, self.grid_columns.max(2)) + extra;
+        let list_height = self.list_row_height();
+        let grid_height = self.grid_row_height();
         if reset_scroll {
-            self.list_state.reset(list_count);
-            self.grid_state.reset(grid_count);
+            self.list_state
+                .reset_with_uniform_height(list_count, px(list_height));
+            self.grid_state
+                .reset_with_uniform_height(grid_count, px(grid_height));
         } else {
-            keep_count(&self.list_state, list_count);
-            keep_count(&self.grid_state, grid_count);
+            keep_count_of(&self.list_state, list_count, list_height);
+            keep_count_of(&self.grid_state, grid_count, grid_height);
         }
     }
 
@@ -1283,8 +1391,9 @@ impl Files {
         self.context_menu.close_with(100, &self.look);
         window.focus(&self.focus_handle, cx);
         let touch = matches!(event, ClickEvent::Touch(_));
-        if self.wide && !touch && !self.selection_mode {
+        if !touch && !self.selection_mode {
             let mods = event.modifiers();
+            let same_entry = self.last_click_path.as_deref() == Some(entry.path.as_path());
             if mods.control {
                 if !self.selected.remove(&entry.path) {
                     self.selected.insert(entry.path.clone());
@@ -1314,9 +1423,11 @@ impl Files {
             if self.inspector_reveal.is_shown() {
                 self.load_preview(entry.clone(), cx);
             }
-            if event.click_count() >= 2 && !mods.control && !mods.shift {
+            if event.click_count() >= 2 && same_entry && !mods.control && !mods.shift {
+                self.last_click_path = None;
                 self.open_entry(entry, window, cx);
             } else {
+                self.last_click_path = Some(entry.path.clone());
                 cx.notify();
             }
         } else if self.selection_mode {
@@ -1387,12 +1498,17 @@ impl Files {
     ) {
         window.focus(&self.focus_handle, cx);
         self.drag = None;
+        self.last_click_path = None;
         if !self.selected.contains(&entry.path) {
             self.selected.clear();
             self.selected.insert(entry.path.clone());
+            self.focused_index = self
+                .active_shown()
+                .iter()
+                .position(|&ix| self.active_entries()[ix].path == entry.path);
             self.restock_status();
         }
-        if self.wide
+        if (self.wide || self.status_top == 0.0)
             && let Some(pos) = position
         {
             self.sheet.close(&self.look);
@@ -1417,11 +1533,13 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.wide || self.sheet.is_open() || self.transfer.is_some() {
+        if (!self.wide && self.status_top > 0.0) || self.sheet.is_open() || self.transfer.is_some()
+        {
             return;
         }
         window.focus(&self.focus_handle, cx);
         self.drag = None;
+        self.last_click_path = None;
         self.context_menu.open_with(
             ContextMenu {
                 position,
@@ -1457,6 +1575,7 @@ impl Files {
     pub(super) fn clear_selection(&mut self, cx: &mut Context<Self>) {
         let was_sel = self.selection_mode;
         self.selected.clear();
+        self.last_click_path = None;
         self.selection_mode = false;
         self.sync_selection_chrome();
         if was_sel {
@@ -1739,14 +1858,10 @@ impl Files {
             FileClipboard::Copy(_) => fill("Copied {count} items", &[("count", &count.to_string())]),
             FileClipboard::Cut(_) => fill("Ready to move {count} items", &[("count", &count.to_string())]),
         };
-        // Also put the paths as plain text on the system clipboard.
-        let joined = clip
-            .paths()
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        cx.write_to_clipboard(ClipboardItem::new_string(joined));
+        // Other apps paste the files themselves. There is no text beside
+        // them, which some would paste instead: "Copy path" is for that.
+        let files = ExternalPaths(clip.paths().iter().cloned().collect());
+        cx.write_to_clipboard(ClipboardEntry::ExternalPaths(files).into());
         let had_clip = self.clipboard.is_some();
         let was_sel = self.selection_mode;
         self.clipboard = Some(clip);
@@ -1849,7 +1964,8 @@ impl Files {
         cx.subscribe(&entity, |this, _, done: &TransferDone, cx| {
             this.transfer = None;
             if let Some(first) = done.outcome.created.first() {
-                this.pending_select = Some(first.clone());
+                this.pending_select = vec![first.clone()];
+                this.pending_inspect = false;
             }
             if done.kind == TransferKind::Delete || done.kind == TransferKind::Trash {
                 this.selected.clear();
@@ -1950,7 +2066,8 @@ impl Files {
                 };
                 match ops::create_folder(&folder, &text) {
                     Ok(created) => {
-                        self.pending_select = Some(created);
+                        self.pending_select = vec![created];
+                        self.pending_inspect = false;
                         self.close_sheet(window, cx);
                         self.reload(cx);
                     }
@@ -1966,7 +2083,8 @@ impl Files {
                 };
                 match ops::create_file(&folder, &text) {
                     Ok(created) => {
-                        self.pending_select = Some(created);
+                        self.pending_select = vec![created];
+                        self.pending_inspect = false;
                         self.close_sheet(window, cx);
                         self.reload(cx);
                     }
@@ -1978,7 +2096,8 @@ impl Files {
             }
             Sheet::Rename(entry) => match ops::rename_entry(&entry.path, &text) {
                 Ok(renamed) => {
-                    self.pending_select = Some(renamed);
+                    self.pending_select = vec![renamed];
+                    self.pending_inspect = false;
                     self.close_sheet(window, cx);
                     self.reload(cx);
                 }
@@ -2060,7 +2179,7 @@ impl Files {
         if self.selection_mode {
             return self.clear_selection(cx);
         }
-        if !self.selected.is_empty() && self.wide {
+        if !self.selected.is_empty() {
             return self.clear_selection(cx);
         }
         if !self.wide {
@@ -2102,13 +2221,7 @@ impl Files {
         self.selected.insert(entry.path.clone());
         self.restock_status();
         // Keep focused row/tile scrolled into view.
-        match self.prefs.view_mode {
-            ViewMode::List => self.list_state.scroll_to_reveal_item(next),
-            ViewMode::Grid => {
-                let row = next / self.grid_columns.max(2);
-                self.grid_state.scroll_to_reveal_item(row);
-            }
-        }
+        self.reveal_shown_index(next);
         if self.inspector_reveal.is_shown() {
             self.load_preview(entry, cx);
         } else {
@@ -2203,6 +2316,7 @@ impl Files {
             label,
             glyph: entry.kind.icon(),
             hover: None,
+            outside: false,
         }));
     }
 
@@ -2255,7 +2369,7 @@ impl Files {
     fn on_window_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if event.pressed_button != Some(MouseButton::Left) {
@@ -2263,6 +2377,7 @@ impl Files {
             self.drag = None;
             return;
         }
+        self.carry_in(window);
         let Some(drag) = self.drag.as_mut() else {
             return;
         };
@@ -2308,7 +2423,11 @@ impl Files {
                         return;
                     }
                     file_drag.active = true;
+                    self.carry(window);
                 }
+                let Some(PointerDrag::Move(file_drag)) = &self.drag else {
+                    return;
+                };
                 let paths = file_drag.paths.clone();
                 let hit = self
                     .drop_targets
@@ -2399,10 +2518,10 @@ impl Files {
                         .border_color(color(look.accent, 0.78)),
                 )
             }
-            PointerDrag::Move(file_drag) if file_drag.active => {
-                let x = (f32::from(file_drag.current.x) + 14.0)
+            PointerDrag::Move(file_drag) if file_drag.active && !file_drag.outside => {
+                let x = (f32::from(file_drag.current.x) + carried::AWAY)
                     .min((self.viewport_width - 220.0).max(8.0));
-                let y = (f32::from(file_drag.current.y) + 14.0)
+                let y = (f32::from(file_drag.current.y) + carried::AWAY)
                     .min((self.viewport_height - 54.0).max(8.0));
                 let dest = file_drag.hover.as_ref().map(|target| {
                     let name = target.label(&self.home);
@@ -2477,13 +2596,14 @@ impl Files {
                             MouseButton::Left,
                             cx.listener(Self::on_viewport_mouse_down),
                         )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        .on_aux_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                            if let ClickEvent::Mouse(mouse) = event
+                                && mouse.up.button == MouseButton::Right
+                            {
                                 cx.stop_propagation();
-                                this.open_empty_menu(event.position, window, cx);
-                            }),
-                        )
+                                this.open_empty_menu(mouse.up.position, window, cx);
+                            }
+                        }))
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.finish_active_drag(cx) {
                                 return;
@@ -2530,7 +2650,8 @@ impl Files {
                                     now,
                                     cx,
                                 ))
-                        }),
+                        })
+                        .children(self.file_scroll_bar(0.0, 0.0)),
                 )
                 .child(self.desktop_status_bar(cx));
 
@@ -2628,6 +2749,12 @@ impl Files {
                 "tab-shown",
                 cx,
             ));
+            // A narrow window on a desktop: a phone's window reaches under
+            // its status bar.
+            if self.status_top == 0.0 && self.mobile_tab != MobileTab::Browse {
+                let bar = self.file_scroll_bar(self.mobile_screen_top(), self.mobile_list_bottom());
+                return div().size_full().relative().children(layers).children(bar);
+            }
         }
         div().size_full().relative().children(layers)
     }
@@ -2818,6 +2945,7 @@ impl gpui::Render for Files {
                 AnyView::from(self.screens.clone()).cached(StyleRefinement::default().size_full()),
             )
             .children(self.drag_overlay())
+            .child(Self::watch_carried(cx))
             .when(!self.wide, |root| root.child(self.mobile_top_group(now, cx)))
             .children(self.action_banner(now, cx))
             .children(self.mobile_tab_bar(width, now, cx))
@@ -2826,5 +2954,117 @@ impl gpui::Render for Files {
             .children(self.context_menu_overlay(now, cx))
             .children(self.modal_sheet_overlay(now, cx))
             .children(self.transfer.clone())
+    }
+}
+
+/// Makes an external path absolute, drops any trailing slash, and canonicalizes
+/// its parent folder without dereferencing the final component (so a symlinked
+/// file still matches the entry `read_directory` lists in its parent).
+fn normalize_external_path(path: PathBuf) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path
+    };
+    let Some(name) = abs.file_name().map(std::ffi::OsStr::to_os_string) else {
+        return std::fs::canonicalize(&abs).unwrap_or(abs);
+    };
+    let Some(parent) = abs.parent() else {
+        return abs;
+    };
+    let canon_parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    canon_parent.join(name)
+}
+
+/// Resolves an external open request into `(folder_to_open, items_to_focus, open_inspector)`.
+/// Returns `None` for `OpenKind::Activate` or empty/invalid requests.
+fn resolve_open_target(kind: OpenKind, _home: &Path) -> Option<(PathBuf, Vec<PathBuf>, bool)> {
+    match kind {
+        OpenKind::Activate => None,
+        OpenKind::OpenPath(path) => {
+            let path = normalize_external_path(path);
+            if path.is_dir() {
+                Some((path, Vec::new(), false))
+            } else if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+                Some((parent.to_path_buf(), vec![path], false))
+            } else {
+                None
+            }
+        }
+        OpenKind::ShowFolders(paths) => {
+            for raw in paths {
+                let path = normalize_external_path(raw);
+                if path.is_dir() {
+                    return Some((path, Vec::new(), false));
+                }
+                if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+                    return Some((parent.to_path_buf(), vec![path], false));
+                }
+            }
+            None
+        }
+        OpenKind::ShowItems(paths) => resolve_show_items(paths, false),
+        OpenKind::ShowItemProperties(paths) => resolve_show_items(paths, true),
+    }
+}
+
+fn resolve_show_items(paths: Vec<PathBuf>, inspect: bool) -> Option<(PathBuf, Vec<PathBuf>, bool)> {
+    let normalized: Vec<PathBuf> = paths.into_iter().map(normalize_external_path).collect();
+    let first = normalized.first()?;
+    if let Some(parent) = first.parent().filter(|p| p.is_dir()) {
+        let parent = parent.to_path_buf();
+        let targets: Vec<PathBuf> = normalized
+            .into_iter()
+            .filter(|p| p.parent() == Some(parent.as_path()))
+            .collect();
+        Some((parent, targets, inspect))
+    } else if first.is_dir() {
+        Some((first.clone(), Vec::new(), false))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn show_items_focuses_files_and_directories_inside_their_parent() {
+        let dir = std::env::temp_dir().join(format!("denial-files-test-{}", std::process::id()));
+        let sub = dir.join("nested");
+        let file = dir.join("note.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(&file, b"hi").unwrap();
+
+        let canon_dir = std::fs::canonicalize(&dir).unwrap();
+        let (folder, targets, inspect) =
+            resolve_open_target(OpenKind::ShowItems(vec![sub.clone()]), Path::new("/")).unwrap();
+        assert_eq!(folder, canon_dir);
+        assert_eq!(targets, vec![canon_dir.join("nested")]);
+        assert!(!inspect);
+
+        let (folder, targets, inspect) =
+            resolve_open_target(OpenKind::ShowItemProperties(vec![file.clone()]), Path::new("/"))
+                .unwrap();
+        assert_eq!(folder, canon_dir);
+        assert_eq!(targets, vec![canon_dir.join("note.txt")]);
+        assert!(inspect);
+
+        let (folder, targets, inspect) =
+            resolve_open_target(OpenKind::OpenPath(sub.clone()), Path::new("/")).unwrap();
+        assert_eq!(folder, canon_dir.join("nested"));
+        assert!(targets.is_empty());
+        assert!(!inspect);
+
+        let (folder, targets, _) =
+            resolve_open_target(OpenKind::OpenPath(file), Path::new("/")).unwrap();
+        assert_eq!(folder, canon_dir);
+        assert_eq!(targets, vec![canon_dir.join("note.txt")]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

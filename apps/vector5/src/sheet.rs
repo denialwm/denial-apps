@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use denial_look::mobile::{TOUCH, bottom_inset};
-use denial_look::{INSET, Look, PRESSED_FILL, Tween, decelerate, motion};
+use denial_look::{HOVER_FILL, INSET, Look, PRESSED_FILL, Tween, decelerate, motion};
 use denial_look_gpui::input::{Submitted, TextInput, press_anywhere};
 use denial_look_gpui::{
     Icon, color, control_fill, control_radius, icon, list_state, modal_island, modal_layer,
@@ -29,7 +29,8 @@ const PAD: f32 = 16.0;
 const ROW: f32 = TOUCH;
 /// A menu's.
 const MENU_ROW: f32 = 34.0;
-const MENU: f32 = 280.0;
+const SEPARATOR_ROW: f32 = 9.0;
+const MENU: f32 = 224.0;
 /// One in the middle.
 const DIALOG: f32 = 440.0;
 
@@ -127,10 +128,17 @@ impl Sheet {
         let menu = ask.buttons.is_empty() && ask.fields.is_empty() && ask.pick.is_none();
         self.place = if menu {
             self.motion = look.tween(menu::APPEAR);
-            Place::At(pointed)
+            Place::At(gpui::point(
+                px(f32::from(pointed.x).round()),
+                px(f32::from(pointed.y).round()),
+            ))
         } else {
             Place::Middle
         };
+    }
+
+    pub fn is_menu(&self) -> bool {
+        matches!(self.place, Place::At(_))
     }
 
     /// How high an option is: a pointer needs less of it than a finger.
@@ -142,10 +150,19 @@ impl Sheet {
         }
     }
 
+    /// How high one option is.
+    fn option_height(&self, option: &crate::engine::Choice) -> f32 {
+        if option.separator {
+            SEPARATOR_ROW
+        } else {
+            self.row()
+        }
+    }
+
     /// To the option after the one the arrow keys are on, or before it.
     fn step(&mut self, down: bool) {
         let options = &self.ask.options;
-        let can = |at: &usize| !options[*at].heading && !options[*at].disabled;
+        let can = |at: &usize| !options[*at].heading && !options[*at].separator && !options[*at].disabled;
         let chosen = |at: &usize| Some(options[*at].value) == self.chosen;
         let from = self
             .at
@@ -287,12 +304,13 @@ impl Browser {
         let up = sheet.up();
         let ask = &sheet.ask;
         let height = f32::from(window.viewport_size().height) - keyboard;
+        let is_menu = matches!(sheet.place, Place::At(_));
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .px(px(PAD))
-            .pt(px(PAD))
+            .gap(px(if is_menu { 6. } else { 12. }))
+            .when(!is_menu, |body| body.px(px(PAD)).pt(px(PAD)))
+            .when(is_menu, |body| body.px(px(10.)).pt(px(8.)).pb(px(6.)))
             .when(!ask.title.is_empty(), |body| {
                 body.child(
                     div()
@@ -325,17 +343,29 @@ impl Browser {
                     .child(div().flex_1().min_w_0().child(field.clone()))
             }));
         let list = (!ask.options.is_empty()).then(|| {
-            let tall = ask.options.len() as f32 * sheet.row();
-            div()
-                .h(px(tall.min(height * HEIGHT - 2.0 * TOUCH)))
-                .px(px(PAD - 8.0))
-                .child(
-                    list(
-                        sheet.options.clone(),
-                        cx.processor(|this, at, _, cx| this.option(at, cx)),
+            let tall: f32 = ask
+                .options
+                .iter()
+                .map(|option| sheet.option_height(option))
+                .sum();
+            let max_h = height * HEIGHT - 2.0 * TOUCH;
+            if is_menu && tall <= max_h {
+                div()
+                    .flex()
+                    .flex_col()
+                    .children((0..ask.options.len()).map(|at| self.option(at, cx)))
+            } else {
+                div()
+                    .h(px(tall.min(max_h)))
+                    .when(!is_menu, |el| el.px(px(PAD - 8.0)))
+                    .child(
+                        list(
+                            sheet.options.clone(),
+                            cx.processor(|this, at, _, cx| this.option(at, cx)),
+                        )
+                        .size_full(),
                     )
-                    .size_full(),
-                )
+            }
         });
         let check = ask.check.as_ref().map(|(label, _)| {
             let mark = div()
@@ -417,10 +447,14 @@ impl Browser {
             .opacity(up)
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .when(ask.is_plain(), |face| face.pt(px(8.)))
+            .when(!is_menu, |face| {
+                face.gap(px(8.)).when(ask.is_plain(), |face| face.pt(px(8.)))
+            })
+            .when(is_menu, |face| face.p(px(5.)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .when(!ask.is_plain(), |face| face.child(body))
             .children(
                 sheet
@@ -465,7 +499,7 @@ impl Browser {
                 anchored()
                     .position(at)
                     .snap_to_window_with_margin(px(INSET))
-                    .child(face.w(px(MENU)).pb(px(8.))),
+                    .child(face.w(px(MENU)).relative().top(px(-6.0 * (1.0 - up)))),
             ),
         }
         .into_any_element()
@@ -509,20 +543,35 @@ impl Browser {
             .child(say(label))
     }
 
-    fn option(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn option(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(sheet) = &self.sheet else {
             return div().into_any_element();
         };
         let Some(option) = sheet.ask.options.get(at) else {
             return div().into_any_element();
         };
+        if option.separator {
+            let sep = color(
+                self.look.palette.separator,
+                self.look.palette.separator_alpha,
+            );
+            return div()
+                .w_full()
+                .h(px(SEPARATOR_ROW))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .child(div().w_full().h(px(1.)).bg(sep))
+                .into_any_element();
+        }
+        let is_menu = matches!(sheet.place, Place::At(_));
         let row = div()
             .w_full()
             .h(px(sheet.row()))
             .flex()
             .items_center()
-            .gap(px(12.))
-            .px(px(12.));
+            .gap(px(if is_menu { 10. } else { 12. }))
+            .px(px(if is_menu { 10. } else { 12. }));
         if option.heading {
             return row
                 .items_end()
@@ -533,16 +582,35 @@ impl Browser {
                 .child(div().truncate().child(option.label.clone()))
                 .into_any_element();
         }
-        let foreground = self.look.palette.foreground;
+        let ink = if option.danger {
+            self.look.palette.error
+        } else {
+            self.look.palette.foreground
+        };
+        let hover_bg = if option.danger {
+            color(self.look.palette.error, 0.12)
+        } else {
+            color(self.look.palette.foreground, HOVER_FILL)
+        };
+        let icon_size = if is_menu { 16. } else { 20. };
+        let radius = if is_menu {
+            px((self.look.group_radius() - 6.0).max(6.0))
+        } else {
+            control_radius(&self.look)
+        };
         let chosen = sheet.chosen == Some(option.value);
         let direct = sheet.ask.buttons.is_empty();
         let value = option.value;
         row.id(("option", at))
-            .rounded(control_radius(&self.look))
+            .rounded(radius)
+            .text_color(solid(ink))
+            .when(is_menu, |row| {
+                row.text_size(px(13.5)).font_weight(FontWeight::MEDIUM)
+            })
             .children(
                 option
                     .icon
-                    .map(|glyph| icon(glyph, px(20.), solid(foreground))),
+                    .map(|glyph| icon(glyph, px(icon_size), solid(ink))),
             )
             .child(
                 div()
@@ -560,24 +628,30 @@ impl Browser {
                     .text_color(solid(self.look.palette.secondary))
                     .child(say(option.detail.clone()))
             }))
-            .children(chosen.then(|| icon(Icon::Read, px(20.), solid(self.look.accent_text))))
+            .children(chosen.then(|| icon(Icon::Read, px(icon_size), solid(self.look.accent_text))))
             .map(|row| {
                 if option.disabled {
                     return row.opacity(0.4);
                 }
-                self.hovers(row.cursor_pointer())
-                    .when(sheet.at == Some(at), |row| row.bg(color(foreground, HOVER)))
-                    .active(move |style| style.bg(color(foreground, PRESSED_FILL)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        if direct {
-                            return this.answer(None, Some(value), window, cx);
-                        }
-                        if let Some(sheet) = &mut this.sheet {
-                            sheet.chosen = Some(value);
-                            cx.notify();
-                        }
-                    }))
+                let row = if is_menu {
+                    row.cursor_pointer().hover(move |style| style.bg(hover_bg))
+                } else {
+                    self.hovers(row.cursor_pointer())
+                };
+                row.when(sheet.at == Some(at), |row| {
+                    row.bg(color(ink, if option.danger { 0.12 } else { HOVER }))
+                })
+                .active(move |style| style.bg(color(ink, PRESSED_FILL)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if direct {
+                        return this.answer(None, Some(value), window, cx);
+                    }
+                    if let Some(sheet) = &mut this.sheet {
+                        sheet.chosen = Some(value);
+                        cx.notify();
+                    }
+                }))
             })
             .into_any_element()
     }

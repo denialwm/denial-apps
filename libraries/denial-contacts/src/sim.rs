@@ -141,6 +141,7 @@ fn on_sim(id: u32, name: &str, number: &str) -> Contact {
         organization: None,
         birthday: None,
         note: None,
+        private: false,
         photo: None,
         source: None,
         sim: Some(id),

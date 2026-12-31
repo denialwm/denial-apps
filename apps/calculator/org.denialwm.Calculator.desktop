@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Comment=Calculator with a live result, parentheses and history
+Exec=/usr/lib/denial-apps/calculator
+Icon=org.denialwm.Calculator
+Terminal=false
+Categories=Utility;Calculator;
+Keywords=calculator;math;arithmetic;sum;percent;
+StartupNotify=true

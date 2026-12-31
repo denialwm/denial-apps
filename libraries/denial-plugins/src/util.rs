@@ -383,11 +383,30 @@ pub fn remove_tree(path: &Path) {
     if std::fs::remove_dir_all(path).is_ok() {
         return;
     }
-    let _ = Command::new("chmod")
-        .args(["-R", "u+rwX", "--"])
-        .arg(path)
-        .stderr(Stdio::null())
-        .status();
+    // Only add owner permissions to directories, never regular files:
+    // candidates can hardlink read-only files such as base_shell.dill from the
+    // shared cache, and making them writable would unseal active bundles.
+    fn make_dirs_writable(dir: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = std::fs::symlink_metadata(dir) else {
+            return;
+        };
+        if !meta.is_dir() {
+            return;
+        }
+        let mode = meta.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700));
+        }
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    make_dirs_writable(&entry.path());
+                }
+            }
+        }
+    }
+    make_dirs_writable(path);
     let _ = std::fs::remove_dir_all(path);
 }
 
@@ -414,6 +433,17 @@ pub fn run(
     directory: Option<&Path>,
     output: Option<&mut dyn FnMut(&str)>,
 ) -> Result<String> {
+    run_env(program, arguments, directory, &[], output)
+}
+
+/// [`run`] with extra environment variables for the child process.
+pub fn run_env(
+    program: &str,
+    arguments: &[String],
+    directory: Option<&Path>,
+    environment: &[(&str, &str)],
+    output: Option<&mut dyn FnMut(&str)>,
+) -> Result<String> {
     let mut command = Command::new(program);
     command
         .args(arguments)
@@ -421,6 +451,9 @@ pub fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (key, value) in environment {
+        command.env(key, value);
+    }
     if let Some(directory) = directory {
         command.current_dir(directory);
     }

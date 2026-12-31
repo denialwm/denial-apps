@@ -89,6 +89,14 @@ function edits(name) {
     document.commandDispatcher.getControllerForCommand(name)?.doCommand(name);
 }
 
+/** Copies the picture the menu is for, which Firefox keeps in mind itself. */
+function copyImage(page) {
+  // Straight to the page: a finger held on a picture does not focus it, and
+  // `edits` goes where the keyboard is.
+  page.getActor("Controllers").doCommand("cmd_copyImage");
+  notice("Copied");
+}
+
 /** What a right click offers where there is no link and no picture. */
 function plainChoices(browser, { onTextInput, onEditable }, said) {
   const choices = [];
@@ -162,42 +170,54 @@ async function held(browser, page, { context, ...data }) {
       ]);
     }
   }
+  const hasLinkChoices = choices.length > 0;
+  const mediaChoices = [];
   if (context.onVideo && pipEnabled()) {
-    choices.push([
+    mediaChoices.push([
       "Watch in Picture-in-Picture",
       "pip",
       () => togglePipForVideo(page, context.targetIdentifier),
     ]);
   }
-  // Pictures and films a script put together are the page's alone.
+  // Pictures and films a script put together are the page's alone, and have no
+  // address for others. A copy of the picture itself needs none.
   const hasMediaUrl = (onImage || video) && /^(https?|data):/.test(mediaURL);
+  const what = onImage ? "image" : "media";
   if (hasMediaUrl) {
-    const what = onImage ? "image" : "media";
-    choices.push(
+    mediaChoices.push(
       [`Open ${what} in new tab`, "image", () => openPage(mediaURL, "new")],
       [`Save ${what}`, "save", save(mediaURL, data.referrerInfo)]
     );
-    if (!mediaURL.startsWith("data:")) {
-      choices.push([`Copy ${what} link`, "copy", () => copy(mediaURL)]);
-    }
   }
+  if (context.onLoadedImage) {
+    mediaChoices.push(["Copy image", "copy", () => copyImage(page)]);
+  }
+  if (hasMediaUrl && !mediaURL.startsWith("data:")) {
+    mediaChoices.push([`Copy ${what} link`, "copy", () => copy(mediaURL)]);
+  }
+  if (hasLinkChoices && mediaChoices.length) {
+    choices.push("-");
+  }
+  choices.push(...mediaChoices);
   const { MOZ_SOURCE_MOUSE } = MouseEvent;
-  if (!choices.length && context.inputSource == MOZ_SOURCE_MOUSE) {
+  const fromMouse = context.inputSource == MOZ_SOURCE_MOUSE;
+  if (!choices.length && fromMouse) {
     const said = data.selectionInfo?.fullText?.trim();
     await offer(browser, {}, plainChoices(browser, context, said));
   } else if (choices.length) {
     const address = onLink ? linkURL : hasMediaUrl ? mediaURL : "";
-    const header = address
-      ? {
-          title:
-            (onLink && linkTextStr.trim()) ||
-            nameInside(address) ||
-            hostOf(address),
-          text: address.startsWith("data:")
-            ? ""
-            : shortAddress(address).slice(0, 300),
-        }
-      : {};
+    const header =
+      !fromMouse && address
+        ? {
+            title:
+              (onLink && linkTextStr.trim()) ||
+              nameInside(address) ||
+              hostOf(address),
+            text: address.startsWith("data:")
+              ? ""
+              : shortAddress(address).slice(0, 300),
+          }
+        : {};
     await offer(browser, header, choices);
   }
 }

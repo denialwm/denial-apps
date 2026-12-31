@@ -36,12 +36,14 @@ pub struct Call {
     pub time: i64,
     /// Seconds talked; 0 for one that was never answered.
     pub talked: u64,
+    /// The slot of the SIM it was on, 0 where unknown.
+    pub slot: u8,
     /// One of the made-up calls of `samples`.
     pub sample: bool,
 }
 
-/// A call of dmail's log as the app shows it.
-pub fn logged(row: LoggedCall) -> Call {
+/// A call of dmail's log, on the SIM in `slot`, as the app shows it.
+pub fn logged(row: LoggedCall, slot: u8) -> Call {
     let (id, number, direction, outcome, started, connected, ended) = row;
     let direction = match (direction.as_str(), outcome.as_str()) {
         ("out", _) => Direction::Outgoing,
@@ -56,6 +58,7 @@ pub fn logged(row: LoggedCall) -> Call {
         direction,
         time: started,
         talked: talked.max(0) as u64,
+        slot,
         sample: false,
     }
 }

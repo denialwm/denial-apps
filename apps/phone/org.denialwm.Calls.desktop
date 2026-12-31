@@ -2,7 +2,8 @@
 Type=Application
 Name=Phone
 Comment=Calls, messages and contacts for Denial phones
-Exec=/home/logix/.local/bin/phone
+Exec=/home/logix/.local/bin/phone %f
+MimeType=text/vcard;text/x-vcard;
 Icon=org.denialwm.Calls
 Terminal=false
 Categories=Network;Telephony;ContactManagement;

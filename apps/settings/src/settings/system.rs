@@ -240,6 +240,7 @@ impl Settings {
                     denial::put(document, "osk.predictionLanguages", json!(["en"]));
                     denial::put(document, "osk.activePredictionLanguage", json!(null));
                     denial::put(document, "osk.autocorrect", json!(true));
+                    denial::put(document, "osk.autoCapitals", json!(true));
                     denial::put(document, "osk.keyPopup", json!(true));
                     denial::put(document, "osk.resizeApps", json!(false));
                     denial::put(document, "osk.split", json!(true));

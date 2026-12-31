@@ -90,6 +90,7 @@ pub static CHINESE: &[(&str, &str)] = &[
         "联系人读取自 ~/.local/share/contacts 中的 vCard 文件。",
     ),
     ("SIM card", "SIM 卡"),
+    ("SIM {slot}", "SIM 卡 {slot}"),
     ("This phone", "这部手机"),
     ("Save to", "保存到"),
     (
@@ -159,6 +160,18 @@ pub static CHINESE: &[(&str, &str)] = &[
     ("Could not open file picker", "无法打开文件选择器"),
     ("Could not read photo", "无法读取照片"),
     ("Import contacts", "导入联系人"),
+    ("Hide from Android apps", "对 Android 应用隐藏"),
+    (
+        "Keeps this contact out of Droidloom",
+        "不让此联系人进入 Droidloom",
+    ),
+    ("Import", "导入"),
+    ("Import {count} contacts?", "导入 {count} 个联系人？"),
+    (
+        "Those you do not have yet are added to your contacts.",
+        "您还没有的联系人会添加到通讯录。",
+    ),
+    ("Could not read the contact", "无法读取联系人"),
     ("Export contacts", "导出联系人"),
     ("No new contacts found", "没有找到新联系人"),
     ("1 contact imported", "已导入 1 个联系人"),
@@ -296,7 +309,11 @@ pub static CHINESE: &[(&str, &str)] = &[
         "来自已屏蔽号码的信息保存在这里，不发通知。",
     ),
     ("Settings", "设置"),
-    ("SIM for messages", "用于信息的 SIM 卡"),
+    ("SIM for new conversations", "用于新对话的 SIM 卡"),
+    (
+        "A conversation keeps to the SIM of its last message",
+        "已有对话沿用上一条信息所用的 SIM 卡",
+    ),
     ("Delivery reports", "送达报告"),
     (
         "Ask the network to confirm each message arrived",

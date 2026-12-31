@@ -10,6 +10,8 @@ pub type ConversationRow = (String, String, i64, bool, u32);
 /// Id, outgoing, text, time and state: received; or sending, sent, failed,
 /// delivered, undelivered or expired.
 pub type MessageRow = (u64, bool, String, i64, String);
+/// A message's id and the slot of the SIM it went over, 0 where unknown.
+pub type MessageSlotRow = (u64, u8);
 /// A search hit: the peer, then the message as in `MessageRow`.
 pub type FoundRow = (String, u64, bool, String, i64, String);
 /// A message from a blocked sender: id, sender, text, time.
@@ -46,6 +48,22 @@ pub trait Messages1 {
     /// Stores the message as sending and returns its id; MessageChanged
     /// follows.
     fn send(&self, peer: &str, text: &str) -> zbus::Result<u64>;
+
+    /// The SIM of each message ListMessages has for the same arguments, in the
+    /// same order.
+    fn list_message_slots(
+        &self,
+        peer: &str,
+        before: i64,
+        limit: u32,
+    ) -> zbus::Result<Vec<MessageSlotRow>>;
+
+    /// Send on the SIM in `slot`, never on another one.
+    fn send_from(&self, slot: u8, peer: &str, text: &str) -> zbus::Result<u64>;
+
+    /// The slot Send would send to `peer` on: the SIM of the conversation's
+    /// last message, else the one for new conversations.
+    fn send_slot(&self, peer: &str) -> zbus::Result<u8>;
 
     /// ConversationRead follows.
     fn mark_read(&self, peer: &str) -> zbus::Result<()>;
@@ -113,11 +131,4 @@ pub trait Modem1 {
     /// `registered` sends.
     #[zbus(property)]
     fn state(&self) -> zbus::Result<String>;
-
-    /// The SIM for SMS and data, 1 or 2.
-    #[zbus(property)]
-    fn sim_slot(&self) -> zbus::Result<u8>;
-
-    /// Saved and applied at once.
-    fn set_sim_slot(&self, slot: u8) -> zbus::Result<()>;
 }

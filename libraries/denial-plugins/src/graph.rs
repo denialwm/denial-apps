@@ -1,7 +1,7 @@
 //! The runtime package graph Pub resolved for a plugin workspace. Pub owns
 //! resolution; this only walks what it wrote.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -138,6 +138,28 @@ impl Graph {
 
     pub fn package(&self, name: &str) -> Option<&Package> {
         self.packages.iter().find(|package| package.name == name)
+    }
+
+    /// All packages transitively reachable from `roots` (including `roots`).
+    pub fn dependency_closure(&self, roots: impl IntoIterator<Item = String>) -> BTreeSet<String> {
+        let mut visited = BTreeSet::new();
+        let mut queue: Vec<String> = roots.into_iter().collect();
+        let mut index = 0;
+        while index < queue.len() {
+            let name = queue[index].clone();
+            index += 1;
+            if !visited.insert(name.clone()) {
+                continue;
+            }
+            if let Some(package) = self.package(&name) {
+                for dep in package.dependencies() {
+                    if !visited.contains(&dep) {
+                        queue.push(dep);
+                    }
+                }
+            }
+        }
+        visited
     }
 
     /// The `package:` URI of the library at `path`.

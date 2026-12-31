@@ -15,13 +15,14 @@ mod recents;
 
 use denial_look::words::tr;
 use futures_lite::StreamExt;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use denial_contacts::sim::Sim;
-use denial_contacts::{Contact, Contacts, Watch, dialable, same_number};
+use denial_contacts::{Contact, Contacts, Watch, dialable, same_number, vcard};
 use denial_look::mobile::{
     GESTURE_INSET, GROUP_HEIGHT, ISLAND_GAP, KEYBOARD_GAP, ScrollAway, TAB_BAR, bottom_inset,
     content_bottom, content_top,
@@ -49,8 +50,9 @@ use crate::people::People;
 use crate::pieces::Pieces;
 use crate::samples;
 use crate::session;
+use crate::sims::Sims;
 use crate::stage::{Arrival, Keyboard, Layer, Motion, STILL};
-use crate::voice::{CallAudio1Proxy, CallRow, LoggedCall, Voice1Proxy};
+use crate::voice::{CallAudio1Proxy, CallRow, LoggedCall, LoggedSlot, Voice1Proxy};
 
 actions!(calls, [Back]);
 
@@ -152,6 +154,11 @@ enum Confirm {
         name: String,
         on_sim: bool,
     },
+    /// Adding the contacts of a vCard file, this many.
+    Import {
+        file: PathBuf,
+        count: usize,
+    },
 }
 
 /// What sits over the screen and dims the rest of it.
@@ -188,6 +195,8 @@ struct Live {
     listed: bool,
     /// Empty when the caller withheld it.
     number: String,
+    /// The slot of the SIM it is on, 0 until known.
+    slot: u8,
     incoming: bool,
     phase: Phase,
     muted: bool,
@@ -236,10 +245,12 @@ impl Live {
         Some(at.saturating_duration_since(now))
     }
 
-    /// Takes dmail's row for this call; whether the call ended.
-    fn follow(&mut self, row: &CallRow) -> bool {
+    /// Takes dmail's row for this call, and the SIM of each call; whether the
+    /// call ended.
+    fn follow(&mut self, row: &CallRow, slots: &HashMap<u8, u8>) -> bool {
         let (id, _, _, state, connected) = row;
         self.modem = Some(*id);
+        self.slot = slots.get(id).copied().unwrap_or(self.slot);
         self.listed = true;
         match state.as_str() {
             "active" | "held" => {
@@ -302,6 +313,10 @@ pub struct Calls {
     tab: Tab,
     /// The SIM's phone book, once dmail was asked.
     sim: Option<Sim>,
+    /// The SIMs to choose from.
+    sims: Rc<Sims>,
+    /// The slot picked on the keypad for the next call.
+    keypad_slot: Option<u8>,
     /// The contacts on the SIM; none without one that holds any.
     sim_contacts: Option<Vec<Contact>>,
     /// The call log, newest first: dmail's, with the samples while they are
@@ -318,6 +333,8 @@ pub struct Calls {
     picker_search: Entity<TextInput>,
     /// Active state of the New / Edit contact screen.
     editor: Option<ContactEditor>,
+    /// Droidloom is installed, which can give Android apps the contacts.
+    android: bool,
     /// The search bar and the menu button leave as Recents or Contacts
     /// scroll on, and come back as they scroll back.
     top_away: ScrollAway,
@@ -340,8 +357,9 @@ pub struct Calls {
     for_call: bool,
     /// dmail's Voice1, while dmail is reachable.
     voice: Option<Voice1Proxy<'static>>,
-    /// dmail's calls as last told.
+    /// dmail's calls as last told, and the SIM slot of each by its id.
     rows: Vec<CallRow>,
+    call_slots: HashMap<u8, u8>,
     /// dmail's id of the call last taken off the screen, while dmail still
     /// lists it.
     gone: Option<u8>,
@@ -368,6 +386,7 @@ pub struct Calls {
     picker_items: Vec<usize>,
     _contacts: Task<()>,
     _sim: Task<()>,
+    _sims: Task<()>,
     _settings: Task<()>,
     _haptics: Task<()>,
     _voice: Task<()>,
@@ -448,6 +467,7 @@ impl Calls {
             Asked::Nothing => (recents::tab_named(tab.name()), String::new()),
             Asked::Keypad(number) => (Screen::Keypad, keypad::keyable(number)),
             Asked::Messages | Asked::Conversation(_) => (Screen::Messages, String::new()),
+            Asked::Cards(_) => (Screen::Contacts, String::new()),
         };
         let focus_handle = cx.focus_handle();
         let messages = cx.new(|cx| {
@@ -467,8 +487,8 @@ impl Calls {
         subscriptions.push(cx.subscribe_in(&messages, window, Self::asked));
         if screen == Screen::Messages {
             messages.update(cx, |messages, cx| {
-                if let Asked::Conversation(peer) = asked {
-                    let peer = messages.peer_of(&peer);
+                if let Asked::Conversation(peer) = &asked {
+                    let peer = messages.peer_of(peer);
                     messages.open_peer(peer, window, cx);
                 }
                 messages.set_reading(!locked, cx);
@@ -490,7 +510,7 @@ impl Calls {
             to: 0.0,
             motion: look.tween(0),
         };
-        Self {
+        let mut calls = Self {
             tab_indicator: Indicator::new(screen.tab_index().unwrap_or(0), &look),
             look,
             font,
@@ -507,6 +527,8 @@ impl Calls {
             page: Page::default(),
             tab,
             sim: None,
+            sims: Rc::default(),
+            keypad_slot: None,
             sim_contacts: None,
             log,
             next_id: 0,
@@ -515,6 +537,7 @@ impl Calls {
             search,
             picker_search,
             editor: None,
+            android: Path::new("/usr/bin/droidloomctl").exists(),
             top_away: ScrollAway::default(),
             status_top,
             typed,
@@ -526,6 +549,7 @@ impl Calls {
             for_call: locked,
             voice: None,
             rows: Vec::new(),
+            call_slots: HashMap::new(),
             gone: None,
             overlay: None,
             notice: None,
@@ -545,6 +569,11 @@ impl Calls {
                     eprintln!("phone: following the SIM's contacts: {error}");
                 }
             }),
+            _sims: cx.spawn(async move |this, cx| {
+                if let Err(error) = Self::follow_sims(&this, cx).await {
+                    eprintln!("phone: following the SIMs: {error}");
+                }
+            }),
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
             _haptics,
             _voice: cx.spawn_in(window, async move |this, cx| {
@@ -556,7 +585,11 @@ impl Calls {
                 }
             }),
             _subscriptions: subscriptions,
+        };
+        if let Asked::Cards(file) = asked {
+            calls.show_cards(file.into(), window, cx);
         }
+        calls
     }
 
     /// The user's font, with colour emoji first among its fallbacks.
@@ -603,6 +636,28 @@ impl Calls {
         }
     }
 
+    /// Follows which SIMs there are to choose from.
+    async fn follow_sims(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> gpui::Result<()> {
+        let mut changes = pin!(Sims::follow().await?);
+        while let Some(sims) = changes.next().await {
+            this.update(cx, |view, cx| view.take_sims(sims, cx))?;
+        }
+        Ok(())
+    }
+
+    fn take_sims(&mut self, sims: Sims, cx: &mut Context<Self>) {
+        if *self.sims == sims {
+            return;
+        }
+        self.sims = Rc::new(sims);
+        // The one picked may have gone.
+        self.keypad_slot = None;
+        let sims = self.sims.clone();
+        self.messages
+            .update(cx, |messages, cx| messages.take_sims(sims, cx));
+        cx.notify();
+    }
+
     /// Takes Denial's look afresh whenever its settings change.
     async fn follow_settings(this: WeakEntity<Self>, cx: &mut AsyncApp) {
         let mut watch = match SettingsWatch::new() {
@@ -644,7 +699,7 @@ impl Calls {
             eprintln!("phone: dmail: {error}");
         }
         let _ = this.update_in(cx, |view, window, cx| {
-            view.take_calls(None, Vec::new(), window, cx)
+            view.take_calls(None, Vec::new(), HashMap::new(), window, cx)
         });
     }
 
@@ -664,15 +719,21 @@ impl Calls {
         loop {
             let read = async {
                 let rows = voice.inner().get_property::<Vec<CallRow>>("Calls").await?;
-                zbus::Result::Ok((rows, voice.list_call_log(0, LOG).await?))
+                let slots = voice.inner().get_property("CallSlots").await;
+                let log = voice.list_call_log(0, LOG).await?;
+                let log_slots = voice.list_call_log_slots(0, LOG).await;
+                zbus::Result::Ok((
+                    (rows, slots.unwrap_or_default()),
+                    (log, log_slots.unwrap_or_default()),
+                ))
             };
             let read = read.await;
             this.update_in(cx, |view, window, cx| match read {
-                Ok((rows, log)) => {
-                    view.take_log(log, cx);
-                    view.take_calls(Some(&voice), rows, window, cx)
+                Ok(((rows, slots), (log, log_slots))) => {
+                    view.take_log(log, log_slots, cx);
+                    view.take_calls(Some(&voice), rows, slots, window, cx)
                 }
-                Err(_) => view.take_calls(None, Vec::new(), window, cx),
+                Err(_) => view.take_calls(None, Vec::new(), HashMap::new(), window, cx),
             })?;
             if events.next().await.is_none() {
                 return Ok(());
@@ -735,11 +796,20 @@ impl Calls {
     }
 
     /// Takes dmail's call log, keeping the samples.
-    fn take_log(&mut self, logged: Vec<LoggedCall>, cx: &mut Context<Self>) {
+    fn take_log(
+        &mut self,
+        logged: Vec<LoggedCall>,
+        slots: Vec<LoggedSlot>,
+        cx: &mut Context<Self>,
+    ) {
+        let slots: HashMap<u64, u8> = slots.into_iter().collect();
+        let slot = |id| slots.get(&id).copied().unwrap_or(0);
         let samples = self.log.iter().filter(|call| call.sample).cloned();
-        let log = samples
-            .chain(logged.into_iter().map(data::logged))
-            .collect();
+        let logged = logged.into_iter().map(|row| {
+            let slot = slot(row.0);
+            data::logged(row, slot)
+        });
+        let log = samples.chain(logged).collect();
         self.set_log(log, cx);
     }
 
@@ -779,11 +849,13 @@ impl Calls {
         &mut self,
         voice: Option<&Voice1Proxy<'static>>,
         rows: Vec<CallRow>,
+        slots: HashMap<u8, u8>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.voice = voice.cloned();
         self.rows = rows;
+        self.call_slots = slots;
         self.follow_rows(window, cx);
         cx.notify();
     }
@@ -806,7 +878,7 @@ impl Calls {
             };
             let was_ringing = matches!(live.phase, Phase::Ringing);
             let ended = match row {
-                Some(row) => live.follow(row),
+                Some(row) => live.follow(row, &self.call_slots),
                 None => live.listed,
             };
             if ended {
@@ -830,7 +902,7 @@ impl Calls {
         let (id, number, direction, ..) = &row;
         self.ring(number.clone(), direction == "in", Some(*id), window, cx);
         if let Some(live) = self.live.as_mut() {
-            live.follow(&row);
+            live.follow(&row, &self.call_slots);
         }
         self.restart_clock(window, cx);
         window.activate_window();
@@ -917,9 +989,20 @@ impl Calls {
         self.next_id
     }
 
-    /// Places a call to `number`. One call at a time: while one runs, its
-    /// screen shows instead.
+    /// Places a call to `number` on the SIM for calls.
     fn dial(&mut self, number: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.dial_on(number, None, window, cx);
+    }
+
+    /// Places a call to `number` on the SIM in `slot`, or on the one for
+    /// calls. One call at a time: while one runs, its screen shows instead.
+    fn dial_on(
+        &mut self,
+        number: String,
+        slot: Option<u8>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.live.as_ref().is_some_and(|live| !live.ended()) {
             return self.open(Screen::Call, window, cx);
         }
@@ -932,11 +1015,16 @@ impl Calls {
         self.overlay = None;
         self.last_dialled = Some(number.clone());
         self.ring(number, false, None, window, cx);
-        let Some(id) = self.live.as_ref().map(|live| live.id) else {
+        let Some(live) = self.live.as_mut() else {
             return;
         };
+        live.slot = slot.unwrap_or(self.sims.call);
+        let id = live.id;
         cx.spawn_in(window, async move |this, cx| {
-            let dialled = voice.dial(&digits).await;
+            let dialled = match slot {
+                Some(slot) => voice.dial_from(slot, &digits).await,
+                None => voice.dial(&digits).await,
+            };
             this.update_in(cx, |view, window, cx| view.dialled(id, dialled, window, cx))
         })
         .detach();
@@ -1002,6 +1090,7 @@ impl Calls {
             modem,
             listed: false,
             number,
+            slot: 0,
             incoming,
             phase: Phase::Ringing,
             muted: false,
@@ -1389,7 +1478,56 @@ impl Calls {
             Asked::Keypad(number) => self.show_number(number, window, cx),
             Asked::Messages => self.open(Screen::Messages, window, cx),
             Asked::Conversation(peer) => self.show_conversation(&peer, window, cx),
+            Asked::Cards(file) => self.show_cards(file.into(), window, cx),
         }
+    }
+
+    /// Shows the contact of a vCard file, or a new one with what the card
+    /// says when it is not in the contacts. Asks whether to import the
+    /// contacts of a file with several.
+    fn show_cards(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let read = file.clone();
+            let cards = cx.background_spawn(async move { Contacts::read_file(&read) });
+            let cards = cards.await.unwrap_or_else(|error| {
+                eprintln!("phone: reading {}: {error}", file.display());
+                Vec::new()
+            });
+            let _ = this.update_in(cx, |view, window, cx| {
+                match <[_; 1]>::try_from(cards) {
+                    Ok([card]) => match view.contact_on(&card) {
+                        Some(key) => {
+                            view.overlay = None;
+                            view.open(Screen::Person(Who::Contact(key)), window, cx);
+                        }
+                        None => view.new_from_card(card, window, cx),
+                    },
+                    Err(cards) if cards.is_empty() => {
+                        view.note(tr("Could not read the contact"), cx)
+                    }
+                    Err(cards) => {
+                        view.open(Screen::Contacts, window, cx);
+                        let count = cards.len();
+                        view.show(Overlay::Confirm(Confirm::Import { file, count }), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The contact a raw vCard block is the card of, by key.
+    fn contact_on(&self, card: &[String]) -> Option<String> {
+        let card = vcard::parse_block(card)?;
+        let index = self.people.all().iter().position(|contact| {
+            if card.uid.is_some() {
+                contact.uid == card.uid
+            } else {
+                contact.name == card.name && contact.phones == card.phones
+            }
+        })?;
+        Some(self.people.key(index).to_owned())
     }
 
     /// Shows the conversation with `peer`, the conversations under it.
@@ -1517,6 +1655,7 @@ impl Calls {
         match confirm {
             Confirm::DeleteCall(id) => self.delete_call(id, cx),
             Confirm::DeleteContact { key, .. } => self.delete_contact(key, window, cx),
+            Confirm::Import { file, .. } => self.import_files(vec![file], cx),
         }
         cx.notify();
     }

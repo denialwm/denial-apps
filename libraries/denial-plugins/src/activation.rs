@@ -14,6 +14,11 @@ use crate::util::{self, Map, Result, canonical, display, fail, is_word, obj, tex
 
 /// deniald loads compositions that carry no engine of their own.
 pub const BUNDLE_CAPABILITY: &str = "pluginBundleV2";
+/// deniald can run `jit_release` plugin bundles carrying `kernel_blob.bin`.
+pub const JIT_BUNDLE_CAPABILITY: &str = "pluginBundleJitV1";
+/// deniald and its `jit_release` engine can load split `kernel_blob.list`
+/// bundles (`base_shell.dill` + `delta.dill`) without duplicating the base.
+pub const JIT_SPLIT_CAPABILITY: &str = "pluginBundleJitSplitV1";
 
 const LOG_IN_AGAIN: &str =
     "Log out and back into Denial once to finish the update. Your plugin choices are saved.";
@@ -60,6 +65,35 @@ impl Activation {
             return fail(LOG_IN_AGAIN);
         }
         Ok(())
+    }
+
+    /// Whether the running deniald accepts `jit_release` kernel bundles and
+    /// split `kernel_blob.list` (`base_shell.dill` + `delta.dill`) bundles,
+    /// queried in a single `denialctl` round trip.
+    pub fn jit_capabilities(&self) -> (bool, bool) {
+        let native = self.status();
+        if native.get("available") == Some(&Value::Bool(false)) {
+            return (false, false);
+        }
+        let caps = capabilities(&native);
+        let jit = caps
+            .iter()
+            .any(|capability| capability == JIT_BUNDLE_CAPABILITY);
+        let split = caps
+            .iter()
+            .any(|capability| capability == JIT_SPLIT_CAPABILITY);
+        (jit, split)
+    }
+
+    /// Whether the running deniald accepts `jit_release` kernel bundles.
+    pub fn supports_jit_bundles(&self) -> bool {
+        self.jit_capabilities().0
+    }
+
+    /// Whether the running deniald and `jit_release` engine support split
+    /// `kernel_blob.list` bundles (`base_shell.dill` + `delta.dill`).
+    pub fn supports_jit_split_bundles(&self) -> bool {
+        self.jit_capabilities().1
     }
 
     /// The candidate whose bundle `bundle` is in this manager's state.

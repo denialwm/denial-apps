@@ -2,7 +2,7 @@
 //! screen, what they show riding on the keyboard while it is up: picking one option, confirming what
 //! cannot be undone, and the passwords and names Wi-Fi asks for.
 
-use denial_look::words::fill;
+use denial_look::words::{fill, tr};
 
 use denial_look::mobile::TOUCH;
 use denial_look::{INSET, motion};
@@ -172,15 +172,23 @@ impl Settings {
                         cx,
                     ))
             }
-            Dialog::Pin { error } => {
-                let tries = super::cellular::tries(self.mobile.state.pin_retries);
+            Dialog::Pin { slot, error } => {
+                let state = &self.mobile.state;
+                let tries = super::cellular::tries(state.tries(*slot));
+                let title = match state.sims.len() {
+                    2.. => fill(
+                        "Unlock {slot}",
+                        &[("slot", &say(super::cellular::slot_name(*slot)))],
+                    ),
+                    _ => tr("Unlock the SIM").to_owned(),
+                };
                 let said: SharedString = match error {
                     Some(error) => format!("{} · {tries}", say(*error)).into(),
                     None => tries.into(),
                 };
                 let ready = pin(self.pin.read(cx).text());
                 self.form(island)
-                    .child(self.dialog_title("Unlock the SIM"))
+                    .child(self.dialog_title(title))
                     .child(self.said(said, error.is_some()))
                     .child(self.dialog_field(&self.pin, true, cx))
                     .child(self.answers("Unlock", Fill::Accent, ready, cx))
@@ -611,10 +619,10 @@ impl Settings {
                     self.join(network, Some(password), window, cx);
                 }
             }
-            Dialog::Pin { .. } => {
+            Dialog::Pin { slot, .. } => {
                 let typed = self.pin.read(cx).text().to_owned();
                 if pin(&typed) {
-                    self.unlock(typed, window, cx);
+                    self.unlock(slot, typed, window, cx);
                 }
             }
             Dialog::Pairing { .. } => {
@@ -703,15 +711,17 @@ impl Settings {
         window.focus(&self.password.focus_handle(cx), cx);
     }
 
-    /// Asks for the SIM's PIN, saying `error` when asked again.
+    /// Asks for the PIN of the SIM in `slot`, saying `error` when asked
+    /// again.
     pub(super) fn ask_pin(
         &mut self,
+        slot: u8,
         error: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.clear_secrets(cx);
-        self.show(Dialog::Pin { error }, cx);
+        self.show(Dialog::Pin { slot, error }, cx);
         window.focus(&self.pin.focus_handle(cx), cx);
     }
 

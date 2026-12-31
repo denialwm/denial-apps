@@ -8,11 +8,11 @@ use denial_look::mobile::{GESTURE_INSET, ISLAND_GAP, TOUCH};
 use denial_look::{Look, PRESSED_FILL};
 use denial_look_gpui::input::TextInput;
 use denial_look_gpui::{
-    Item, Segment, chip, color, icon, island, island_list, list_state, say, solid,
+    Icon, Item, Segment, chip, color, icon, island, island_list, list_state, say, solid,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, Hsla, ListState, SharedString, Subscription, Task, Window,
-    div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, Entity, Hsla, ListState, MouseButton, SharedString,
+    Subscription, Task, Window, div, prelude::*, px,
 };
 
 use crate::alive::Progress;
@@ -234,7 +234,9 @@ impl Browser {
         let radius = px(self.look.group_radius());
         let pressed = color(self.look.palette.foreground, PRESSED_FILL);
         let id = row.id;
-        let tap = move |this: &mut Self, end: bool| {
+        let has_more = row.end == Some(Icon::More);
+        let tap = move |this: &mut Self, end: bool, pos: gpui::Point<gpui::Pixels>| {
+            this.own_at = Some(pos);
             if let Some(engine) = &this.engine {
                 engine.row(id, end);
             }
@@ -254,7 +256,20 @@ impl Browser {
             .cursor_pointer()
             .map(|row| self.hovers(row))
             .active(move |style| style.bg(pressed))
-            .on_click(cx.listener(move |this, _, _, _| tap(this, false)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
+                tap(this, false, event.position())
+            }))
+            .when(has_more, |row| {
+                row.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        if let ClickEvent::Mouse(mouse) = event
+                            && mouse.up.button == MouseButton::Right
+                        {
+                            cx.stop_propagation();
+                            tap(this, true, mouse.up.position);
+                        }
+                    }))
+            })
             .children(row.face(ICON, secondary))
             .child(
                 div()
@@ -268,8 +283,10 @@ impl Browser {
                     .children(row.progress.map(|at| Progress::new(self.look.clone(), at))),
             )
             .children(row.end.map(|glyph| {
-                self.press(("end", id as usize), cx, move |this, _, _| tap(this, true))
-                    .child(icon(glyph, px(20.), secondary))
+                self.press(("end", id as usize), cx, move |this, window, _| {
+                    tap(this, true, window.mouse_position())
+                })
+                .child(icon(glyph, px(20.), secondary))
             }));
         Item::row(segment, Some(PAD + ICON + GAP), element)
     }

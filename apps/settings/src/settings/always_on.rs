@@ -141,14 +141,19 @@ impl Settings {
         }
     }
 
-    /// The screen's islands: the switch, with the fingerprint's while it is
-    /// off, and what shows while it is on.
+    /// The screen's islands: the switch (with the brightness slider while on
+    /// and supported, or the fingerprint switch while off), and what shows
+    /// while it is on.
     pub(super) fn always_on_screen(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
-        let switches: Vec<_> = ["display.aod", "display.fingerprintDark"]
-            .into_iter()
-            .filter_map(catalog::find)
-            .filter(|item| self.applies(item))
-            .collect();
+        let switches: Vec<_> = [
+            "display.aod",
+            "display.alwaysOnBrightness",
+            "display.fingerprintDark",
+        ]
+        .into_iter()
+        .filter_map(catalog::find)
+        .filter(|item| self.applies(item))
+        .collect();
         let count = switches.len();
         let rows = switches
             .iter()
@@ -159,7 +164,7 @@ impl Settings {
                     .child(self.setting(item, ix == 0, ix + 1 == count, layer, cx))
             });
         let mut parts = vec![rows];
-        if !switches.first().is_some_and(|item| self.on(item)) {
+        if !catalog::find("display.aod").is_some_and(|item| self.on(item)) {
             return parts;
         }
         let picked = self.always_on_picked();

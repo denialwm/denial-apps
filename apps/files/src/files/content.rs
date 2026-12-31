@@ -9,11 +9,11 @@ use denial_look::mobile::{CONTENT_EDGE, ISLAND_GAP, TOUCH};
 use denial_look::words::{fill, tr};
 use denial_look::{HOVER_FILL, INSET, PRESSED_FILL, decelerate};
 use denial_look_gpui::{
-    Icon, Item, Segment, chip, color, control_radius, grid_row, grid_rows, icon, island_list,
-    shadow, solid,
+    Icon, Item, ScrollBar, Segment, chip, color, control_radius, grid_row, grid_rows, icon,
+    island_list, scroll_bar, shadow, solid,
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, ObjectFit, Stateful, Window, div, img,
+    AnyElement, ClickEvent, Context, Div, FontWeight, ListState, ObjectFit, Stateful, Window, div, img,
     prelude::*, px,
 };
 
@@ -27,6 +27,8 @@ use crate::model::{Entry, FileKind, Location, ViewMode};
 const GRID_GAP: f32 = 8.0;
 /// Preferred minimum item width in Grid view.
 pub const GRID_CELL_MIN: f32 = 122.0;
+/// The narrowest pane whose list has size and date columns.
+const WIDE_COLUMNS: f32 = 420.0;
 
 impl Files {
     /// Renders the active virtual file listing (List or Grid) for the current
@@ -146,6 +148,44 @@ impl Files {
             ViewMode::List => self.virtual_list_view(top, bottom, now, cx),
             ViewMode::Grid => self.virtual_grid_view(top, bottom, now, cx),
         }
+    }
+
+    /// The scroll bar of the listing on screen, clear of what floats over its
+    /// top and bottom; none over a notice.
+    pub(super) fn file_scroll_bar(&self, top: f32, bottom: f32) -> Option<ScrollBar<ListState>> {
+        if self.error.is_some() || self.active_shown().is_empty() {
+            return None;
+        }
+        Some(match self.prefs.view_mode {
+            ViewMode::List => {
+                scroll_bar("list-scroll-bar", &self.list_state, &self.look, top, bottom)
+            }
+            ViewMode::Grid => {
+                scroll_bar("grid-scroll-bar", &self.grid_state, &self.look, top, bottom)
+            }
+        })
+    }
+
+    /// About how tall a row of the list is, its separator with it. The list
+    /// takes the rows it has not laid out yet for this, so the scroll bar is
+    /// right from the first frame.
+    pub(super) fn list_row_height(&self) -> f32 {
+        let two_lines = self
+            .active_shown()
+            .first()
+            .and_then(|&ix| self.active_entries().get(ix))
+            .is_some_and(|entry| !entry.subtitle_prefix.is_empty() || entry.trash.is_some());
+        match (self.wide, self.content_width >= WIDE_COLUMNS) {
+            (true, true) if !two_lines => 51.0,
+            (true, true) => 56.0,
+            (true, false) => 58.0,
+            (false, _) => 63.5,
+        }
+    }
+
+    /// [`Self::list_row_height`] for a row of tiles.
+    pub(super) fn grid_row_height(&self) -> f32 {
+        if self.wide { 147.0 } else { 155.0 }
     }
 
     /// Renders a frozen snapshot of the outgoing file listing during a mobile
@@ -566,7 +606,7 @@ impl Files {
                     .border_color(solid(look.accent))
             })
             .when(!drop_hot && selected, |r| r.bg(color(look.accent, 0.18)))
-            .when(!drop_hot && focused && !selected && self.wide, |r| {
+            .when(!drop_hot && focused && !selected, |r| {
                 r.bg(color(look.palette.foreground, 0.04))
             })
             .when(self.wide && !selected && !drop_hot, |r| {
@@ -608,7 +648,7 @@ impl Files {
         // Responsive list columns: drop extra right columns before text can
         // ever crowd or overflow when the pane narrows (such as with the
         // Preview inspector open).
-        let show_wide_cols = self.wide && self.content_width >= 420.0;
+        let show_wide_cols = self.wide && self.content_width >= WIDE_COLUMNS;
         let show_date_col = self.wide && self.content_width >= 560.0;
 
         if show_wide_cols {

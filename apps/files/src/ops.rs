@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use denial_look::words::{fill, tr};
 use gpui::SharedString;
 
+use crate::extract;
 use crate::model::{
     DateClock, Entry, TrashInfo, data_dir, decode_file_uri, decode_percent, encode_uri_path,
     shown_path, valid_name,
@@ -538,6 +539,8 @@ pub enum TransferKind {
     Restore,
     Delete,
     EmptyTrash,
+    /// Each archive into a new folder beside it (`extract`).
+    Extract,
 }
 
 impl TransferKind {
@@ -549,6 +552,7 @@ impl TransferKind {
             TransferKind::Restore => tr("Restoring"),
             TransferKind::Delete => tr("Deleting"),
             TransferKind::EmptyTrash => tr("Emptying Trash"),
+            TransferKind::Extract => tr("Extracting"),
         }
     }
 }
@@ -582,9 +586,9 @@ pub struct TransferOutcome {
     pub created: Vec<PathBuf>,
 }
 
-struct Reporter<'a> {
+pub(crate) struct Reporter<'a> {
     tx: &'a async_channel::Sender<TransferProgress>,
-    state: TransferProgress,
+    pub(crate) state: TransferProgress,
     last: Instant,
 }
 
@@ -609,7 +613,7 @@ impl<'a> Reporter<'a> {
         reporter
     }
 
-    fn tick(&mut self, current: &str, force: bool) {
+    pub(crate) fn tick(&mut self, current: &str, force: bool) {
         self.state.current = current.to_owned();
         let now = Instant::now();
         if force || now.duration_since(self.last) >= PROGRESS_STEP {
@@ -632,7 +636,7 @@ pub fn run_transfer(
     }
 
     // Estimate totals for progress reporting.
-    let (total_items, total_bytes) = if matches!(kind, TransferKind::Copy) {
+    let (total_items, total_bytes) = if matches!(kind, TransferKind::Copy | TransferKind::Extract) {
         estimate_totals(&sources, &cancel)
     } else {
         (sources.len().max(1), 0)
@@ -666,6 +670,9 @@ pub fn run_transfer(
             }
             TransferKind::Delete => delete_path(&source, &cancel).map(|()| None),
             TransferKind::EmptyTrash => Ok(None),
+            TransferKind::Extract => {
+                extract::extract(&source, &cancel, &mut reporter, &mut created).map(Some)
+            }
         };
         match res {
             Ok(Some(path)) => {
@@ -701,6 +708,19 @@ pub fn run_transfer(
                 fill("Deleted {count} items", &[("count", &completed.to_string())])
             }
             TransferKind::EmptyTrash => tr("Trash emptied").to_owned(),
+            TransferKind::Extract => match created.as_slice() {
+                [folder] => fill(
+                    "Extracted to {name}",
+                    &[(
+                        "name",
+                        &folder.file_name().unwrap_or_default().to_string_lossy(),
+                    )],
+                ),
+                _ => fill(
+                    "Extracted {count} archives",
+                    &[("count", &completed.to_string())],
+                ),
+            },
         }
     };
     TransferOutcome {

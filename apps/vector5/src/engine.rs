@@ -118,6 +118,8 @@ pub enum Event {
     Copy(String),
     /// A file or an address another app opens.
     Launch(String),
+    /// A file to reveal and focus in the default file manager.
+    Reveal(String),
     /// Whether a tab's page is a bookmark.
     Starred {
         tab: i64,
@@ -250,6 +252,10 @@ pub struct Pane {
     pub height: f32,
     pub radius: f32,
     pub blur: f32,
+    pub dark: bool,
+    pub shadow: f32,
+    pub shadow_y: f32,
+    pub shadow_blur: f32,
     pub shown: f32,
 }
 
@@ -329,6 +335,10 @@ pub struct Choice {
     pub icon: Option<Icon>,
     /// Over the ones after it, and no choice itself.
     pub heading: bool,
+    /// A horizontal divider between groups, and no choice itself.
+    pub separator: bool,
+    /// A destructive action tinted with the palette's error color.
+    pub danger: bool,
     pub disabled: bool,
 }
 
@@ -611,6 +621,10 @@ impl Engine {
                 "height": pane.height,
                 "radius": pane.radius,
                 "blur": pane.blur,
+                "dark": pane.dark,
+                "shadow": pane.shadow,
+                "shadowY": pane.shadow_y,
+                "shadowBlur": pane.shadow_blur,
                 "shown": pane.shown,
             })
         });
@@ -1013,6 +1027,7 @@ fn parse(line: &str) -> Option<Event> {
         },
         "copy" => Event::Copy(text("text")?),
         "launch" => Event::Launch(text("what")?),
+        "reveal" => Event::Reveal(text("path")?),
         "starred" => Event::Starred {
             tab: tab()?,
             on: on("on")?,
@@ -1087,6 +1102,7 @@ fn parse_icon(name: &Value) -> Option<Icon> {
         "delete" => Icon::Delete,
         "extension" => Icon::Extension,
         "file" => Icon::File,
+        "folder" => Icon::Folder,
         "list" => Icon::List,
         "location" => Icon::Location,
         "microphone" => Icon::Microphone,
@@ -1147,6 +1163,8 @@ fn parse_ask(value: &Value) -> Option<Ask> {
                 value: option["value"].as_i64().unwrap_or(-1),
                 icon: parse_icon(&option["icon"]),
                 heading: option["heading"] == true,
+                separator: option["separator"] == true,
+                danger: option["danger"] == true,
                 disabled: option["disabled"] == true,
             })
             .collect(),
@@ -1262,6 +1280,23 @@ mod tests {
         assert!(matches!(
             parse(r#"{"event":"popup","open":true}"#),
             Some(Event::Popup(true))
+        ));
+        assert!(matches!(
+            parse(r#"{"event":"reveal","path":"/tmp/a.png"}"#),
+            Some(Event::Reveal(path)) if path == "/tmp/a.png"
+        ));
+        assert!(matches!(
+            parse(
+                r#"{"event":"ask","id":5,"tab":null,"options":[
+                {"label":"Show in File Manager","icon":"folder","value":0},
+                {"separator":true,"value":-1},
+                {"label":"Delete the file","icon":"delete","danger":true,"value":2}]}"#
+            ),
+            Some(Event::Ask(ask))
+                if ask.options.len() == 3
+                    && ask.options[0].icon == Some(Icon::Folder)
+                    && ask.options[1].separator
+                    && ask.options[2].danger
         ));
         assert!(parse(r#"{"event":"loading","on":false}"#).is_none());
         assert!(parse("nonsense").is_none());

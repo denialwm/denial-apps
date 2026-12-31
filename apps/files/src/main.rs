@@ -5,6 +5,8 @@
 //! it selected, reusing the running window over `org.denialwm.Files` unless
 //! `--new-window` is passed.
 
+mod awake;
+mod extract;
 mod files;
 mod instance;
 mod model;
@@ -14,6 +16,7 @@ mod watch;
 mod words;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use futures_lite::future;
 use gpui::{
@@ -28,7 +31,7 @@ use crate::files::{
     GoUp, MoveDown, MoveLeft, MoveRight, MoveUp, NewFolder, OpenSelected, PasteItems, PreviewItem,
     Refresh, RenameItem, SelectAllItems, ToggleHidden, TrashItems,
 };
-use crate::instance::{InstanceProxy, Open, Opener};
+use crate::instance::{FileManager1, InstanceProxy, Open, OpenKind, Opener};
 
 fn main() {
     // Two malloc arenas before threads start, keeping phone memory tight.
@@ -40,6 +43,7 @@ fn main() {
     let Start {
         path,
         new_window,
+        service,
     } = Start::read(std::env::args().skip(1));
 
     let (opener, opens) = async_channel::unbounded::<Open>();
@@ -54,6 +58,29 @@ fn main() {
                 None
             }
         }
+    };
+
+    // When D-Bus activates Files (`--service`), wait briefly for the pending
+    // `FileManager1` call so the window opens straight at the requested folder
+    // with the item focused instead of flashing Home first.
+    let (initial, initial_token) = if let Some(path) = path {
+        (OpenKind::OpenPath(path), String::new())
+    } else if service && bus.is_some() {
+        match future::block_on(async {
+            future::or(
+                async { opens.recv().await.ok() },
+                async {
+                    async_io::Timer::after(Duration::from_millis(400)).await;
+                    None
+                },
+            )
+            .await
+        }) {
+            Some(open) => (open.kind, open.token),
+            None => (OpenKind::Activate, String::new()),
+        }
+    } else {
+        (OpenKind::Activate, String::new())
     };
 
     application()
@@ -77,7 +104,7 @@ fn main() {
                     app_id: Some(instance::NAME.into()),
                     ..Default::default()
                 },
-                move |window, cx| cx.new(|cx| Files::new(path, window, cx)),
+                move |window, cx| cx.new(|cx| Files::new(initial, window, cx)),
             );
             cx.spawn(async move |cx| {
                 let _bus = bus;
@@ -85,13 +112,14 @@ fn main() {
                 window
                     .update(cx, |view, window, cx| {
                         window.focus(&view.focus_handle(cx), cx);
+                        if !initial_token.is_empty() {
+                            window.activate_window_with_token(initial_token);
+                        }
                     })
                     .unwrap();
                 while let Ok(open) = opens.recv().await {
                     let shown = window.update(cx, |view, window, cx| {
-                        if let Some(path) = open.path {
-                            view.open_external_path(path, cx);
-                        }
+                        view.open_external(open.kind, window, cx);
                         if open.token.is_empty() {
                             window.activate_window();
                         } else {
@@ -145,6 +173,7 @@ fn bind_keys(cx: &mut App) {
 struct Start {
     path: Option<PathBuf>,
     new_window: bool,
+    service: bool,
 }
 
 impl Start {
@@ -153,6 +182,7 @@ impl Start {
         for arg in arguments {
             match arg.as_str() {
                 "-n" | "--new-window" => start.new_window = true,
+                "--service" => start.service = true,
                 _ if !arg.starts_with('-') => {
                     start.path = Some(model::decode_file_uri(&arg));
                 }
@@ -165,11 +195,19 @@ impl Start {
 
 async fn claim(opener: async_channel::Sender<Open>) -> zbus::Result<zbus::Connection> {
     let bus = zbus::connection::Builder::session()?
-        .serve_at(instance::PATH, Opener(opener))?
+        .serve_at(instance::PATH, Opener(opener.clone()))?
+        .serve_at(instance::FILE_MANAGER_PATH, FileManager1(opener))?
         .build()
         .await?;
     bus.request_name_with_flags(instance::NAME, RequestNameFlags::DoNotQueue.into())
         .await?;
+    let fm_flags = RequestNameFlags::AllowReplacement | RequestNameFlags::ReplaceExisting;
+    if let Err(error) = bus
+        .request_name_with_flags(instance::FILE_MANAGER_NAME, fm_flags)
+        .await
+    {
+        eprintln!("files: claiming {}: {error}", instance::FILE_MANAGER_NAME);
+    }
     Ok(bus)
 }
 
@@ -200,6 +238,11 @@ mod tests {
                 .map(str::to_owned),
         );
         assert!(parsed.new_window);
+        assert!(!parsed.service);
         assert_eq!(parsed.path, Some(PathBuf::from("/tmp/my dir")));
+
+        let svc = Start::read(["--service"].into_iter().map(str::to_owned));
+        assert!(svc.service);
+        assert!(svc.path.is_none());
     }
 }

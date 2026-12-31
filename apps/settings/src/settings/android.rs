@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use denial_look::words::{fill, tr};
 use denial_look_gpui::{Icon, island, solid};
 use gpui::{
-    Context, Div, FontWeight, ObjectFit, SharedString, Stateful, StyledImage, Task, div, img,
-    prelude::*, px,
+    ClipboardItem, Context, Div, FontWeight, ObjectFit, SharedString, Stateful, StyledImage, Task,
+    div, img, prelude::*, px,
 };
 
 use super::page::FAINT;
@@ -23,11 +23,16 @@ use super::system::APP_ICON;
 use super::{Dialog, Layer, Screen, Settings};
 use crate::apps::{self, App};
 use crate::catalog::Section;
-use crate::droidloom::{self, Action, Cell, Density, Details, GamesDriver, Stats, Unit, UnitState};
+use crate::droidloom::{
+    self, Action, Cell, Density, Details, GamesDriver, GoogleRegistration, Isolation, Stats, Unit,
+    UnitState,
+};
 use crate::{about, clock};
 
 /// How often the page reads how Android runs.
 const READ_EVERY: Duration = Duration::from_secs(2);
+/// How often to check again while waiting for Google Play services to check in.
+const GOOGLE_ID_RETRY: Duration = Duration::from_secs(10);
 
 /// The sizes Android apps can be drawn at, as shares of the default density.
 pub(super) const SIZES: [&str; 4] = ["Small", "Default", "Large", "Larger"];
@@ -82,6 +87,25 @@ pub(super) struct Android {
     /// The driver games start with, read like the density.
     games: Option<GamesDriver>,
     reading_games: bool,
+    /// Read when the page opens and when Android gets ready; None where
+    /// Droidloom has no such choice.
+    isolation: Option<Isolation>,
+    /// Waiting for the password, or for Droidloom's setup.
+    isolating: bool,
+    /// Whether Android apps get this device's contacts, read like the
+    /// isolation.
+    contacts: Option<bool>,
+    choosing_contacts: bool,
+    /// Google Play uncertified-device registration state, read once Android is
+    /// ready while its page shows.
+    google_id: GoogleRegistration,
+    reading_google_id: bool,
+    google_checked_at: Option<Instant>,
+    /// The registration ID was copied from this screen; keeps the next-step
+    /// hint visible after returning from the browser.
+    google_copied: bool,
+    /// Clearing Google Play Store and Play services storage before restarting.
+    clearing_google_play: bool,
     reading: Option<Task<()>>,
 }
 
@@ -113,7 +137,16 @@ impl Settings {
             self.android.release = droidloom::release();
             self.android.density = None;
             self.android.games = None;
+            self.android.google_checked_at = None;
+            self.android.google_copied = false;
+            self.read_isolation(cx);
+            self.read_contacts(cx);
             self.read_android_apps(cx);
+            if self.android.stats.as_ref().is_some_and(|stats| stats.ready)
+                && !self.android.reading_google_id
+            {
+                self.read_google_id(cx);
+            }
         }
         if let Screen::AndroidApp { package } = &self.screen {
             let package = package.to_string();
@@ -189,21 +222,68 @@ impl Settings {
         {
             android.restarting = false;
         }
+        let was_ready = android.stats.as_ref().is_some_and(|stats| stats.ready);
         android.stats = stats;
         android.read = true;
         let ready = android.stats.as_ref().is_some_and(|stats| stats.ready);
         if !ready {
             android.density = None;
             android.games = None;
+            android.google_id = GoogleRegistration::NotApplicable;
+            android.google_checked_at = None;
+            android.google_copied = false;
         } else if self.screen.is_page("android") {
+            if !was_ready {
+                self.read_isolation(cx);
+                self.read_contacts(cx);
+            }
+            let android = &self.android;
             if android.density.is_none() && !android.reading_density {
                 self.read_density(cx);
             }
             if self.android.games.is_none() && !self.android.reading_games {
                 self.read_games_driver(cx);
             }
+            let check_google_id = !self.android.reading_google_id
+                && match self.android.google_checked_at {
+                    None => true,
+                    Some(checked) => {
+                        self.android.google_id == GoogleRegistration::Waiting
+                            && checked.elapsed() >= GOOGLE_ID_RETRY
+                    }
+                };
+            if check_google_id {
+                self.read_google_id(cx);
+            }
         }
         cx.notify();
+    }
+
+    fn read_google_id(&mut self, cx: &mut Context<Self>) {
+        self.android.reading_google_id = true;
+        if self.android.google_id == GoogleRegistration::Waiting {
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let state = cx.background_spawn(async { droidloom::google_id() }).await;
+            let _ = this.update(cx, |view, cx| {
+                view.android.reading_google_id = false;
+                if !view.android.stats.as_ref().is_some_and(|stats| stats.ready) {
+                    return;
+                }
+                view.android.google_checked_at = Some(Instant::now());
+                let changed = view.android.google_id != state
+                    || view.android.google_id == GoogleRegistration::Waiting;
+                if !matches!(state, GoogleRegistration::Ready(_)) {
+                    view.android.google_copied = false;
+                }
+                view.android.google_id = state;
+                if changed {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn read_games_driver(&mut self, cx: &mut Context<Self>) {
@@ -236,6 +316,95 @@ impl Settings {
                 if let Err(why) = set {
                     view.android.games = Some(before);
                     view.note(fill("Android said: {why}", &[("why", &why)]), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn read_isolation(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let isolation = cx.background_spawn(async { droidloom::isolation() }).await;
+            let _ = this.update(cx, |view, cx| {
+                if !view.android.isolating && view.android.isolation != isolation {
+                    view.android.isolation = isolation;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Isolates Android or stops that, then offers the restart it takes.
+    fn isolate_android(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(before) = self.android.isolation else {
+            return;
+        };
+        self.android.isolating = true;
+        self.android.isolation = Some(Isolation { on, ..before });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (set, now) = cx
+                .background_spawn(
+                    async move { (droidloom::set_isolation(on), droidloom::isolation()) },
+                )
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.android.isolating = false;
+                let now = now.unwrap_or(before);
+                view.android.isolation = Some(now);
+                match set {
+                    Err(why) => view.note(
+                        fill("Could not change the isolation: {why}", &[("why", &why)]),
+                        cx,
+                    ),
+                    Ok(()) if now.pending && view.android.stats.is_some() => {
+                        view.ask_restart_android(cx)
+                    }
+                    Ok(()) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn read_contacts(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let contacts = cx.background_spawn(async { droidloom::contacts() }).await;
+            let _ = this.update(cx, |view, cx| {
+                if !view.android.choosing_contacts && view.android.contacts != contacts {
+                    view.android.contacts = contacts;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Gives Android apps this device's contacts or stops that, then offers
+    /// the restart it takes.
+    fn share_contacts(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.android.choosing_contacts = true;
+        self.android.contacts = Some(on);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (set, now) = cx
+                .background_spawn(
+                    async move { (droidloom::set_contacts(on), droidloom::contacts()) },
+                )
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.android.choosing_contacts = false;
+                view.android.contacts = Some(now.unwrap_or(!on));
+                match set {
+                    Err(why) => view.note(
+                        fill("Could not change the contacts: {why}", &[("why", &why)]),
+                        cx,
+                    ),
+                    Ok(()) if view.android.stats.is_some() => view.ask_restart_android(cx),
+                    Ok(()) => {}
                 }
                 cx.notify();
             });
@@ -394,7 +563,7 @@ impl Settings {
                 "restart-android",
                 if running { "Restart" } else { "Start" },
                 Fill::Control,
-                live && !android.restarting,
+                live && !android.restarting && !android.clearing_google_play,
                 cx,
                 move |this, _, cx| {
                     if running {
@@ -492,6 +661,20 @@ impl Settings {
                 ),
             );
         }
+        if let Some(on) = android.contacts {
+            parts.push(self.chip_row("Contacts"));
+            parts.push(self.contacts_island(on, live, cx));
+        }
+        if let Some(isolation) = android.isolation {
+            parts.push(self.chip_row("Security"));
+            parts.push(self.isolation_island(isolation, live, cx));
+        }
+        if android.stats.as_ref().is_some_and(|stats| stats.ready)
+            && !matches!(android.google_id, GoogleRegistration::NotApplicable)
+        {
+            parts.push(self.chip_row("Google Play"));
+            parts.push(self.google_certification_island(live, cx));
+        }
         if let Some(stats) = &android.stats {
             let mut rows: Vec<(&str, String)> = vec![("Running for", about::up_time(stats.up))];
             if let Some(ready_in) = stats.ready_in {
@@ -563,6 +746,162 @@ impl Settings {
             },
         ));
         parts
+    }
+
+    fn isolation_island(
+        &self,
+        Isolation { on, pending }: Isolation,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let detail = if pending && self.android.stats.is_some() && !self.android.isolating {
+            "Takes effect when Android restarts"
+        } else {
+            "Android's root becomes an ordinary user of this device"
+        };
+        let row = self
+            .row(
+                "android-isolation",
+                None,
+                tr("Isolate Android"),
+                Some(tr(detail).into()),
+                (true, false),
+            )
+            .child(self.toggle(on));
+        let live = live && !self.android.isolating;
+        island(&self.look)
+            .child(self.live(row, live, cx, move |this, _, cx| {
+                this.isolate_android(!on, cx)
+            }))
+            .child(
+                div()
+                    .px(px(ROW_PAD))
+                    .pb(px(ROW_PAD))
+                    .text_color(solid(self.look.palette.secondary))
+                    .child(tr(
+                        "Newer and less tested, so it is off unless you turn it on",
+                    )),
+            )
+    }
+
+    fn contacts_island(&self, on: bool, live: bool, cx: &mut Context<Self>) -> Div {
+        let row = self
+            .row(
+                "android-contacts",
+                None,
+                tr("Use this device's contacts"),
+                Some(tr("Android apps read them instead of Android's own").into()),
+                (true, false),
+            )
+            .child(self.toggle(on));
+        let live = live && !self.android.choosing_contacts;
+        island(&self.look)
+            .child(self.live(row, live, cx, move |this, _, cx| {
+                this.share_contacts(!on, cx)
+            }))
+            .child(
+                div()
+                    .px(px(ROW_PAD))
+                    .pb(px(ROW_PAD))
+                    .text_color(solid(self.look.palette.secondary))
+                    .child(tr(
+                        "An app still asks for your contacts first. Those hidden from Android apps in Phone stay out.",
+                    )),
+            )
+    }
+
+    fn google_certification_island(&self, live: bool, cx: &mut Context<Self>) -> Div {
+        let android = &self.android;
+        let busy = android.restarting || android.clearing_google_play;
+        let active = live && !busy;
+        match &android.google_id {
+            GoogleRegistration::Ready(id) => {
+                let detail = if android.clearing_google_play {
+                    "Clearing Google Play and restarting…"
+                } else if android.restarting {
+                    "Restarting…"
+                } else if android.google_copied {
+                    "ID copied. Paste it on Google's page, wait a few minutes, then tap Clear Play & restart."
+                } else {
+                    "If Google Play says this device is not certified, register it with Google, wait a few minutes, then clear Play and restart."
+                };
+                let id = id.clone();
+                let copy_open = self.button(
+                    "android-google-copy",
+                    "Copy ID & open Google",
+                    Fill::Accent,
+                    active,
+                    cx,
+                    move |this, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                        this.android.google_copied = true;
+                        this.note(tr("ID copied"), cx);
+                        cx.open_url(droidloom::GOOGLE_UNCERTIFIED_URL);
+                    },
+                );
+                let clear_restart = self.button(
+                    "android-google-clear",
+                    "Clear Play & restart",
+                    Fill::Control,
+                    active,
+                    cx,
+                    |this, _, cx| this.ask_clear_google_play(cx),
+                );
+                let side_by_side =
+                    self.wide && (self.window_pixels.0 as f32 / self.scale) >= 920.0;
+                let actions = if side_by_side {
+                    self.buttons([copy_open, clear_restart])
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(self.buttons([copy_open]))
+                        .child(self.buttons([clear_restart]))
+                };
+                island(&self.look)
+                    .child(self.row(
+                        "android-google-cert",
+                        None,
+                        tr("Google Play certification"),
+                        Some(tr(detail).into()),
+                        (true, false),
+                    ))
+                    .child(div().px(px(ROW_PAD)).pb(px(ROW_PAD)).child(actions))
+            }
+            GoogleRegistration::Waiting => {
+                let check = self.button(
+                    "android-google-check",
+                    if android.reading_google_id {
+                        "Checking…"
+                    } else {
+                        "Check again"
+                    },
+                    Fill::Control,
+                    active && !android.reading_google_id,
+                    cx,
+                    |this, _, cx| this.read_google_id(cx),
+                );
+                island(&self.look)
+                    .child(self.row(
+                        "android-google-cert",
+                        None,
+                        tr("Google Play certification"),
+                        Some(
+                            tr("Google has not assigned an ID yet. Open Play Store with an internet connection and wait a moment.")
+                                .into(),
+                        ),
+                        (true, false),
+                    ))
+                    .child(
+                        div()
+                            .px(px(ROW_PAD))
+                            .pb(px(ROW_PAD))
+                            .child(self.buttons([check])),
+                    )
+            }
+            GoogleRegistration::NotApplicable => island(&self.look),
+        }
     }
 
     /// Titled rows, each with its value.
@@ -949,6 +1288,56 @@ impl Settings {
             },
             cx,
         );
+    }
+
+    fn ask_clear_google_play(&mut self, cx: &mut Context<Self>) {
+        self.show(
+            Dialog::Confirm {
+                title: "Clear Google Play and restart?".into(),
+                consequence: "Clears only Google Play Store and Google Play services data, then restarts Android. Your other Android apps and their data stay.".into(),
+                action: "Clear",
+                confirm: Rc::new(|this, _, cx| this.clear_google_play_and_restart(cx)),
+            },
+            cx,
+        );
+    }
+
+    fn clear_google_play_and_restart(&mut self, cx: &mut Context<Self>) {
+        self.android.clearing_google_play = true;
+        self.android.google_copied = false;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let cleared = cx
+                .background_spawn(async { droidloom::clear_google_play_data() })
+                .await;
+            let outcome = match cleared {
+                Ok(()) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.android.clearing_google_play = false;
+                        view.android.restarting = true;
+                        cx.notify();
+                    });
+                    droidloom::restart().await.map_err(|why| (true, why))
+                }
+                Err(why) => Err((false, why)),
+            };
+            let _ = this.update(cx, |view, cx| {
+                view.android.clearing_google_play = false;
+                if let Err((restarting, why)) = outcome {
+                    if restarting {
+                        view.android.restarting = false;
+                        view.note(
+                            fill("Could not restart Android: {why}", &[("why", &why)]),
+                            cx,
+                        );
+                    } else {
+                        view.note(fill("Android said: {why}", &[("why", &why)]), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn ask_restart_android(&mut self, cx: &mut Context<Self>) {

@@ -19,7 +19,10 @@ const UNIT: &str = "droidloom.service";
 const SYSTEM_UNIT_DIR: &str = "/usr/lib/systemd/user";
 const SOCKET: &str = "/run/droidloom/control.sock";
 const SPEC: &str = "/etc/droidloom/cell.json";
+const CONTROL: &str = "droidloomctl";
 const RELEASE: &str = "/usr/lib/droidloom/last-update.json";
+/// Google's uncertified-device registration page.
+pub const GOOGLE_UNCERTIFIED_URL: &str = "https://www.google.com/android/uncertified";
 /// droidloomd answers one request at a time, and opening an app may wait
 /// for Android to start.
 const ANSWER: Duration = Duration::from_secs(150);
@@ -318,6 +321,94 @@ pub fn set_games_driver(driver: GamesDriver) -> Result<(), String> {
     ask(json!({"command": "set_games_driver", "driver": driver})).map(drop)
 }
 
+/// Whether Android is isolated: its root is an ordinary user of this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Isolation {
+    pub on: bool,
+    /// Android last started with the other choice.
+    pub pending: bool,
+}
+
+/// Google Play uncertified-device registration state for the running Android.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum GoogleRegistration {
+    /// Google apps are active and Google assigned this check-in ID.
+    Ready(String),
+    /// Google apps are installed, waiting for Play services to check in.
+    Waiting,
+    /// Bare AOSP, microG, or an older Droidloom: registration does not apply.
+    #[default]
+    NotApplicable,
+}
+
+/// The isolation chosen; None where Droidloom has no such choice. Blocks.
+pub fn isolation() -> Option<Isolation> {
+    let output = std::process::Command::new(CONTROL)
+        .args(["--json", "isolation"])
+        .output()
+        .ok()?;
+    read_isolation(&output.stdout)
+}
+
+fn read_isolation(said: &[u8]) -> Option<Isolation> {
+    let state: Value = serde_json::from_slice(said).ok()?;
+    Some(Isolation {
+        on: state["isolated"].as_bool()?,
+        pending: state["pending"] == true,
+    })
+}
+
+/// Isolates Android from its next start on, or no more. Blocks like [`choose`].
+pub fn set_isolation(on: bool) -> Result<(), String> {
+    choose("isolation", on)
+}
+
+/// Whether Android apps get this device's contacts; None where Droidloom has
+/// no such choice. Blocks.
+pub fn contacts() -> Option<bool> {
+    let output = std::process::Command::new(CONTROL)
+        .args(["--json", "contacts"])
+        .output()
+        .ok()?;
+    read_contacts(&output.stdout)
+}
+
+fn read_contacts(said: &[u8]) -> Option<bool> {
+    let state: Value = serde_json::from_slice(said).ok()?;
+    state["host_contacts"].as_bool()
+}
+
+/// Gives Android apps this device's contacts from its next start on, or
+/// Android's own again. Blocks like [`choose`].
+pub fn set_contacts(on: bool) -> Result<(), String> {
+    choose("contacts", on)
+}
+
+/// Turns one of Droidloom's choices on or off; blocks until its setup is
+/// done. Denial's polkit agent asks for a password.
+fn choose(choice: &str, on: bool) -> Result<(), String> {
+    let output = std::process::Command::new(CONTROL)
+        .args([choice, if on { "on" } else { "off" }])
+        .output()
+        .map_err(|error| error.to_string())?;
+    match output.status.code() {
+        Some(0) => Ok(()),
+        // pkexec's own: the password asked for was not given, or the
+        // rules do not allow it.
+        Some(126 | 127) => Err("Not allowed".to_owned()),
+        _ => Err(setup_failure(&String::from_utf8_lossy(&output.stderr))),
+    }
+}
+
+/// Why Droidloom's setup failed: the first it says so is the cause.
+fn setup_failure(said: &str) -> String {
+    said.lines()
+        .find_map(|line| line.strip_prefix("Droidloom package setup failed: "))
+        .or_else(|| said.lines().last())
+        .unwrap_or("Droidloom did not answer")
+        .to_owned()
+}
+
 /// The release Droidloom runs, as its updater recorded it.
 pub fn release() -> Option<String> {
     let record: Value = serde_json::from_str(&std::fs::read_to_string(RELEASE).ok()?).ok()?;
@@ -355,6 +446,29 @@ pub fn act(package: &str, action: Action) -> Result<(), String> {
         "action": action.wire(),
     }))
     .map(drop)
+}
+
+/// Reads Google's uncertified-device registration ID from the running Android.
+pub fn google_id() -> GoogleRegistration {
+    google_id_of(ask(json!({"command": "google_id"})))
+}
+
+fn google_id_of(answer: Result<Value, String>) -> GoogleRegistration {
+    match answer {
+        Ok(answer) => match answer["google_id"].as_str().filter(|id| !id.is_empty()) {
+            Some(id) => GoogleRegistration::Ready(id.to_owned()),
+            None => GoogleRegistration::NotApplicable,
+        },
+        Err(why) if why.contains("not given this Android an ID yet") => GoogleRegistration::Waiting,
+        Err(_) => GoogleRegistration::NotApplicable,
+    }
+}
+
+/// Clears only Google Play Store and Google Play services storage so they pick
+/// up a new registration on the next start.
+pub fn clear_google_play_data() -> Result<(), String> {
+    act("com.android.vending", Action::ClearData)?;
+    act("com.google.android.gms", Action::ClearData)
 }
 
 /// Opens an Android app in its window.
@@ -591,6 +705,42 @@ where
 mod tests {
     use super::*;
 
+    #[test]
+    fn isolation_is_read_where_droidloom_has_it() {
+        let read = |said: &str| read_isolation(said.as_bytes());
+        let state = |on, pending| Some(Isolation { on, pending });
+        assert_eq!(
+            read("{\"isolated\":true,\"pending\":false}\n"),
+            state(true, false)
+        );
+        assert_eq!(
+            read("{\"isolated\":false,\"pending\":true}"),
+            state(false, true)
+        );
+        // An older droidloomctl says nothing on its output.
+        assert_eq!(read(""), None);
+    }
+
+    #[test]
+    fn contacts_are_read_where_droidloom_has_the_choice() {
+        assert_eq!(read_contacts(b"{\"host_contacts\":true}\n"), Some(true));
+        assert_eq!(read_contacts(b"{\"host_contacts\":false}\n"), Some(false));
+        assert_eq!(read_contacts(b""), None);
+    }
+
+    #[test]
+    fn setup_says_the_cause_first() {
+        let said = "Administrator authentication is needed to write /etc/droidloom/cell.json.\n\
+            Droidloom package setup failed: /data: no idmapped mounts\n\
+            Droidloom package setup failed: setup failed; the reason is above\n";
+        assert_eq!(setup_failure(said), "/data: no idmapped mounts");
+        assert_eq!(
+            setup_failure("droidloomctl: no package\n"),
+            "droidloomctl: no package"
+        );
+        assert_eq!(setup_failure(""), "Droidloom did not answer");
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "denial-settings-droidloom-{name}-{}",
@@ -643,5 +793,38 @@ mod tests {
         assert_eq!(std::fs::read_link(&link).unwrap(), target);
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn google_registration_distinguishes_ready_waiting_and_absent() {
+        assert_eq!(
+            google_id_of(Ok(json!({
+                "ok": true,
+                "google_id": "1234567890123456789"
+            }))),
+            GoogleRegistration::Ready("1234567890123456789".into())
+        );
+        assert_eq!(
+            google_id_of(Err(
+                "Google has not given this Android an ID yet. Open the Play Store".into()
+            )),
+            GoogleRegistration::Waiting
+        );
+        assert_eq!(
+            google_id_of(Err(
+                "microG is active in Android; Google uncertified-device registration is only needed with droidloom-gapps".into()
+            )),
+            GoogleRegistration::NotApplicable
+        );
+        assert_eq!(
+            google_id_of(Err(
+                "Google Play services is not installed in Android".into()
+            )),
+            GoogleRegistration::NotApplicable
+        );
+        assert_eq!(
+            google_id_of(Err("unknown variant `google_id`".into())),
+            GoogleRegistration::NotApplicable
+        );
     }
 }

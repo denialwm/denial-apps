@@ -96,8 +96,10 @@ Mobile network is real too (`src/mobile.rs`, `src/settings/cellular.rs`):
 it reads dmail, Phonewave's modem service (`org.dmail` on the system bus),
 and follows its property changes. The page shows the network the phone is
 on (operator, type, signal, roaming, VoLTE working, starting or off) or why there is none (SIM locked or
-blocked, no SIM, searching, the modem stopped), the Mobile data switch, which
-SIM slot is used, and the network's details. A locked SIM is unlocked with
+blocked, no SIM, searching, the modem stopped), the Mobile data switch, the
+SIMs, and the network's details. Each SIM has a switch that turns it on or
+off, and with two in use the page chooses the SIM for mobile data, for calls
+and for new conversations (`org.dmail.Sims1`). A locked SIM is unlocked with
 its PIN in a dialog, which comes back with the tries left after a wrong one.
 Below them, what dmail knows when something is wrong: packet service and the
 network's last refusal; the session's APN, address, DNS, MTU, how long it has
@@ -226,7 +228,14 @@ the size of Denial's own: 160 dpi times the scale Denial gives the Settings
 window, set through droidloomd's `set_dpi`, and the same size per unit of
 scale for every screen in Droidloom's `$XDG_CONFIG_HOME/droidloom/density-v1.json`
 (`dpiPerScale`), which Droidloom watches; with no size picked Droidloom
-draws them at Default. The apps are the
+draws them at Default. Isolate Android makes Android's root an ordinary user of
+the device: `droidloomctl isolation on|off`, whose setup asks for the password
+through polkit, then an offer to restart Android, which it takes. A Droidloom
+without that command has no such row. When `droidloom-gapps` is active, Google
+Play certification fetches the device's uncertified-device registration ID from
+droidloomd (`google_id`) once Android is ready, copies it to the clipboard and
+opens Google's registration page without showing the raw ID, and clears only
+Google Play Store and Play services storage before restarting Android. The apps are the
 launcher entries Droidloom exports (`X-Droidloom-Package`). An app's screen
 opens and stops it, shows its version, dates and storage, clears its cache or
 its storage, opens Android's App info for permissions and notifications, and

@@ -163,6 +163,7 @@ impl Calls {
         if call.talked > 0 {
             detail.push(data::length(call.talked));
         }
+        detail.extend(self.sims.name(call.slot));
         let contact = self.people.find(&call.number);
         let (id, number) = (call.id, call.number.clone());
         let live = layer.live();
