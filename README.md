@@ -1,7 +1,7 @@
 # denial-apps
 
 Native apps for Denial devices, and the libraries they share. Written in Rust
-with GPUI.
+with GPUI, with experimental standalone video tools in C and Python.
 
 Device services and per-device configuration are in
 [Phonewave](https://github.com/denialwm/phonewave).
@@ -13,7 +13,7 @@ Device services and per-device configuration are in
 | `apps/<name>/` | One app per directory, with its own README and device build scripts. |
 | `libraries/<name>/` | Our crates shared by the apps. |
 
-Everything but Settings and the Polkit agent is one Cargo workspace. The root `Cargo.toml` carries
+The Rust apps except Settings and the Polkit agent share a Cargo workspace. The two experimental video tools build separately with Make. The root `Cargo.toml` carries
 the release profile. Settings is a workspace of its own, with its own `Cargo.lock` and
 the same profile in `apps/settings/Cargo.toml`, and the Polkit
 agent is its second member: Denial builds both for every distribution from
@@ -28,6 +28,8 @@ profile changes.
 | [`phone`](apps/phone) | Phone: calls, messages and contacts, on Phonewave's dmail, and the notifier for new SMS |
 | [`calculator`](apps/calculator) | Calculator with exact real and complex arithmetic, a scientific keypad and history; by coffeecode and Travis Geisinger |
 | [`camera`](apps/camera) | Camera app: our own raw pipeline, burst photos, front and back cameras |
+| [`sony-usb`](apps/sony-usb) | External Sony camera viewfinder over USB Streaming (UVC) |
+| [`xperia-video`](apps/xperia-video) | Record MP4 video with the Xperia internal cameras and microphone |
 | [`clock`](apps/clock) | Desktop and mobile clock app: alarms (with `s2idle` hardware RTC wake), world clock, timers and stopwatch |
 | [`clock-service`](apps/clock-service) | `denial-clockd` (session alarm/timer daemon) and `denial-clock-wake` (`CAP_WAKE_ALARM` system wake helper for `s2idle`) |
 | [`files`](apps/files) | Denial's file manager for desktop and mobile: Places, Bookmarks, Storage, List and Grid views, thumbnails, previews, search, FreeDesktop Trash |

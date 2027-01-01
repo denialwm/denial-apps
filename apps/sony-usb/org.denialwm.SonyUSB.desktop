@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Sony USB Viewfinder
+Name[zh_TW]=Sony USB 相機取景器
+Exec=/usr/bin/python3 -I -B /usr/lib/denial-apps/sony-usb/viewfinder.py
+Icon=camera-video
+Terminal=false
+Categories=AudioVideo;Video;
