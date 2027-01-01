@@ -1,11 +1,11 @@
 //! The dialogs, drawn with GPUI: the authentication prompt (`prompt`),
-//! denial-portal's Access request (`access`) and its app chooser
-//! (`chooser`).
+//! denial-portal's Access request (`access`), its app chooser (`chooser`)
+//! and its file chooser (`files`), and the screen-share picker (`share`).
 //!
-//! Each is named `dev.denial.Polkit`, `dev.denial.Access` or
-//! `dev.denial.AppChooser` and takes the
-//! keyboard only when clicked or tapped: typing meant for another window
-//! never lands in it. Its window opens once the other end's first message
+//! Each is named `dev.denial.Polkit`, `dev.denial.Access`,
+//! `dev.denial.AppChooser`, `dev.denial.FileChooser` or
+//! `dev.denial.ScreenShare` and takes the keyboard only when clicked or
+//! tapped: typing meant for another window never lands in it. Its window opens once the other end's first message
 //! is in, so it never shows empty, and takes the card's height.
 //!
 //! On the desktop it is an app window, as Settings is: Denial frames,
@@ -19,14 +19,17 @@
 //! the card is a sheet of the mobile materials, as Settings' dialogs are.
 
 mod access;
+mod choice;
 mod chooser;
+mod files;
 mod link;
 mod prompt;
+pub mod share;
 
 use std::time::Duration;
 
-use denial_look::{Appearance, Look, floating, mobile};
-use denial_look_gpui::{color, solid};
+use denial_look::{APP_ZOOM, Appearance, Look, PRESSED_FILL, floating, lerp_rgb, mobile, motion};
+use denial_look_gpui::{color, control_fill, control_radius, solid};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{
     App, AsyncApp, BoxShadow, Div, ElementId, Font, FontWeight, KeyBinding, Pixels, SharedString,
@@ -38,7 +41,8 @@ use serde_json::Value;
 
 actions!(polkit_dialog, [Cancel, Confirm]);
 
-/// The desktop window's width, and its height until the card is laid out.
+/// The desktop window's width (the file chooser's is its own), and its
+/// height until the card is laid out.
 const DESKTOP_SIZE: (f32, f32) = (520.0, 320.0);
 /// A window whose first message does not come within this long opens
 /// anyway.
@@ -61,6 +65,8 @@ pub enum Kind {
     Access,
     /// Which app opens a link or file; denial-portal started it.
     AppChooser,
+    /// Which files an app opens or saves; denial-portal started it.
+    FileChooser,
 }
 
 pub fn run(kind: Kind) {
@@ -83,6 +89,12 @@ pub fn run(kind: Kind) {
             "dev.denial.AppChooser",
             "Open with",
         ),
+        Kind::FileChooser => (
+            "DENIAL_ACCESS_SOCKET",
+            "DENIAL_ACCESS_TOKEN",
+            "dev.denial.FileChooser",
+            "Files",
+        ),
     };
     let (link, incoming) = match link::Link::connect(socket, token) {
         Ok(connected) => connected,
@@ -91,6 +103,52 @@ pub fn run(kind: Kind) {
             std::process::exit(1);
         }
     };
+    let width = match kind {
+        Kind::FileChooser => files::DESKTOP_WIDTH,
+        _ => DESKTOP_SIZE.0,
+    };
+    start(namespace, title, width, move |frame, options, cx| {
+        // The window never asks to be activated: it waits to be clicked.
+        match kind {
+            Kind::Prompt => open(
+                options,
+                |window, cx| prompt::Prompt::new(frame, link, window, cx),
+                incoming,
+                cx,
+            ),
+            Kind::Access => open(
+                options,
+                |window, cx| access::Access::new(frame, link, window, cx),
+                incoming,
+                cx,
+            ),
+            Kind::AppChooser => open(
+                options,
+                |window, cx| chooser::Chooser::new(frame, link, window, cx),
+                incoming,
+                cx,
+            ),
+            Kind::FileChooser => {
+                files::bind_keys(cx);
+                open(
+                    options,
+                    |window, cx| files::Files::new(frame, link, window, cx),
+                    incoming,
+                    cx,
+                )
+            }
+        }
+    });
+}
+
+/// Starts GPUI with the dialogs' look, fonts and keys, and has `open` open
+/// the window named `namespace`. `width` is the desktop window's.
+fn start(
+    namespace: &'static str,
+    title: &'static str,
+    width: f32,
+    open: impl FnOnce(Frame, WindowOptions, &mut App) + 'static,
+) {
     denial_look::words::register_chinese(crate::words::CHINESE);
     let look = Look::load();
     let phone = std::env::var("DENIAL_SHELL_PROFILE").is_ok_and(|profile| profile == "mobile");
@@ -124,28 +182,8 @@ pub fn run(kind: Kind) {
                 font,
                 mono,
             };
-            let options = frame.window_options(namespace, title);
-            // The window never asks to be activated: it waits to be clicked.
-            match kind {
-                Kind::Prompt => open(
-                    options,
-                    |window, cx| prompt::Prompt::new(frame, link, window, cx),
-                    incoming,
-                    cx,
-                ),
-                Kind::Access => open(
-                    options,
-                    |window, cx| access::Access::new(frame, link, window, cx),
-                    incoming,
-                    cx,
-                ),
-                Kind::AppChooser => open(
-                    options,
-                    |window, cx| chooser::Chooser::new(frame, link, window, cx),
-                    incoming,
-                    cx,
-                ),
-            }
+            let options = frame.window_options(namespace, title, width);
+            open(frame, options, cx);
         });
 }
 
@@ -213,11 +251,13 @@ struct Material {
 impl Material {
     /// As Settings' window and dialogs have it. On the desktop the card is
     /// the window: its backing at the window opacity, which Denial frosts,
-    /// with glass groups on it. On a phone the shell draws the window glass
-    /// under the card, which is an island over it.
+    /// with glass groups on it. On a phone the shell draws only the frosted
+    /// wallpaper under the card, so the card brings all that an app's sheet
+    /// has under it: the window's backing, the dim and the island.
     fn new(look: &Look, phone: bool) -> Self {
         let (fill, alpha) = if phone {
-            look.island_fill()
+            let dimmed = over((0x000000, motion::DIM_ALPHA), look.backing());
+            over(look.island_fill(), dimmed)
         } else {
             look.backing()
         };
@@ -227,6 +267,20 @@ impl Material {
             toolbar: look.group_alpha(),
         }
     }
+}
+
+/// One fill, color and alpha, that looks like `top` painted over `under`.
+fn over(top: (u32, f32), under: (u32, f32)) -> (u32, f32) {
+    let alpha = top.1 + under.1 * (1.0 - top.1);
+    if alpha <= 0.0 {
+        return (top.0, 0.0);
+    }
+    let channel = |shift: u32| {
+        let of = |rgb: u32| ((rgb >> shift) & 0xFF) as f32;
+        let mixed = (of(top.0) * top.1 + of(under.0) * under.1 * (1.0 - top.1)) / alpha;
+        (mixed.round() as u32) << shift
+    };
+    (channel(16) | channel(8) | channel(0), alpha)
 }
 
 /// What both dialogs share: the look, the card and its controls.
@@ -241,7 +295,8 @@ pub struct Frame {
 }
 
 impl Frame {
-    fn window_options(&self, namespace: &str, title: &str) -> WindowOptions {
+    /// `width` is the desktop window's.
+    fn window_options(&self, namespace: &str, title: &str, width: f32) -> WindowOptions {
         // Both take the card's height once it is laid out.
         let (bounds, kind) = if self.phone {
             // A sheet across the whole screen.
@@ -260,10 +315,7 @@ impl Frame {
                 }),
             )
         } else {
-            (
-                size(px(DESKTOP_SIZE.0), px(DESKTOP_SIZE.1)),
-                WindowKind::Normal,
-            )
+            (size(px(width), px(DESKTOP_SIZE.1)), WindowKind::Normal)
         };
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(gpui::Bounds {
@@ -299,9 +351,13 @@ impl Frame {
     }
 
     /// The floating toolbar material the reply field and the buttons sit
-    /// on, as application search fields and toolbar actions have it.
+    /// on, as application search fields and toolbar actions have it. On a
+    /// phone's sheet, a control's fill, as in the apps' own sheets.
     fn toolbar<E: Styled>(&self, element: E) -> E {
         let look = &self.look;
+        if self.phone {
+            return element.rounded(control_radius(look)).bg(control_fill(look));
+        }
         let dark = look.appearance == Appearance::Dark;
         element
             .rounded(self.toolbar_radius())
@@ -334,12 +390,16 @@ impl Frame {
         let look = &self.look;
         let material = self.material;
         let viewport = window.viewport_size();
+        // A phone's sheet leaves its width to Denial, always: until Denial
+        // first answers the window is one pixel wide, and GPUI keeps a
+        // width the app asked for.
+        let width = if self.phone { px(0.) } else { viewport.width };
         // Fit the window to the card, once the card is laid out.
         let fit = canvas(
             move |bounds, window, _| {
                 let height = bounds.size.height.ceil();
                 if (height - viewport.height).abs() > px(0.5) && height > px(0.) {
-                    window.resize(size(viewport.width, height));
+                    window.resize(size(width, height));
                 }
             },
             |_, _, _, _| {},
@@ -360,10 +420,14 @@ impl Frame {
             .child(content.relative().left(px(shake)))
             .child(fit);
         if self.phone {
+            // The shell's own measures, whatever the apps scale is: the
+            // radius of its glass under the card, and its gesture zone.
+            let shell = |length: f32| px(length / window.zoom());
             card = card
-                .rounded_t(px(self.card_radius()))
-                .px(px(22.0 + denial_look::INSET))
-                .pb(px(20.0 + mobile::GESTURE_INSET));
+                .rounded_t(shell(self.card_radius()))
+                .px(px(18.))
+                .pt(px(20.))
+                .pb(px(14.) + shell(mobile::GESTURE_INSET * APP_ZOOM));
             if material.alpha < 1.0 || look.appearance == Appearance::Light {
                 card = card
                     .border_t(px(floating::EDGE_WIDTH))
@@ -375,7 +439,8 @@ impl Frame {
 
     /// A button on the toolbar material, 44 high. The one that goes ahead
     /// is told apart by an accent tint alone. `live` false shows its label
-    /// faint; the caller adds what a click does.
+    /// faint; the caller adds what a click does. On a phone it is a touch
+    /// high, and the one that goes ahead is the accent itself.
     fn button(
         &self,
         id: impl Into<ElementId>,
@@ -385,6 +450,35 @@ impl Frame {
     ) -> Stateful<Div> {
         let look = &self.look;
         let foreground = look.palette.foreground;
+        if self.phone {
+            let (fill, ink, pressed) = if primary {
+                let pressed = lerp_rgb(look.accent, foreground, PRESSED_FILL);
+                (solid(look.accent), look.on_accent, solid(pressed))
+            } else {
+                let pressed = color(foreground, PRESSED_FILL);
+                (control_fill(look), foreground, pressed)
+            };
+            return div()
+                .id(id)
+                .h(px(mobile::TOUCH))
+                .min_w(px(84.))
+                .px(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(control_radius(look))
+                .whitespace_nowrap()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(solid(ink))
+                .bg(fill)
+                .when(live, |button| {
+                    button.cursor_pointer().active(move |s| s.bg(pressed))
+                })
+                .when(!live, |button| button.opacity(0.45))
+                .child(denial_look_gpui::say(label));
+        }
         let radius = self.toolbar_radius();
         let face = div()
             .id("face")
@@ -418,14 +512,13 @@ impl Frame {
             .child(tint)
     }
 
-    /// A row of buttons at the end.
+    /// A row of buttons at the end; on a phone they share its width.
     fn buttons(&self, buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
-        div()
-            .flex()
-            .gap(px(10.))
-            .pt(px(8.))
-            .justify_end()
-            .children(buttons)
+        div().flex().gap(px(10.)).pt(px(8.)).justify_end().children(
+            buttons
+                .into_iter()
+                .map(|button| button.when(self.phone, |button| button.flex_1().min_w_0())),
+        )
     }
 }
 
@@ -449,4 +542,29 @@ fn monogram(name: &str, diameter: f32) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(solid(denial_look::on(fill)))
         .child(letter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fills_stack_into_one() {
+        assert_eq!(over((0x123456, 1.0), (0xFFFFFF, 0.5)), (0x123456, 1.0));
+        assert_eq!(over((0x000000, 0.0), (0x204060, 0.5)), (0x204060, 0.5));
+        assert_eq!(over((0xFFFFFF, 0.5), (0x000000, 1.0)), (0x808080, 1.0));
+    }
+
+    /// Nothing but the wallpaper is under a phone's sheet: it stays as deep
+    /// as an app's window, so its text reads on any wallpaper.
+    #[test]
+    fn a_phones_sheet_is_as_deep_as_a_window() {
+        let look = Look::from_settings(&serde_json::json!({
+            "appearance": {
+                "transparencyMode": "glass",
+                "glass": { "appearance": "dark", "windowOpacity": 0.2 }
+            }
+        }));
+        assert!(Material::new(&look, true).alpha >= look.backing().1);
+    }
 }

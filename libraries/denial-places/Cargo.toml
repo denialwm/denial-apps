@@ -1,0 +1,13 @@
+[package]
+name = "denial-places"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+denial-look = { path = "../denial-look" }
+denial-look-gpui = { path = "../denial-look-gpui" }
+# The local denialwm/gpui checkout, as the apps build against.
+gpui = { path = "../../../gpui/crates/gpui" }
+libc = "0.2"

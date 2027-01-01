@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Files</title>
+  <defs>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <path fill="#fff" d="M0 0H1024V1024H0Z"/>
+      <g fill="#000" stroke="#000">
+        <path stroke-width="80" d="M334 448H884C858 560 826 650 788 712C758 762 716 788 656 788H150C196 740 222 680 242 600C262 510 280 448 334 448Z"/>
+      </g>
+    </mask>
+    <filter id="under" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dy="12" result="b"/>
+      <feFlood flood-color="#8b6ad6" flood-opacity="0.22"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect x="14" y="14" width="996" height="996" rx="108" fill="#ffffff"/>
+  <g filter="url(#under)">
+    <g fill="#8b6ad6">
+      <path d="M334 448H884C858 560 826 650 788 712C758 762 716 788 656 788H150C196 740 222 680 242 600C262 510 280 448 334 448Z"/>
+    </g>
+    <g fill="#c7b7fa">
+      <path mask="url(#m)" d="M148 340C148 272 182 236 248 236H396C430 236 452 246 474 270L516 316H704C768 316 804 350 804 408V520L300 700L148 760Z"/>
+    </g>
+  </g>
+</svg>

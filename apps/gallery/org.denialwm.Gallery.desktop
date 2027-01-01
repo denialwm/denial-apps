@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Gallery
+Name[zh_CN]=图库
+Comment=View and edit photos and videos
+Comment[zh_CN]=查看和编辑照片与视频
+Exec=/home/logix/.local/bin/gallery %f
+Icon=org.denialwm.Gallery
+Terminal=false
+Categories=Graphics;Photography;Viewer;
+Keywords=photos;pictures;images;gallery;albums;videos;
+MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/tiff;video/mp4;video/x-matroska;video/webm;video/quicktime;

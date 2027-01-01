@@ -86,6 +86,16 @@ pub struct Section {
     /// Not on the phone yet: the island says this instead of its items,
     /// which stay here for when it is.
     pub pending: Option<&'static str>,
+    /// The screen that shows them, for settings the page only leads to:
+    /// search finds them here and opens it.
+    pub screen: Option<Sub>,
+}
+
+/// A screen of its own that holds settings of a page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sub {
+    Wallpapers,
+    AlwaysOn,
 }
 
 pub struct Item {
@@ -115,9 +125,17 @@ pub enum Source {
     Denial(&'static str),
     /// A choice in Denial's document: the words its options are kept as.
     Words(&'static str, &'static [&'static str]),
+    /// A choice in Denial's document: the whole numbers its options are kept
+    /// as.
+    Numbers(&'static str, &'static [u32]),
     /// A number in Denial's document, from the first to the second, on a
     /// slider.
     Range(&'static str, f32, f32),
+    /// A speed on a slider, kept in Denial's document as how long things
+    /// take against their tuned time, from the first (fastest) to the second
+    /// (slowest). The slider goes from slowest to fastest evenly in ratio, so
+    /// the tuned speed is in its middle.
+    Speed(&'static str, f32, f32),
     /// The media volume, through Denial.
     Volume,
     /// The modem call playback level, through Phonewave's callaudio.
@@ -138,6 +156,8 @@ impl Source {
 pub enum SliderUnit {
     Percent,
     Pixels,
+    /// Pixels kept as a whole number.
+    WholePixels,
     Degrees,
     Decimal,
     Multiplier,
@@ -225,6 +245,7 @@ const fn section(title: &'static str, items: &'static [Item]) -> Section {
         items,
         pending: None,
         disclosure: None,
+        screen: None,
     }
 }
 
@@ -235,12 +256,18 @@ const fn lead(items: &'static [Item]) -> Section {
         items,
         pending: None,
         disclosure: None,
+        screen: None,
     }
 }
 
 impl Section {
     const fn under(mut self, disclosure: &'static str) -> Self {
         self.disclosure = Some(disclosure);
+        self
+    }
+
+    const fn on(mut self, screen: Sub) -> Self {
+        self.screen = Some(screen);
         self
     }
 
@@ -389,6 +416,9 @@ pub static GROUPS: &[Group] = &[
                         item("layout.frames", "Show window frames", Kind::Toggle(false))
                             .denial("layout.windowFrames")
                             .only("layout.windows", &[0]),
+                        item("layout.snapZones", "Snap windows to screen edges", Kind::Toggle(true))
+                            .denial("layout.snapZones")
+                            .only("layout.windows", &[0]),
                         item("layout.focus", "Focus follows the cursor", Kind::Toggle(false))
                             .denial("layout.focusFollowsCursor"),
                         item("layout.minimized", "Minimized windows", Kind::Segmented(&["On desktop", "Off-screen"], 1))
@@ -450,6 +480,11 @@ pub static GROUPS: &[Group] = &[
                 icon: Icon::Copy,
                 summary: "Launcher, dashboard, notifications, HUD",
                 content: Content::Settings(&[
+                    section("Screen edges", &[
+                        item("overlays.overFullscreen", "Open over full-screen apps", Kind::Toggle(true))
+                            .detail("Off, the launcher and dashboard edges rest while an app is full screen on their screen. Shortcuts still open them")
+                            .denial("overlays.openOverFullscreen"),
+                    ]),
                     section("Launcher", &[
                         item("overlays.launcherAnchor", "Anchor", Kind::Choice(ANCHOR_LABELS, 4))
                             .from(Source::Words("overlays.launcher.anchor", ANCHOR_VALUES)),
@@ -510,36 +545,91 @@ pub static GROUPS: &[Group] = &[
                             .icon(Icon::Photos)
                             .from(Source::Own),
                     ],
+                ), section(
+                    "Phone",
+                    &[item("monitor.phoneScreen", "Phone screen", Kind::Toggle(true))
+                        .detail("Off, it turns off while the monitor shows the desktop")
+                        .denial("power.phoneScreenWithMonitor")],
                 )]),
             },
             Page {
                 id: "sound",
                 title: "Sound and vibration",
                 icon: Icon::Speaker,
-                summary: "Volume, ringtone, vibration",
+                summary: "Silent, volume, ringtone, vibration",
                 content: Content::Settings(&[
+                    lead(&[item("sound.silent", "Silent", Kind::Toggle(false))
+                        .detail("Calls and notifications vibrate and make no sound")
+                        .icon(Icon::BellOff)
+                        .denial("sound.silent")]),
                     section(
                         "Volume",
                         &[
                             item("sound.media", "Media", Kind::Slider(0.5))
-                                .detail("Apps, ringtones, alarms and other playback")
+                                .detail("Apps that play sound")
                                 .from(Source::Volume),
+                            measured(
+                                "sound.ring",
+                                "Ring volume",
+                                "sound.ringVolume",
+                                0.8,
+                                0.0,
+                                1.0,
+                                SliderUnit::Percent,
+                            )
+                            .detail("Incoming calls"),
+                            measured(
+                                "sound.notificationVolume",
+                                "Notification volume",
+                                "sound.notificationVolume",
+                                0.6,
+                                0.0,
+                                1.0,
+                                SliderUnit::Percent,
+                            )
+                            .detail("Messages and notifications"),
+                            measured(
+                                "sound.alarmVolume",
+                                "Alarm volume",
+                                "sound.alarmVolume",
+                                0.8,
+                                0.15,
+                                1.0,
+                                SliderUnit::Percent,
+                            )
+                            .detail("Alarms and timers"),
                             item("sound.call", "In-call volume", Kind::Slider(0.0))
                                 .from(Source::CallVolume),
                         ],
                     ),
                     section(
-                        "Calls",
+                        "Sounds",
                         &[
-                            item(
-                                "sound.ringtone",
-                                "Ringtone",
-                                Kind::Choice(&["Denial", "Glass", "Pulse", "Morning", "Silent"], 0),
-                            )
-                            .fixed(),
-                            item("sound.vibrate", "Vibrate for calls", Kind::Toggle(true))
+                            item("sound.ringtone", "Ringtone", Kind::Opens)
+                                .icon(Icon::Phone)
+                                .from(Source::Own),
+                            item("sound.vibrateForCalls", "Vibrate for calls", Kind::Toggle(true))
                                 .icon(Icon::Vibrate)
-                                .fixed(),
+                                .denial("sound.vibrateForCalls"),
+                            item("sound.messageTone", "Message sound", Kind::Opens)
+                                .icon(Icon::Message)
+                                .from(Source::Own),
+                            item("sound.notificationTone", "Notification sound", Kind::Opens)
+                                .icon(Icon::Bell)
+                                .from(Source::Own),
+                            measured(
+                                "sound.notificationVibration",
+                                "Notification vibration",
+                                "sound.notificationVibration",
+                                1.0,
+                                0.0,
+                                1.0,
+                                SliderUnit::Percent,
+                            )
+                            .detail("Android apps, and every app in Silent"),
+                            item("sound.alarmTone", "Alarm sound", Kind::Opens)
+                                .icon(Icon::Timer)
+                                .from(Source::Own),
                         ],
                     ),
                     section(
@@ -580,7 +670,7 @@ pub static GROUPS: &[Group] = &[
                     lead(&[
                         item("notifications.dnd", "Do not disturb", Kind::Toggle(false))
                             .detail("No popups, sounds or vibration")
-                            .icon(Icon::Moon)
+                            .icon(Icon::DoNotDisturb)
                             .denial("notifications.doNotDisturb"),
                     ]),
                     section(
@@ -740,13 +830,19 @@ pub static GROUPS: &[Group] = &[
                 icon: Icon::Palette,
                 summary: "Wallpaper, accent, glass",
                 content: Content::Settings(&[
+                    section(
+                        "Wallpaper",
+                        &[
+                            item("style.pauseWallpaper", "Pause live wallpaper under apps", Kind::Toggle(false))
+                                .detail("A moving wallpaper stops while an app is open, even a translucent one")
+                                .denial("appearance.pauseLiveWallpaperUnderApps"),
+                        ],
+                    )
+                    .on(Sub::Wallpapers),
                     lead(&[
                         item("style.wallpaper", "Wallpaper", Kind::Opens)
                             .icon(Icon::Photos)
                             .from(Source::Own),
-                        item("style.pauseWallpaper", "Pause live wallpaper under apps", Kind::Toggle(false))
-                            .detail("A moving wallpaper stops while an app is open, even a translucent one")
-                            .denial("appearance.pauseLiveWallpaperUnderApps"),
                         item(
                             "style.accent",
                             "Accent colour",
@@ -765,6 +861,9 @@ pub static GROUPS: &[Group] = &[
                         )
                         .icon(Icon::Palette)
                         .from(Source::Own),
+                        item("style.wallpaperAccent", "Wallpaper colours", Kind::Opens)
+                            .from(Source::Own)
+                            .only("style.accent", &[0]),
                         item("style.customAccent", "Custom accent colour", Kind::Opens)
                             .detail("The focused-window border follows the accent.")
                             .from(Source::Own),
@@ -956,6 +1055,13 @@ pub static GROUPS: &[Group] = &[
                                 Kind::Toggle(true),
                             )
                             .denial("appearance.focusedWindowBorderEnabled"),
+                            measured(
+                                "style.focusBorderWidth", "Focused-window border width",
+                                "appearance.focusedWindowBorderWidth",
+                                1.0, 1.0, 8.0, SliderUnit::WholePixels,
+                            )
+                            .detail("Drawn outside the window, so it never covers what is in it")
+                            .only("style.focusBorder", &[1]),
                             item("style.allowTransparency", "Allow transparent windows", Kind::Action(""))
                                 .from(Source::Own),
                             measured(
@@ -990,10 +1096,8 @@ pub static GROUPS: &[Group] = &[
                     section(
                         "Motion",
                         &[
-                            measured(
-                                "style.animationDuration", "Animation duration", "animations.durationScale",
-                                1.0, 0.5, 2.0, SliderUnit::Percent,
-                            ),
+                            item("style.animationSpeed", "Animation speed", Kind::Slider(0.5))
+                                .from(Source::Speed("animations.durationScale", 0.5, 2.0)),
                             measured(
                                 "style.panelTravel", "Desktop panel travel", "animations.panelTravel",
                                 32.0, 0.0, 96.0, SliderUnit::Pixels,
@@ -1006,6 +1110,9 @@ pub static GROUPS: &[Group] = &[
                             item("style.shade", "Phone shade", Kind::Choice(&["Fade in", "Glass sheet"], 1))
                                 .detail("How notifications and quick settings come down on a phone")
                                 .from(Source::Words("animations.shadeStyle", &["fade", "sheet"])),
+                            item("style.homeZoom", "Zoom the wallpaper on the home screen", Kind::Toggle(true))
+                                .detail("It moves closer as an app opens and settles back as you go home")
+                                .denial("animations.homeWallpaperZoom"),
                             item("style.resetMotion", "Reset animations", Kind::Action("")).from(Source::Own),
                         ],
                     ).under("Motion"),
@@ -1034,6 +1141,12 @@ pub static GROUPS: &[Group] = &[
                             )
                             .denial("lockScreen.showSystemStatus"),
                             item(
+                                "style.clockBattery",
+                                "Show the battery under the clock",
+                                Kind::Toggle(true),
+                            )
+                            .denial("lockScreen.showClockBattery"),
+                            item(
                                 "style.lockAnimation",
                                 "Animate lock screen",
                                 Kind::Toggle(true),
@@ -1055,7 +1168,7 @@ pub static GROUPS: &[Group] = &[
                 id: "security",
                 title: "Lock screen and security",
                 icon: Icon::Lock,
-                summary: "Screen lock, fingerprint",
+                summary: "Screen lock, fingerprint, always-on display, shortcuts",
                 content: Content::Settings(&[
                     section(
                         "Unlocking",
@@ -1090,6 +1203,17 @@ pub static GROUPS: &[Group] = &[
                                 ),
                             )
                             .from(Source::Own),
+                        ],
+                    ),
+                    section(
+                        "Lock screen",
+                        &[
+                            item("security.alwaysOn", "Always-on display", Kind::Opens)
+                                .from(Source::Own),
+                            item("security.shortcutLeft", "Left shortcut", Kind::Opens)
+                                .from(Source::Own),
+                            item("security.shortcutRight", "Right shortcut", Kind::Opens)
+                                .from(Source::Own),
                         ],
                     ),
                 ]),
@@ -1145,8 +1269,25 @@ pub static GROUPS: &[Group] = &[
                 id: "permissions",
                 title: "Permissions",
                 icon: Icon::Key,
-                summary: "Keyboard shortcut access",
+                summary: "Keyboard shortcuts, screen sharing",
                 content: Content::Permissions,
+            },
+            // The apps' remote-control answers follow the switch.
+            Page {
+                id: "remote-control",
+                title: "Remote control",
+                icon: Icon::Mouse,
+                summary: "Automation, apps that may control the desktop",
+                content: Content::Settings(&[section(
+                    "Automation",
+                    &[item(
+                        "remote-control.automation",
+                        "Automation protocols",
+                        Kind::Toggle(false),
+                    )
+                    .detail("Programs such as wlrctl and wtype can move the pointer and type without asking. Sandboxed apps never can.")
+                    .denial("automation.protocols")],
+                )]),
             },
             Page {
                 id: "apps",
@@ -1162,6 +1303,9 @@ pub static GROUPS: &[Group] = &[
                         item("apps.phone", "Phone", Kind::Choice(&["Calls"], 0))
                             .icon(Icon::Phone)
                             .fixed(),
+                        item("apps.camera", "Camera app", Kind::Opens)
+                            .icon(Icon::Image)
+                            .from(Source::Own),
                         item("apps.clearDefaults", "Clear default apps", Kind::Action(""))
                             .detail("Ask again which app opens links and files")
                             .from(Source::Own),
@@ -1199,12 +1343,19 @@ pub static GROUPS: &[Group] = &[
                     section(
                         "Keyboard",
                         &[
-                            item("language.layout", "Keyboard layout", Kind::Opens)
+                            item("language.layout", "Keyboard layouts", Kind::Opens)
                                 .from(Source::Own),
                             item("language.suggestions", "Suggestion languages", Kind::Opens)
                                 .from(Source::Own),
                             item("language.correct", "Autocorrect", Kind::Toggle(true))
                                 .denial("osk.autocorrect"),
+                            item(
+                                "language.capitals",
+                                "Auto-capitalization",
+                                Kind::Toggle(true),
+                            )
+                            .detail("Start sentences and names with a capital")
+                            .denial("osk.autoCapitals"),
                             item(
                                 "language.popup",
                                 "Show the key you press",
@@ -1218,7 +1369,18 @@ pub static GROUPS: &[Group] = &[
                             )
                             .detail("On a phone, the app fits above the keyboard instead of under it")
                             .denial("osk.resizeApps"),
-                            item("language.height", "Keyboard height", Kind::Slider(0.5)).fixed(),
+                            item("language.split", "Split keyboard", Kind::Toggle(true))
+                                .detail("On a wide screen, the keys part in two halves, one under each thumb")
+                                .denial("osk.split"),
+                            measured(
+                                "language.height",
+                                "Keyboard height",
+                                "osk.height",
+                                1.0,
+                                0.8,
+                                1.3,
+                                SliderUnit::Percent,
+                            ),
                         ],
                     ),
                 ]),
@@ -1421,8 +1583,20 @@ pub fn set_lights(present: bool) {
     LIGHTS.store(present, Ordering::Relaxed);
 }
 
+static PLUGIN_PAGES: AtomicBool = AtomicBool::new(false);
+
+/// Whether a plugin the shell runs has options. Denial's own plugins have
+/// them without the plugin manager too.
+pub fn set_plugin_pages(present: bool) {
+    PLUGIN_PAGES.store(present, Ordering::Relaxed);
+}
+
 pub fn set_mobile(present: bool) {
     MOBILE.store(present, Ordering::Relaxed);
+}
+
+pub fn mobile() -> bool {
+    MOBILE.load(Ordering::Relaxed)
 }
 
 /// Whether BlueZ runs here with an adapter, as Settings last found; so
@@ -1443,7 +1617,7 @@ pub fn shown(page: &Page) -> bool {
         // A hotspot shares over Wi-Fi.
         Content::Unavailable if page.id == "hotspot" => WIFI.load(Ordering::Relaxed),
         Content::Monitor(_) => MONITOR.load(Ordering::Relaxed),
-        Content::Plugins => crate::plugins::available(),
+        Content::Plugins => crate::plugins::available() || PLUGIN_PAGES.load(Ordering::Relaxed),
         Content::Lights => LIGHTS.load(Ordering::Relaxed),
         Content::Developer => DEVELOPER.load(Ordering::Relaxed),
         _ => true,
@@ -1470,6 +1644,21 @@ pub fn find(key: &str) -> Option<&'static Item> {
         .find(|item| item.key == key)
 }
 
+/// The hours night light's set times can start and end on, as Denial keeps
+/// them.
+const HOURS: &[&str] = &[
+    "00:00", "01:00", "02:00", "03:00", "04:00", "05:00", "06:00", "07:00", "08:00", "09:00",
+    "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00", "19:00",
+    "20:00", "21:00", "22:00", "23:00",
+];
+
+/// The icons in a row on the home screen, and how Denial keeps them: 0 goes by
+/// the screen's width.
+const PER_ROW: &[&str] = &[
+    "Automatic", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+];
+const PER_ROW_COUNTS: &[u32] = &[0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
 /// The Display page's settings under its screen controls, each only on a
 /// device that has what it needs: a light sensor, the home screen, or a panel
 /// that keeps a picture while off. More of the dark screen's options go last.
@@ -1483,9 +1672,40 @@ pub static DISPLAY_SETTINGS: &[Section] = &[
         ],
     ),
     section(
+        "Night light",
+        &[
+            item("display.nightLight", "Warmer screen at night", Kind::Toggle(false))
+                .detail("Takes blue out of the picture. While an app such as wlsunset tints the screen, this shows or hides its tint instead")
+                .denial("display.nightLight.enabled"),
+            measured("display.nightWarmth", "Warmth", "display.nightLight.warmth", 0.4, 0.0, 1.0, SliderUnit::Percent),
+            item(
+                "display.nightSchedule",
+                "When",
+                Kind::Choice(&["Whenever it is on", "Sunset to sunrise", "Set times"], 0),
+            )
+            .from(Source::Words("display.nightLight.schedule", &["always", "sun", "times"])),
+            item("display.nightFrom", "From", Kind::Choice(HOURS, 21))
+                .from(Source::Words("display.nightLight.from", HOURS))
+                .only("display.nightSchedule", &[2]),
+            item("display.nightTo", "Until", Kind::Choice(HOURS, 7))
+                .from(Source::Words("display.nightLight.to", HOURS))
+                .only("display.nightSchedule", &[2]),
+        ],
+    ),
+    section(
         "Home screen",
         &[
             measured("display.homeLabels", "App name size", "appearance.homeLabelSize", 13.0, 11.0, 18.0, SliderUnit::Count),
+            measured("display.homeIcons", "App icon size", "appearance.homeIconScale", 1.0, 0.7, 1.0, SliderUnit::Percent),
+            item(
+                "display.homeColumns",
+                "Icons per row",
+                Kind::Choice(PER_ROW, 0),
+            )
+            .detail("On the home screen and in the app drawer. A narrow screen shows as many as fit")
+            .from(Source::Numbers("appearance.homeColumns", PER_ROW_COUNTS)),
+            item("display.homeColumnsLandscape", "Icons per row in landscape", Kind::Choice(PER_ROW, 0))
+                .from(Source::Numbers("appearance.homeColumnsLandscape", PER_ROW_COUNTS)),
         ],
     ),
     section(
@@ -1499,16 +1719,37 @@ pub static DISPLAY_SETTINGS: &[Section] = &[
     section(
         "Always-on display",
         &[
+            item("display.alwaysOn", "Always-on display", Kind::Opens).from(Source::Own),
+        ],
+    ),
+    section(
+        "Always-on display",
+        &[
             item("display.aod", "Show the clock while locked", Kind::Toggle(true))
-                .detail("The time and date stay on the dark screen. Over a moving wallpaper they stay on black")
+                .detail("The time and date stay on the dark screen")
                 .denial("lockScreen.alwaysOnDisplay"),
+            measured(
+                "display.alwaysOnBrightness",
+                "Brightness",
+                "lockScreen.alwaysOnBrightness",
+                0.5,
+                0.0,
+                1.0,
+                SliderUnit::Percent,
+            )
+            .detail("How bright the dark screen stays")
+            .only("display.aod", &[1]),
+            item("display.alwaysOnContent", "What it shows", Kind::Opens)
+                .from(Source::Own)
+                .only("display.aod", &[1]),
             item("display.fingerprintDark", "Show the fingerprint sensor", Kind::Toggle(true))
                 .icon(Icon::Fingerprint)
                 .detail("Only the sensor's ring stays on the dark screen, so you know where to touch")
                 .denial("lockScreen.fingerprintWhileDark")
                 .only("display.aod", &[0]),
         ],
-    ),
+    )
+    .on(Sub::AlwaysOn),
 ];
 
 pub static INPUT_DECK_CONTROLS: &[Section] = &[lead(&[
@@ -1626,6 +1867,14 @@ mod tests {
             ) = (item.source, &item.kind)
             {
                 assert_eq!(words.len(), options.len(), "{}", item.key);
+            }
+            if let (Source::Numbers(_, numbers), Kind::Choice(options, _)) =
+                (item.source, &item.kind)
+            {
+                assert_eq!(numbers.len(), options.len(), "{}", item.key);
+                for (number, option) in numbers.iter().zip(*options) {
+                    assert!(*number == 0 || number.to_string() == *option, "{}", item.key);
+                }
             }
         }
     }

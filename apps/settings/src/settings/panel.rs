@@ -17,7 +17,7 @@ use crate::denial::{self, Appearance, Output};
 const BRIGHTNESS: &str = "display.brightness";
 /// Seconds the idle screen may stay on; None for always.
 /// How much larger than the screen's scale apps are drawn.
-const APP_SIZES: [f64; 7] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+const APP_SIZES: [f64; 8] = [1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 const APPEARANCES: [Appearance; 3] = [
     Appearance::Dark,
     Appearance::Light,
@@ -323,9 +323,9 @@ impl Settings {
             cx.background_executor().timer(denial::KEEP).await;
             // Denial has gone back on its own; the question is moot.
             let _ = this.update(cx, |view, cx| {
-                if matches!(view.dialog, Some((Dialog::Keep { token: asked, .. }, _)) if asked == token)
+                if matches!(view.dialog.active(), Some(Dialog::Keep { token: asked, .. }) if *asked == token)
                 {
-                    view.dialog = None;
+                    view.close_dialog();
                     view.reread_panel(cx);
                     view.reread_monitor(cx);
                 }
@@ -342,7 +342,7 @@ impl Settings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.dialog = None;
+        self.close_dialog();
         window.focus(&self.focus_handle, cx);
         cx.notify();
         let link = self.denial.link.clone();

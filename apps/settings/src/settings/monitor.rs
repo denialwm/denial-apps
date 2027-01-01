@@ -18,7 +18,6 @@ use super::{Dialog, Layer, Screen, Settings};
 use crate::catalog::{self, Section};
 use crate::denial;
 use crate::droidloom;
-use crate::wallpaper;
 
 /// How often Settings looks for a monitor.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -81,11 +80,6 @@ impl Settings {
             )
             .into(),
         )
-    }
-
-    pub(super) fn read_monitor_wallpaper(&mut self) {
-        let output = self.monitor.as_ref().map(|monitor| monitor.name.as_str());
-        self.wallpapers.monitor = output.and_then(|name| wallpaper::current(Some(name)));
     }
 
     /// The Monitor page's islands: the scale and refresh rate, then its

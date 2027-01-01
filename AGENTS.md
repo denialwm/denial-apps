@@ -78,6 +78,15 @@ its list also scrolls the screen under it. `modal_island` is over the blur
 and takes every touch over it; `modal_layer` dims the window and takes the
 touches around it.
 
+## Checking an app off screen
+
+`tools/app-check [--phone] APP [STEP...]` builds an app, opens it in a sealed
+session, taps, scrolls and types as told, and prints the path of one picture
+with every shot. `tools/app-check --help` lists the steps. It takes 7 seconds
+after the build and nothing appears on the desktop. There is no Denial, phone
+or system service in there: pages that need one say so, unless `--path`
+brings a stand-in program or `--denial` a stand-in Denial. A mouse drag is not a finger's: use `scroll`.
+
 ## Building and trying on a phone
 
 Each app's README says how it is built for the phones. Phonewave's

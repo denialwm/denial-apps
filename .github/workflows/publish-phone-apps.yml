@@ -6,9 +6,15 @@ on:
     branches:
       - main
     paths:
-      - 'apps/calls/**'
+      - 'apps/vector5/**'
       - 'apps/camera/**'
-      - 'apps/messages/**'
+      - 'apps/clock/**'
+      - 'apps/clock-service/**'
+      - 'apps/files/**'
+      - 'apps/gallery/**'
+      - 'apps/phone/**'
+      - 'apps/packages/**'
+      - 'apps/packages-service/**'
       - 'apps/sensors/**'
       - 'libraries/**'
       - '!libraries/denial-plugins/**'

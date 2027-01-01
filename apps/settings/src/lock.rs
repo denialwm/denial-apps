@@ -30,6 +30,84 @@ pub fn fingerprint_under_display() -> bool {
     *PRESENT
 }
 
+/// What Phonewave's encryption says of this phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Encryption {
+    /// The person's home is under an fscrypt key.
+    pub home: bool,
+    /// The phone has TrustZone, and the driver for it, to keep the key
+    /// securely; None when the encryption service does not answer.
+    pub trustzone: Option<bool>,
+    /// The key is sealed by a TrustZone KeyMint key, which the phone's
+    /// hardware keeps; false when the service does not answer.
+    pub hardware_key: bool,
+}
+
+/// The phone's encryption where Phonewave's `phonewave-encryption` is
+/// installed; None without it, or when the home cannot be asked, so
+/// Settings speaks of encryption only where a phone has it.
+pub fn encryption() -> Option<Encryption> {
+    if !std::path::Path::new("/usr/bin/phonewave-encryption").exists() {
+        return None;
+    }
+    let home = encrypted(std::path::Path::new(&std::env::var_os("HOME")?))?;
+    let flags = service_flags();
+    Some(Encryption {
+        home,
+        trustzone: flags.map(|flags| flags & TRUSTZONE != 0),
+        hardware_key: flags.is_some_and(|flags| flags & KEYMINT != 0),
+    })
+}
+
+/// The encryption service's socket, which the person's `gatekeeper` group
+/// may ask, and its status reply's flags for a key sealed by TrustZone
+/// KeyMint and for TrustZone on this boot.
+const ENCRYPTION_SOCKET: &str = "/run/phonewave-encryption/unlock.sock";
+const KEYMINT: u32 = 32;
+const TRUSTZONE: u32 = 64;
+
+/// The encryption service's own word on the key: a status request, a
+/// 24-byte header with no secrets, and the flags of its 24-byte reply.
+fn service_flags() -> Option<u32> {
+    use std::io::{Read, Write};
+    let mut stream = std::os::unix::net::UnixStream::connect(ENCRYPTION_SOCKET).ok()?;
+    let limit = Some(std::time::Duration::from_secs(2));
+    stream.set_read_timeout(limit).ok()?;
+    stream.set_write_timeout(limit).ok()?;
+    let mut request = [0u8; 24];
+    request[..8].copy_from_slice(b"PWEN1\0\0\0");
+    request[8..12].copy_from_slice(&1u32.to_le_bytes());
+    stream.write_all(&request).ok()?;
+    let mut reply = [0u8; 24];
+    stream.read_exact(&mut reply).ok()?;
+    flags_in(&reply)
+}
+
+/// The flags of a status reply: None for a reply that is not one, or not a
+/// success.
+fn flags_in(reply: &[u8; 24]) -> Option<u32> {
+    let word =
+        |at: usize| u32::from_le_bytes([reply[at], reply[at + 1], reply[at + 2], reply[at + 3]]);
+    (&reply[..8] == b"PWER1\0\0\0" && word(8) == 0).then_some(word(16))
+}
+
+/// The folder's attributes say it is encrypted; None when statx cannot
+/// tell.
+fn encrypted(path: &std::path::Path) -> Option<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: path ends with a NUL and stat is a statx for the kernel to fill.
+    let done = unsafe { libc::statx(libc::AT_FDCWD, path.as_ptr(), 0, 0, stat.as_mut_ptr()) };
+    if done != 0 {
+        return None;
+    }
+    // SAFETY: statx succeeded, so it filled stat.
+    let stat = unsafe { stat.assume_init() };
+    let bit = libc::STATX_ATTR_ENCRYPTED as u64;
+    (stat.stx_attributes_mask & bit != 0).then_some(stat.stx_attributes & bit != 0)
+}
+
 /// Digits a new lock PIN has; deniald holds the same. A PIN set before with
 /// 4 to 12 still opens the lock and proves itself here until it is changed.
 pub const PIN_DIGITS: usize = 6;
@@ -194,6 +272,30 @@ mod tests {
         assert!(may_be_pin("1234"));
         assert!(may_be_pin("123456789012"));
         assert!(!may_be_pin("123"));
+    }
+
+    #[test]
+    fn flags_come_from_a_good_status_reply_only() {
+        let reply = |status: i32, flags: u32| {
+            let mut bytes = [0u8; 24];
+            bytes[..8].copy_from_slice(b"PWER1\0\0\0");
+            bytes[8..12].copy_from_slice(&status.to_le_bytes());
+            bytes[16..20].copy_from_slice(&flags.to_le_bytes());
+            bytes
+        };
+        assert_eq!(flags_in(&reply(0, 64 | 1)), Some(64 | 1));
+        assert_eq!(flags_in(&reply(0, 1 | 32)), Some(1 | 32));
+        assert_eq!(flags_in(&reply(-13, 64)), None);
+        let mut other = reply(0, 64);
+        other[0] = b'X';
+        assert_eq!(flags_in(&other), None);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_asked_warns_of_nothing() {
+        assert_eq!(encrypted(std::path::Path::new("/nonexistent/home")), None);
+        // A plain folder is never taken for an encrypted one.
+        assert_ne!(encrypted(&std::env::temp_dir()), Some(true));
     }
 
     /// Reads the PIN length on a phone: `cargo test -- --ignored

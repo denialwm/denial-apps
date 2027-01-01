@@ -15,6 +15,7 @@ pub mod discovery;
 pub mod generator;
 pub mod graph;
 pub mod installation;
+pub mod jit_builder;
 pub mod manager;
 pub mod notifications;
 pub mod preflight;

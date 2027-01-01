@@ -17,6 +17,7 @@ pub enum Icon {
     Backspace,
     Battery,
     Bell,
+    BellOff,
     Block,
     Bluetooth,
     Chevron,
@@ -26,6 +27,7 @@ pub enum Icon {
     Delete,
     Delivered,
     Display,
+    DoNotDisturb,
     Fingerprint,
     Flip,
     Gamepad,
@@ -89,9 +91,49 @@ pub enum Icon {
     Cup,
     Heart,
     Sun,
+    File,
+    Folder,
+    FolderFilled,
+    Home,
+    ArrowUp,
+    FolderPlus,
+    Cut,
+    Paste,
+    Sort,
+    List,
+    Image,
+    Video,
+    Audio,
+    Document,
+    Eye,
+    EyeOff,
+    ExternalLink,
+    Move,
+    Private,
+    Extension,
+    MoreVertical,
+    ChevronUp,
+    ChevronDown,
+    PictureInPicture,
+    Microphone,
+    Flash,
+    FlashAuto,
+    FlashOff,
+    Torch,
+    Hdr,
+    Night,
+    Sliders,
+    Level,
+    Histogram,
+    Unlock,
+    Raw,
+    Play,
+    Stop,
+    Camera,
+    Aperture,
 }
 
-const ALL: [Icon; 82] = [
+const ALL: [Icon; 124] = [
     Icon::Accessibility,
     Icon::Airplane,
     Icon::Alert,
@@ -102,6 +144,7 @@ const ALL: [Icon; 82] = [
     Icon::Backspace,
     Icon::Battery,
     Icon::Bell,
+    Icon::BellOff,
     Icon::Block,
     Icon::Bluetooth,
     Icon::Chevron,
@@ -111,6 +154,7 @@ const ALL: [Icon; 82] = [
     Icon::Delete,
     Icon::Delivered,
     Icon::Display,
+    Icon::DoNotDisturb,
     Icon::Fingerprint,
     Icon::Flip,
     Icon::Gamepad,
@@ -174,6 +218,46 @@ const ALL: [Icon; 82] = [
     Icon::Cup,
     Icon::Heart,
     Icon::Sun,
+    Icon::File,
+    Icon::Folder,
+    Icon::FolderFilled,
+    Icon::Home,
+    Icon::ArrowUp,
+    Icon::FolderPlus,
+    Icon::Cut,
+    Icon::Paste,
+    Icon::Sort,
+    Icon::List,
+    Icon::Image,
+    Icon::Video,
+    Icon::Audio,
+    Icon::Document,
+    Icon::Eye,
+    Icon::EyeOff,
+    Icon::ExternalLink,
+    Icon::Move,
+    Icon::Private,
+    Icon::Extension,
+    Icon::MoreVertical,
+    Icon::ChevronUp,
+    Icon::ChevronDown,
+    Icon::PictureInPicture,
+    Icon::Microphone,
+    Icon::Flash,
+    Icon::FlashAuto,
+    Icon::FlashOff,
+    Icon::Torch,
+    Icon::Hdr,
+    Icon::Night,
+    Icon::Sliders,
+    Icon::Level,
+    Icon::Histogram,
+    Icon::Unlock,
+    Icon::Raw,
+    Icon::Play,
+    Icon::Stop,
+    Icon::Camera,
+    Icon::Aperture,
 ];
 
 impl Icon {
@@ -189,6 +273,7 @@ impl Icon {
             Icon::Backspace => "backspace",
             Icon::Battery => "battery",
             Icon::Bell => "bell",
+            Icon::BellOff => "bell-off",
             Icon::Block => "block",
             Icon::Bluetooth => "bluetooth",
             Icon::Chevron => "chevron",
@@ -198,6 +283,7 @@ impl Icon {
             Icon::Delete => "delete",
             Icon::Delivered => "delivered",
             Icon::Display => "display",
+            Icon::DoNotDisturb => "do-not-disturb",
             Icon::Fingerprint => "fingerprint",
             Icon::Flip => "flip",
             Icon::Gamepad => "gamepad",
@@ -261,6 +347,46 @@ impl Icon {
             Icon::Cup => "cup",
             Icon::Heart => "heart",
             Icon::Sun => "sun",
+            Icon::File => "file",
+            Icon::Folder => "folder",
+            Icon::FolderFilled => "folder-filled",
+            Icon::Home => "home",
+            Icon::ArrowUp => "arrow-up",
+            Icon::FolderPlus => "folder-plus",
+            Icon::Cut => "cut",
+            Icon::Paste => "paste",
+            Icon::Sort => "sort",
+            Icon::List => "list",
+            Icon::Image => "image",
+            Icon::Video => "video",
+            Icon::Audio => "audio",
+            Icon::Document => "document",
+            Icon::Eye => "eye",
+            Icon::EyeOff => "eye-off",
+            Icon::ExternalLink => "external-link",
+            Icon::Move => "move",
+            Icon::Private => "private",
+            Icon::Extension => "extension",
+            Icon::MoreVertical => "more-vertical",
+            Icon::ChevronUp => "chevron-up",
+            Icon::ChevronDown => "chevron-down",
+            Icon::PictureInPicture => "picture-in-picture",
+            Icon::Microphone => "microphone",
+            Icon::Flash => "flash",
+            Icon::FlashAuto => "flash-auto",
+            Icon::FlashOff => "flash-off",
+            Icon::Torch => "torch",
+            Icon::Hdr => "hdr",
+            Icon::Night => "night",
+            Icon::Sliders => "sliders",
+            Icon::Level => "level",
+            Icon::Histogram => "histogram",
+            Icon::Unlock => "unlock",
+            Icon::Raw => "raw",
+            Icon::Play => "play",
+            Icon::Stop => "stop",
+            Icon::Camera => "camera",
+            Icon::Aperture => "aperture",
         }
     }
 
@@ -291,6 +417,9 @@ impl Icon {
             Icon::Bell => {
                 r#"<path d="M6 16v-5a6 6 0 0112 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 004 0"/>"#
             }
+            Icon::BellOff => {
+                r#"<path d="M8.5 6.1A6 6 0 0118 11v3.5M16.5 18h-12L6 16v-5a6 6 0 01.3-1.9"/><path d="M10 20.5a2 2 0 004 0M4 4l16 16"/>"#
+            }
             Icon::Block => r#"<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>"#,
             Icon::Bluetooth => r#"<path d="M7 7l10 10-5 4V3l5 4L7 17"/>"#,
             Icon::Chevron => r#"<path d="M9 5l7 7-7 7"/>"#,
@@ -306,6 +435,7 @@ impl Icon {
             Icon::Display => {
                 r#"<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>"#
             }
+            Icon::DoNotDisturb => r#"<circle cx="12" cy="12" r="8.5"/><path d="M8 12h8"/>"#,
             Icon::Fingerprint => {
                 r#"<path d="M4.5 9a8.5 8.5 0 0115 0M6 16.5c.6-1.5 1-3 1-4.5a5 5 0 0110 0c0 1.5-.1 3-.4 4.4M9.5 20.5c1-2 1.5-4.5 1.5-8.5a1 1 0 012 0c0 2-.2 3.8-.6 5.5"/>"#
             }
@@ -447,11 +577,123 @@ impl Icon {
             Icon::Sun => {
                 r#"<circle cx="12" cy="12" r="4" fill="black" stroke="none"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/>"#
             }
+            Icon::File => r#"<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>"#,
+            Icon::Folder => {
+                r#"<path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/>"#
+            }
+            Icon::FolderFilled => {
+                r#"<path fill="black" d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/>"#
+            }
+            Icon::Private => {
+                r#"<path d="M3 11h18M6 11l1.6-6h8.8L18 11"/><circle cx="7" cy="16.5" r="2.8"/><circle cx="17" cy="16.5" r="2.8"/><path d="M9.8 16c1.4-.8 3-.8 4.4 0"/>"#
+            }
+            Icon::Extension => {
+                r#"<path d="M9.5 6.5a2.3 2.3 0 0 1 4.6 0H18v4.2a2.3 2.3 0 0 1 0 4.6V20h-4.4a2.3 2.3 0 0 0-4.6 0H5v-4.7a2.3 2.3 0 0 0 0-4.6V6.5z"/>"#
+            }
+            Icon::Home => r#"<path d="M4 10.5L12 4l8 6.5V20h-5v-6H9v6H4z"/>"#,
+            Icon::ArrowUp => r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#,
+            Icon::FolderPlus => {
+                r#"<path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/><path d="M12 11v6M9 14h6"/>"#
+            }
+            Icon::Cut => {
+                r#"<circle cx="6.5" cy="7" r="2.5"/><circle cx="6.5" cy="17" r="2.5"/><path d="M8.6 8.5L20 18M8.6 15.5L20 6"/>"#
+            }
+            Icon::Paste => {
+                r#"<rect x="8" y="3" width="8" height="4" rx="1"/><path d="M16 5h2a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h2"/>"#
+            }
+            Icon::Sort => r#"<path d="M4 7h16M7 12h10M10 17h4"/>"#,
+            Icon::List => r#"<path d="M8 6h12M8 12h12M8 18h12M4 6h.5M4 12h.5M4 18h.5"/>"#,
+            Icon::Image => {
+                r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="9.5" r="1.5"/><path d="M20.5 15.5l-4.5-4.5-6.5 6.5M11.5 15.5l-2.5-2.5-5.5 5.5"/>"#
+            }
+            Icon::Video => {
+                r#"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5l5 2.5-5 2.5z"/>"#
+            }
+            Icon::Audio => {
+                r#"<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>"#
+            }
+            Icon::Document => {
+                r#"<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5M9.5 12.5h5M9.5 16h5"/>"#
+            }
+            Icon::Eye => {
+                r#"<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.5"/>"#
+            }
+            Icon::EyeOff => {
+                r#"<path d="M17.5 17.5A10.2 10.2 0 0112 19c-6 0-9.5-7-9.5-7a17 17 0 014.4-5.1M9.8 6.3A9 9 0 0112 6c6 0 9.5 6 9.5 6a17.5 17.5 0 01-2.2 3.2M3 3l18 18"/>"#
+            }
+            Icon::ExternalLink => {
+                r#"<path d="M14 4h6v6M20 4l-9 9M18 13v6a1.5 1.5 0 01-1.5 1.5h-11A1.5 1.5 0 014 19V7.5A1.5 1.5 0 015.5 6H11"/>"#
+            }
+            Icon::Move => {
+                r#"<path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/><path d="M9 14h6M12.5 11.5L15 14l-2.5 2.5"/>"#
+            }
+            Icon::MoreVertical => {
+                r#"<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>"#
+            }
+            Icon::ChevronUp => r#"<path d="M5 15l7-7 7 7"/>"#,
+            Icon::ChevronDown => r#"<path d="M5 9l7 7 7-7"/>"#,
+            Icon::PictureInPicture => {
+                r#"<rect x="2.5" y="4.5" width="19" height="15" rx="2"/><rect x="11.5" y="11" width="7.5" height="6" rx="1"/>"#
+            }
+            Icon::Microphone => {
+                r#"<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0013 0M12 18v3"/>"#
+            }
+            Icon::Flash => r#"<path d="M13 3L5.5 13H12l-1 8 7.5-10H12z"/>"#,
+            Icon::FlashAuto => {
+                r#"<path d="M11 3L4 12.5h5.5L8.5 21l6.5-9.5H9.5z"/><path stroke-width="1.8" d="M15 21l2.8-7.5L20.6 21M15.8 19.1h4"/>"#
+            }
+            Icon::FlashOff => {
+                r#"<path d="M10.5 6.3L13 3l-.7 5.5M15.6 11h2.9l-1.8 2.4M6.8 11.3L5.5 13H12l-1 8 2.8-3.7M3 3l18 18"/>"#
+            }
+            Icon::Torch => {
+                r#"<path d="M12 2.5v2M6.5 3.8l1.2 1.5M17.5 3.8l-1.2 1.5M7 8h10v2l-2 2.5V20a1.5 1.5 0 01-1.5 1.5h-3A1.5 1.5 0 019 20v-7.5L7 10zM12 15v1"/>"#
+            }
+            Icon::Hdr => {
+                r#"<path stroke-width="1.8" d="M2.5 7.5v9M7 7.5v9M2.5 12H7M10 7.5v9h1.5a3.5 4.5 0 000-9zM17.2 16.5v-9h2a2.2 2.2 0 010 4.4h-2M19.2 11.9l2 4.6"/>"#
+            }
+            Icon::Night => {
+                r#"<path d="M18 15.5A7.5 7.5 0 118.5 6a6.4 6.4 0 009.5 9.5z"/><path fill="black" stroke="none" d="M17 3.2l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/><circle cx="20.5" cy="10.2" r="1" fill="black" stroke="none"/>"#
+            }
+            Icon::Sliders => {
+                r#"<path d="M5.5 4v9M5.5 17v3M12 4v2.5M12 10.5v9.5M18.5 4v8M18.5 16v4"/><circle cx="5.5" cy="15" r="2"/><circle cx="12" cy="8.5" r="2"/><circle cx="18.5" cy="14" r="2"/>"#
+            }
+            Icon::Level => {
+                r#"<path d="M2.5 12H7M17 12h4.5M9.5 8.5a4.2 4.2 0 000 7M14.5 8.5a4.2 4.2 0 010 7"/><circle cx="12" cy="12" r="1.5" fill="black" stroke="none"/>"#
+            }
+            Icon::Histogram => {
+                r#"<path d="M3 19h18M4.5 19c1.5 0 2-7 3.8-7s2 3 3.4 3 2.2-9 4-9 2.3 13 3.8 13"/>"#
+            }
+            Icon::Unlock => {
+                r#"<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7.5a4 4 0 017.7-1.5"/>"#
+            }
+            Icon::Raw => {
+                r#"<path stroke-width="1.7" d="M2.2 16.5v-9h1.9a1.9 1.9 0 010 3.8H2.2M4.1 11.3L5.8 16.5M8.2 16.5L10.4 7.5l2.2 9M9 14.2h2.8M14.8 7.5l1.7 9 1.7-6 1.7 6 1.7-9"/>"#
+            }
+            Icon::Play => r#"<path d="M7.5 5.5v13l11-6.5z"/>"#,
+            Icon::Stop => r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#,
+            Icon::Camera => {
+                r#"<path d="M3 9a2 2 0 012-2h2.5L9 4.5h6L16.5 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><circle cx="12" cy="13.5" r="3.2"/>"#
+            }
+            Icon::Aperture => {
+                r#"<circle cx="12" cy="12" r="9"/><path stroke-width="1.6" d="M15.8 12L10.7 20.8M13.9 15.3H3.8M10.1 15.3L5 6.5M8.2 12L13.3 3.2M10.1 8.7h10.1M13.9 8.7L19 17.5"/>"#
+            }
         }
     }
 
     fn path(self) -> String {
         format!("icons/{}.svg", self.name())
+    }
+
+    /// The icon inside another SVG, `size` square at `x`, `y`, in `rgb`: for
+    /// a picture that GPUI does not paint, as a drag's.
+    pub fn in_svg(self, x: f32, y: f32, size: f32, rgb: u32) -> String {
+        let shapes = self
+            .shapes()
+            .replace("\"black\"", &format!("\"#{rgb:06x}\""));
+        let scale = size / 24.0;
+        format!(
+            r##"<g transform="translate({x} {y}) scale({scale})" fill="none" stroke="#{rgb:06x}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{shapes}</g>"##
+        )
     }
 }
 
@@ -493,5 +735,44 @@ impl AssetSource for Assets {
             .map(|icon| SharedString::from(icon.path()))
             .filter(|icon_path| icon_path.starts_with(path))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn all_icons_have_unique_names_and_valid_svg() {
+        let mut names = HashSet::new();
+        for icon in ALL {
+            let name = icon.name();
+            assert!(!name.is_empty(), "empty icon name for {icon:?}");
+            assert!(
+                name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
+                "non-kebab icon name: {name}"
+            );
+            assert!(names.insert(name), "duplicate icon name: {name}");
+
+            let bytes = Assets
+                .load(&icon.path())
+                .expect("asset load failed")
+                .expect("icon asset missing");
+            let svg = std::str::from_utf8(&bytes).expect("svg must be valid utf-8");
+            assert!(svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24""#));
+            assert!(svg.ends_with("</svg>"));
+
+            let embedded = icon.in_svg(0.0, 0.0, 24.0, 0xabcdef);
+            assert!(embedded.contains("#abcdef"));
+            assert!(
+                !embedded.contains("\"black\""),
+                "unreplaced black color in in_svg for {icon:?}"
+            );
+        }
+
+        let listed = Assets.list("icons/").expect("asset list failed");
+        assert_eq!(listed.len(), ALL.len());
     }
 }

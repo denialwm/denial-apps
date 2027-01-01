@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Gallery</title>
+  <defs>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <path fill="#fff" d="M0 0H1024V1024H0Z"/>
+      <g fill="#000" stroke="#000">
+        <path stroke-width="80" d="M150 640C220 600 268 520 320 440C350 396 390 396 420 440L528 604C566 562 590 526 616 494C642 464 676 466 700 496C760 574 806 622 874 650V712C874 770 842 802 784 802H240C182 802 150 770 150 712Z"/>
+        <circle cx="660" cy="336" r="62"/>
+      </g>
+    </mask>
+    <filter id="under" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dy="12" result="b"/>
+      <feFlood flood-color="#000000" flood-opacity="0.5"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect x="14" y="14" width="996" height="996" rx="108" fill="#1d1b27"/>
+  <g filter="url(#under)">
+    <g fill="#ffffff">
+      <path d="M150 640C220 600 268 520 320 440C350 396 390 396 420 440L528 604C566 562 590 526 616 494C642 464 676 466 700 496C760 574 806 622 874 650V712C874 770 842 802 784 802H240C182 802 150 770 150 712Z"/>
+    </g>
+    <g fill="#c7b7fa">
+      <path mask="url(#m)" d="M240 212H784C842 212 874 244 874 302V700H150V302C150 244 182 212 240 212Z"/>
+    </g>
+  </g>
+</svg>

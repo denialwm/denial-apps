@@ -4,6 +4,7 @@
 //! after every change it signals; what the user does goes to it through a
 //! `Link`. Denial's shell chooses between the two the same way.
 
+mod addressing;
 mod iwd;
 mod kernel;
 mod nm;
@@ -14,6 +15,8 @@ use async_channel::Sender;
 use futures_lite::{FutureExt, StreamExt};
 use zbus::fdo::DBusProxy;
 use zbus::{Connection, MatchRule, MessageStream};
+
+pub use addressing::{Addressing, Fixed, Wrong};
 
 /// Which program manages Wi-Fi.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +125,9 @@ pub struct Saved {
     pub metered: Option<Metered>,
     /// None where the manager cannot say: iwd.
     pub address: Option<Address>,
+    /// None where the manager cannot say, iwd, or for a connection that is
+    /// neither automatic nor fixed, such as a shared one.
+    pub addressing: Option<Addressing>,
 }
 
 /// How far joining has come.
@@ -406,6 +412,21 @@ impl Link {
             Link::Iwd(_) => Ok(()),
         }
     }
+
+    /// Only NetworkManager keeps it; `Saved::addressing` is None elsewhere.
+    /// `on` is the device while it is on this network, which then uses the
+    /// change at once.
+    pub async fn set_addressing(
+        &self,
+        saved: &Saved,
+        addressing: &Addressing,
+        on: Option<&Device>,
+    ) -> zbus::Result<()> {
+        match self {
+            Link::NetworkManager(nm) => nm.set_addressing(&saved.id, addressing, on).await,
+            Link::Iwd(_) => Ok(()),
+        }
+    }
 }
 
 const NETWORK_MANAGER: &str = "org.freedesktop.NetworkManager";
@@ -581,6 +602,7 @@ mod tests {
                 hidden: false,
                 metered: None,
                 address: None,
+                addressing: None,
             }],
             ..Default::default()
         };
@@ -650,19 +672,27 @@ fn changes_a_saved_network_and_back() {
     block(link.set_metered(&saved, Metered::Yes)).unwrap();
     block(link.set_address(&saved, Address::Random)).unwrap();
     block(link.set_autoconnect(&saved, !saved.autoconnect)).unwrap();
+    let before = saved.addressing.clone().unwrap();
+    let fixed = before
+        .typed(Some(("192.168.1.22/24", "192.168.1.1")), "1.1.1.1")
+        .unwrap();
+    block(link.set_addressing(&saved, &fixed, None)).unwrap();
     let (_, changed) = read_system(Duration::from_secs(2));
     let changed = changed.unwrap().saved(&saved.id).unwrap().clone();
     assert_eq!(changed.metered, Some(Metered::Yes));
     assert_eq!(changed.address, Some(Address::Random));
     assert_eq!(changed.autoconnect, !saved.autoconnect);
+    assert_eq!(changed.addressing, Some(fixed));
     block(link.set_metered(&saved, saved.metered.unwrap())).unwrap();
     block(link.set_address(&saved, saved.address.unwrap())).unwrap();
     block(link.set_autoconnect(&saved, saved.autoconnect)).unwrap();
+    block(link.set_addressing(&saved, &before, None)).unwrap();
     let (_, back) = read_system(Duration::from_secs(2));
     let back = back.unwrap().saved(&saved.id).unwrap().clone();
     assert_eq!(back.metered, saved.metered);
     assert_eq!(back.address, saved.address);
     assert_eq!(back.autoconnect, saved.autoconnect);
+    assert_eq!(back.addressing, saved.addressing);
 }
 
 /// Leaves the network the phone is on and joins it again, on a phone:

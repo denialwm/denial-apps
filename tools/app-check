@@ -1,0 +1,559 @@
+#!/usr/bin/env python3
+"""Run an app off screen, act on it and see what it shows.
+
+  tools/app-check [OPTIONS] APP [STEP...]
+
+  tools/app-check calculator tap 80,700 key CTRL+a shot wait 0.5
+  tools/app-check --phone --args "display" settings shot scroll 200,500,8
+
+Builds apps/APP (debug), opens it alone in a sealed session and prints the
+path of one picture holding every shot, left to right, the last one taken
+when the steps are over. Nothing reaches this desktop: the app has its own
+compositor, home, D-Bus and no network, so it finds no phone, no Denial and
+no system service unless --path brings a stand-in.
+
+Steps, in window pixels:
+  shot            take a picture
+  tap X,Y         press and release        right X,Y    the other button
+  drag X,Y,X,Y    press, move, release     scroll X,Y,N N notches, down if > 0
+  key MODS+KEY    CTRL+a, SHIFT+Tab, Return
+  wait SECONDS    a step already waits for the app to settle
+  insets TOP,BOTTOM  Denial's bars over the window are this tall from now on
+
+Options:
+  --phone         412x915, in place of 1100x760
+  --size WxH      any other size
+  --args "..."    the app's own arguments
+  --home DIR      a prepared home folder, copied
+  --path DIR      stand-ins for programs the app runs, first in PATH
+  --width N       width of each shot in the picture (default 300 for a
+                  narrow window, 550 for a wide one)
+  --bin FILE      an executable, in place of building one
+  --denial FILE   a stand-in Denial on the control socket. FILE is JSON: a
+                  method's name and its result, such as "settings.plugins.get".
+                  "settings.document" is the settings document; what the app
+                  makes of it is printed after the picture
+  --insets TOP,BOTTOM
+                  the compositor speaks Denial's insets protocol and says its
+                  status bar and home pill cover this much of the window, as
+                  48,24 on a phone or a tablet and 0,0 on a desktop
+"""
+
+import argparse
+import contextlib
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUTPUT = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "denial/app-check"
+STEPS = {"shot": 0, "tap": 2, "right": 2, "drag": 4, "scroll": 3, "key": None, "wait": 1, "insets": 2}
+LEFT, RIGHT = 272, 273
+HYPRLAND = """\
+hl.monitor({{ output = "", mode = "{size}@60", position = "0x0", scale = 1 }})
+hl.config({{
+  animations = {{ enabled = false }},
+  cursor = {{ no_hardware_cursors = 1 }},
+  decoration = {{ rounding = 0, blur = {{ enabled = false }}, shadow = {{ enabled = false }} }},
+  ecosystem = {{ no_update_news = true, no_donation_nag = true }},
+  general = {{ gaps_in = 0, gaps_out = 0, border_size = 0 }},
+  misc = {{ disable_hyprland_logo = true, disable_splash_rendering = true, disable_watchdog_warning = true }},
+  xwayland = {{ enabled = false }},
+}})
+"""
+
+
+def fail(message):
+    sys.exit(f"app-check: {message}")
+
+
+def parse_steps(words):
+    steps = []
+    words = iter(words)
+    for name in words:
+        if name not in STEPS:
+            fail(f"unknown step {name!r}; steps are {', '.join(STEPS)}")
+        count = STEPS[name]
+        value = None if count == 0 else next(words, None)
+        if count != 0 and value is None:
+            fail(f"{name} needs a value")
+        if count:
+            try:
+                value = [float(part) for part in value.split(",")]
+            except ValueError:
+                value = []
+            if len(value) != count:
+                fail(f"{name} takes {count} number(s)")
+        steps.append((name, value))
+    return steps
+
+
+def build(app):
+    folder = ROOT / "apps" / app
+    if not (folder / "Cargo.toml").is_file():
+        fail(f"no app at {folder}")
+    environment = dict(os.environ)
+    environment.setdefault("CARGO_TARGET_DIR", str((ROOT / "target").resolve()))
+    result = subprocess.run(
+        ["cargo", "build", "--locked", "--message-format=json-render-diagnostics"],
+        cwd=folder, env=environment, stdout=subprocess.PIPE, text=True,
+    )
+    if result.returncode:
+        fail("the build failed")
+    # What cargo says it built, never a guess from the target folder: its
+    # deps/ holds the apps beside their tests.
+    built = {}
+    for line in result.stdout.splitlines():
+        message = json.loads(line)
+        if message.get("executable") and Path(message["manifest_path"]).parent == folder:
+            built[message["target"]["name"]] = message["executable"]
+    if not built:
+        fail(f"{app} builds no program")
+    return built.get(app) or next(iter(built.values()))
+
+
+class Pointer:
+    """One virtual pointer for the whole run: an app binds its pointer again
+    for each new one, and loses presses that come before."""
+
+    def __init__(self, width, height):
+        self.size = (width, height)
+        self.position = (0, 0)
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.connect(f"{os.environ['XDG_RUNTIME_DIR']}/{os.environ['WAYLAND_DISPLAY']}")
+        self.next = 2
+        registry = self.new()
+        self.send(1, 1, struct.pack("I", registry))
+        names = {}
+        for sender, opcode, body in self.sync():
+            if sender == registry and opcode == 0:
+                name, length = struct.unpack_from("II", body)
+                names[body[8:8 + length - 1].decode()] = name
+        seat = self.bind(registry, names, "wl_seat", 1)
+        manager = self.bind(registry, names, "zwlr_virtual_pointer_manager_v1", 1)
+        self.pointer = self.new()
+        self.send(manager, 0, struct.pack("II", seat, self.pointer))
+        self.sync()
+        time.sleep(0.25)
+
+    def new(self):
+        self.next += 1
+        return self.next - 1
+
+    def send(self, target, opcode, body=b""):
+        self.socket.sendall(struct.pack("II", target, (8 + len(body)) << 16 | opcode) + body)
+
+    def bind(self, registry, names, interface, version):
+        if interface not in names:
+            fail(f"the compositor has no {interface}")
+        text = interface.encode() + b"\0"
+        text += b"\0" * (-len(text) % 4)
+        identifier = self.new()
+        self.send(registry, 0, struct.pack("II", names[interface], len(interface) + 1)
+                  + text + struct.pack("II", version, identifier))
+        return identifier
+
+    def sync(self):
+        """Every event up to the answer of a new wl_display.sync."""
+        callback = self.new()
+        self.send(1, 0, struct.pack("I", callback))
+        events, data = [], b""
+        while True:
+            chunk = self.socket.recv(65536)
+            if not chunk:
+                fail("the compositor went away")
+            data += chunk
+            while len(data) >= 8:
+                sender, word = struct.unpack_from("II", data)
+                if len(data) < word >> 16:
+                    break
+                body, data = data[8:word >> 16], data[word >> 16:]
+                if sender == 1 and word & 0xFFFF == 0:
+                    fail(f"Wayland error: {body[12:].rstrip(bytes(1)).decode(errors='replace')}")
+                if sender == callback:
+                    return events
+                events.append((sender, word & 0xFFFF, body))
+
+    def act(self, opcode, layout, *values):
+        now = int(time.monotonic() * 1000) & 0xFFFFFFFF
+        self.send(self.pointer, opcode, struct.pack("I" + layout, now, *values))
+        self.send(self.pointer, 4)
+        self.sync()
+
+    def move(self, x, y, moves=2):
+        from_x, from_y = self.position
+        for step in range(1, moves + 1):
+            at = (from_x + (x - from_x) * step / moves, from_y + (y - from_y) * step / moves)
+            self.act(1, "IIII", *(max(0, int(value)) for value in at), *self.size)
+            time.sleep(0.012)
+        self.position = (x, y)
+
+    def button(self, button, pressed):
+        self.act(2, "II", button, pressed)
+        time.sleep(0.04)
+
+    def click(self, x, y, button):
+        self.move(x, y)
+        time.sleep(0.06)
+        self.button(button, 1)
+        self.button(button, 0)
+
+    def scroll(self, x, y, notches):
+        self.move(x, y)
+        for _ in range(abs(int(notches))):
+            self.act(3, "Ii", 0, (15 if notches > 0 else -15) * 256)
+            time.sleep(0.03)
+
+
+def wait_for(what, ready, seconds=10):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if found := ready():
+            return found
+        time.sleep(0.05)
+    fail(f"{what} did not come up; see the logs beside the picture")
+
+
+def stand_in(runtime, output, answers):
+    """Answers as deniald does on its control socket: a line for a line."""
+    folder = runtime / "denial"
+    folder.mkdir()
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(folder / "control.sock"))
+    (folder / "control.sock").chmod(0o600)
+    listener.listen(16)
+    document, revision = json.dumps(answers.get("settings.document", {})), 1
+    followers = []
+
+    def send(connection, result):
+        said = ({"ok": True, "result": result} if result is not None else
+                {"ok": False, "error": {"code": "unknown_method", "message": "not in the stand-in"}})
+        try:
+            connection.sendall(json.dumps({"version": 1, "id": 1, **said}).encode() + b"\n")
+        except OSError:
+            pass  # The app closed it.
+
+    def serve():
+        nonlocal document, revision
+        while True:
+            connection, _ = listener.accept()
+            with connection.makefile() as lines:
+                request = json.loads(lines.readline() or "{}")
+            method = request.get("method", "")
+            if method == "settings.document.apply":
+                document, revision = request["params"]["document"], revision + 1
+                (output / "document.json").write_text(document)
+            if method.startswith("settings.document."):
+                result = {"document": document, "revision": revision}
+            else:
+                result = answers.get(method)
+            send(connection, result)
+            if method == "settings.document.subscribe":
+                followers.append(connection)
+            else:
+                connection.close()
+            if method == "settings.document.apply":
+                for follower in followers:
+                    send(follower, result)
+
+    threading.Thread(target=serve, daemon=True).start()
+
+
+class Insets:
+    """Denial's insets protocol (denial-insets-v1.xml) in front of a compositor
+    without it: a socket for the app that passes everything on both ways and
+    answers for denial_insets_manager_v1 itself."""
+
+    GLOBAL = 0x44454E49
+
+    def __init__(self, path, compositor, insets):
+        self.compositor, self.insets, self.links = compositor, insets, []
+        self.listener = socket.socket(socket.AF_UNIX)
+        self.listener.bind(str(path))
+        self.listener.listen()
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            app, _ = self.listener.accept()
+            self.links.append(InsetsLink(self, app))
+
+    def change(self, insets):
+        self.insets = insets
+        for link in self.links:
+            with contextlib.suppress(OSError):  # The app closed it.
+                link.tell(link.told)
+
+
+class InsetsLink:
+    """One connection of the app's."""
+
+    def __init__(self, insets, app):
+        self.insets, self.app, self.sending = insets, app, threading.Lock()
+        self.compositor = socket.socket(socket.AF_UNIX)
+        self.compositor.connect(str(insets.compositor))
+        # Of the app's objects, those answered here: the managers, those told
+        # the heights, and the rest; and those the compositor holds an id for.
+        self.registries, self.managers, self.told, self.others, self.held = set(), set(), set(), set(), set()
+        for ends in ((app, self.compositor, self.from_app), (self.compositor, app, self.from_compositor)):
+            threading.Thread(target=self.pump, args=ends, daemon=True).start()
+
+    def pump(self, source, target, passed):
+        data, files = b"", []
+        with contextlib.suppress(OSError):  # One end closed it.
+            while True:
+                chunk, more, _, _ = socket.recv_fds(source, 65536, 28)
+                if not chunk:
+                    break
+                data, files, out = data + chunk, files + more, b""
+                while len(data) >= 8 and len(data) >= (size := struct.unpack_from("I", data, 4)[0] >> 16):
+                    out, data = out + passed(data[:size]), data[size:]
+                if out:
+                    self.send(target, out, files)
+                    files = []
+        with contextlib.suppress(OSError):
+            target.shutdown(socket.SHUT_RDWR)
+
+    def send(self, target, data, files=()):
+        with self.sending if target is self.app else contextlib.nullcontext():
+            target.sendall(data[socket.send_fds(target, [data], files):])
+        for file in files:
+            os.close(file)
+
+    def say(self, sender, opcode, body):
+        self.send(self.app, struct.pack("II", sender, (8 + len(body)) << 16 | opcode) + body)
+
+    def tell(self, objects):
+        for identifier in list(objects):
+            self.say(identifier, 0, struct.pack("II", *self.insets.insets))
+
+    def hold(self, identifier):
+        """The compositor takes an app's new ids in order: in place of an object
+        it does not know it gets a wl_display.sync, over as soon as it is read."""
+        self.held.add(identifier)
+        return struct.pack("III", 1, 12 << 16, identifier)
+
+    def from_app(self, message):
+        target, word, *first = struct.unpack_from("III" if len(message) > 8 else "II", message)
+        opcode = word & 0xFFFF
+        if (target, opcode) == (1, 1):  # wl_display.get_registry
+            self.registries.add(first[0])
+            name = b"denial_insets_manager_v1\0".ljust(28, b"\0")
+            self.say(first[0], 0, struct.pack("II", Insets.GLOBAL, 25) + name + struct.pack("I", 3))
+        elif target in self.registries and first == [Insets.GLOBAL]:  # wl_registry.bind
+            self.managers.add(manager := struct.unpack("I", message[-4:])[0])
+            return self.hold(manager)
+        elif target in self.managers and opcode >= 2:  # get_keyboard_inset, get_system_insets
+            held = self.hold(first[0])
+            if opcode == 3:
+                self.told.add(first[0])
+                self.tell(first)
+            else:
+                self.others.add(first[0])
+                self.say(first[0], 0, struct.pack("II", 0, 0))
+            return held
+        elif owner := next((known for known in (self.managers, self.told, self.others) if target in known), None):
+            if owner is not self.managers or opcode == 1:  # destroy
+                owner.discard(target)
+                self.say(1, 1, struct.pack("I", target))
+            return b""  # Or set_self_managed: a window is the whole screen here.
+        return message
+
+    def from_compositor(self, message):
+        sender, word, *first = struct.unpack_from("III" if len(message) > 8 else "II", message)
+        if sender in self.held:  # wl_callback.done
+            return b""
+        if (sender, word & 0xFFFF) == (1, 1) and first[0] in self.held:  # wl_display.delete_id
+            self.held.discard(first[0])
+            return b""
+        return message
+
+
+def inside(size, insets, steps, command):
+    """The sealed session: KWin draws to nothing, Hyprland nested in it adds
+    the virtual pointer and screen capture KWin keeps to itself."""
+    runtime, output = Path(os.environ["XDG_RUNTIME_DIR"]), Path("/check/out")
+    width, height = map(int, size.split("x"))
+
+    def start(name, command, **environment):
+        with open(output / f"{name}.log", "wb") as log:
+            return subprocess.Popen(command, stdout=log, stderr=log, env={**os.environ, **environment})
+
+    start("kwin", ["kwin_wayland", "--virtual", "--width", str(width), "--height", str(height),
+                   "--no-lockscreen", "--no-global-shortcuts", "--socket", "outer"])
+    wait_for("KWin", (runtime / "outer").exists)
+    config = Path("/tmp/hyprland.lua")
+    config.write_text(HYPRLAND.format(size=size))
+    start("hyprland", ["Hyprland", "-c", str(config)], WAYLAND_DISPLAY="outer")
+    display = wait_for("Hyprland", lambda: next(
+        (path.name for path in runtime.glob("wayland-*") if path.suffix != ".lock"), None))
+    instance = wait_for("Hyprland", lambda: next(
+        (path.parent.name for path in runtime.glob("hypr/*/.socket.sock")), None))
+    os.environ.update(WAYLAND_DISPLAY=display, HYPRLAND_INSTANCE_SIGNATURE=instance)
+
+    def hyprctl(*arguments):
+        return subprocess.run(["hyprctl", *arguments], capture_output=True, text=True, timeout=5).stdout
+
+    wait_for("Hyprland", lambda: "disabled: false" in hyprctl("monitors"))
+    answers = Path("/check/denial.json")
+    if answers.exists():
+        stand_in(runtime, output, json.loads(answers.read_text()))
+    shown_on = {"XDG_CURRENT_DESKTOP": "Denial"}
+    if insets:
+        insets = Insets(runtime / "denial-insets", runtime / display, insets)
+        shown_on["WAYLAND_DISPLAY"] = "denial-insets"
+    app = start("app", command, **shown_on)
+
+    def opened():
+        if app.poll() is not None:
+            fail(f"the app ended with {app.returncode}")
+        return "class:" in hyprctl("clients")
+
+    wait_for("the app's window", opened, 20)
+    pointer = Pointer(width, height)
+    shots = 0
+
+    def settled():
+        """Takes a picture once two in a row are the same, or after 2 s."""
+        nonlocal shots
+        last = None
+        end = time.monotonic() + 2
+        while True:
+            picture = subprocess.run(["grim", "-t", "ppm", "-"], capture_output=True, timeout=8).stdout
+            if picture == last or time.monotonic() > end:
+                break
+            last = picture
+            time.sleep(0.15)
+        return picture
+
+    def shot():
+        nonlocal shots
+        (output / f"shot-{shots:02}.ppm").write_bytes(settled())
+        shots += 1
+
+    time.sleep(0.6)
+    settled()
+    for name, value in steps:
+        if app.poll() is not None:
+            fail(f"the app ended with {app.returncode} before {name}")
+        if name == "shot":
+            shot()
+            continue
+        if name == "wait":
+            time.sleep(value[0])
+            continue
+        if name == "tap":
+            pointer.click(*value, LEFT)
+        elif name == "right":
+            pointer.click(*value, RIGHT)
+        elif name == "scroll":
+            pointer.scroll(*value)
+        elif name == "insets":
+            insets.change([int(part) for part in value])
+        elif name == "drag":
+            pointer.move(*value[:2])
+            pointer.button(LEFT, 1)
+            pointer.move(*value[2:], moves=30)
+            time.sleep(0.1)
+            pointer.button(LEFT, 0)
+        elif name == "key":
+            *mods, key = value.split("+")
+            hyprctl("dispatch", 'hl.dsp.send_shortcut({ mods = "%s", key = "%s", window = "activewindow" })'
+                    % (" ".join(mods), key))
+        time.sleep(0.1)
+        settled()
+    shot()
+
+
+def main():
+    if sys.argv[1:2] == ["--inside"]:
+        return inside(sys.argv[2], json.loads(sys.argv[3]), json.loads(sys.argv[4]), sys.argv[5:])
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--phone", action="store_true")
+    parser.add_argument("--size")
+    parser.add_argument("--args", default="")
+    parser.add_argument("--home", type=Path)
+    parser.add_argument("--path", type=Path)
+    parser.add_argument("--width", type=int)
+    parser.add_argument("--bin", type=Path)
+    parser.add_argument("--denial", type=Path)
+    parser.add_argument("--insets")
+    parser.add_argument("app")
+    parser.add_argument("steps", nargs=argparse.REMAINDER)
+    options = parser.parse_args()
+    size = options.size or ("412x915" if options.phone else "1100x760")
+    if not re.fullmatch(r"\d+x\d+", size):
+        fail("--size takes WxH")
+    width = options.width or (300 if int(size.split("x")[0]) < 600 else 550)
+    steps = parse_steps(options.steps)
+    insets = parse_steps(["insets", options.insets])[0][1] if options.insets else None
+    if not insets and any(name == "insets" for name, _ in steps):
+        fail("the insets step needs --insets, what they are at first")
+    program = options.bin.resolve() if options.bin else build(options.app)
+
+    output = OUTPUT / options.app
+    shutil.rmtree(output, ignore_errors=True)
+    output.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(prefix="app-check-") as home:
+        if options.home:
+            shutil.copytree(options.home, home, dirs_exist_ok=True, symlinks=True)
+        command = ["bwrap", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--die-with-parent",
+                   "--clearenv", "--new-session", "--proc", "/proc", "--dev", "/dev"]
+        for node in sorted(Path("/dev/dri").glob("renderD*")):
+            command += ["--dev-bind", node, node]
+        for folder in ("/usr", "/etc", "/sys"):
+            command += ["--ro-bind", folder, folder]
+        for link in ("lib", "lib64", "bin"):
+            command += ["--symlink", f"usr/{link.replace('lib64', 'lib')}", f"/{link}"]
+        command += ["--tmpfs", "/tmp", "--perms", "0700", "--dir", "/run/check",
+                    "--bind", home, "/home/check", "--bind", output, "/check/out",
+                    "--ro-bind", program, "/check/app", "--ro-bind", Path(__file__).resolve(), "/check/app-check"]
+        path = "/usr/bin"
+        if options.path:
+            command += ["--ro-bind", options.path.resolve(), "/check/path"]
+            path = f"/check/path:{path}"
+        if options.denial:
+            command += ["--ro-bind", options.denial.resolve(), "/check/denial.json"]
+        for name, value in (("HOME", "/home/check"), ("XDG_RUNTIME_DIR", "/run/check"), ("PATH", path),
+                            ("LANG", "en_GB.UTF-8"), ("XDG_CURRENT_DESKTOP", "Hyprland")):
+            command += ["--setenv", name, value]
+        command += ["dbus-run-session", "--", "python3", "/check/app-check", "--inside", size,
+                    json.dumps(insets and [int(part) for part in insets]), json.dumps(steps),
+                    "/check/app", *shlex.split(options.args)]
+        try:
+            with open(output / "session.log", "wb") as log:
+                result = subprocess.run([str(part) for part in command], stdout=log, stderr=log, timeout=90)
+        except subprocess.TimeoutExpired:
+            fail(f"still running after 90 s; logs in {output}")
+    if result.returncode:
+        session = (output / "session.log").read_text(errors="replace").splitlines()
+        app = output / "app.log"
+        said = [line for line in session if line.startswith("app-check: ")] or session[-3:]
+        said += app.read_text(errors="replace").splitlines()[-5:] if app.exists() else []
+        print("\n".join(said), file=sys.stderr)
+        fail(f"failed; logs in {output}")
+    shots = sorted(output.glob("shot-*.ppm"))
+    picture = output / "check.png"
+    subprocess.run(["magick", *shots, "-resize", f"{width}x>", "-bordercolor", "#808080",
+                    "-border", "1", "+append", picture], check=True)
+    for path in shots:
+        path.unlink()
+    print(picture)
+    if (document := output / "document.json").exists():
+        print(document.read_text())
+
+
+main()

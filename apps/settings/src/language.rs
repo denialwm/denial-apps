@@ -14,6 +14,10 @@ use crate::denial::{KeyboardLayout, KeyboardSettings};
 /// Maximum number of suggestion languages active at once (matches `deniald`).
 pub const MAX_PREDICTION_LANGUAGES: usize = 8;
 
+/// Maximum number of keyboard layouts on at once: XKB's rules compile no more
+/// into one keymap, and `deniald` refuses the rest.
+pub const MAX_KEYBOARD_LAYOUTS: usize = 4;
+
 /// An XKB layout choice offered in Settings -> Language and keyboard.
 /// Matches the arrangements Denial's on-screen keyboard draws in
 /// `osk_layouts.dart`.
@@ -303,51 +307,60 @@ pub fn keyboard_layout_matches(choice: &KeyboardLayoutChoice, query: &str) -> bo
     query.split_whitespace().all(|term| haystack.contains(term))
 }
 
-/// Reads the first configured XKB `(layout, variant)` from `keyboard.layouts`,
-/// defaulting to US QWERTY.
-pub fn active_keyboard_layout(layouts: Option<&Value>) -> (String, String) {
-    let Some(first) = layouts
-        .and_then(Value::as_array)
-        .and_then(|list| list.first())
-    else {
-        return ("us".to_owned(), String::new());
+/// The configured XKB `(layout, variant)` pairs from `keyboard.layouts`, in
+/// the order the keyboard switches them; US QWERTY when there are none.
+pub fn selected_keyboard_layouts(layouts: Option<&Value>) -> Vec<(String, String)> {
+    let text = |entry: &Value, key: &str| {
+        entry
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
     };
-    let layout = first
-        .get("layout")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("us")
-        .to_owned();
-    let variant = first
-        .get("variant")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    (layout, variant)
+    let selected: Vec<_> = layouts
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|entry| (text(entry, "layout"), text(entry, "variant")))
+        .filter(|(layout, _)| !layout.is_empty())
+        .collect();
+    if selected.is_empty() {
+        vec![("us".to_owned(), String::new())]
+    } else {
+        selected
+    }
 }
 
-/// Sets `(layout, variant)` as the active layout (index 0) while preserving any
-/// secondary physical layouts configured on desktop.
-pub fn apply_keyboard_layout_choice(current: &mut KeyboardSettings, layout: &str, variant: &str) {
-    if let Some(pos) = current
+/// Turns the layout `(layout, variant)` on, after the others, or off. Says
+/// why it cannot.
+pub fn set_keyboard_layout(
+    current: &mut KeyboardSettings,
+    layout: &str,
+    variant: &str,
+    on: bool,
+) -> Result<(), &'static str> {
+    let position = current
         .layouts
         .iter()
-        .position(|entry| entry.layout == layout && entry.variant == variant)
-    {
-        let chosen = current.layouts.remove(pos);
-        current.layouts.insert(0, chosen);
-        return;
+        .position(|entry| entry.layout == layout && entry.variant == variant);
+    match (position, on) {
+        (Some(_), true) | (None, false) => {}
+        (Some(_), false) if current.layouts.len() == 1 => {
+            return Err("The keyboard needs at least one layout");
+        }
+        (Some(position), false) => {
+            current.layouts.remove(position);
+        }
+        (None, true) if current.layouts.len() >= MAX_KEYBOARD_LAYOUTS => {
+            return Err("Up to 4 keyboard layouts can be on at once");
+        }
+        (None, true) => current.layouts.push(KeyboardLayout {
+            layout: layout.to_owned(),
+            variant: variant.to_owned(),
+            display_name: String::new(),
+        }),
     }
-    let chosen = KeyboardLayout {
-        layout: layout.to_owned(),
-        variant: variant.to_owned(),
-        display_name: String::new(),
-    };
-    if current.layouts.is_empty() {
-        current.layouts.push(chosen);
-    } else {
-        current.layouts[0] = chosen;
-    }
+    Ok(())
 }
 
 const DICTIONARY_DIRECTORY: &str = "denial/dictionaries";
@@ -550,45 +563,38 @@ mod tests {
     }
 
     #[test]
-    fn apply_keyboard_layout_choice_replaces_active_or_promotes_existing() {
-        let mut single = KeyboardSettings::default();
-        apply_keyboard_layout_choice(&mut single, "it", "");
-        assert_eq!(single.layouts.len(), 1);
-        assert_eq!(single.layouts[0].layout, "it");
-        assert_eq!(single.layouts[0].variant, "");
+    fn selected_keyboard_layouts_keeps_order_and_defaults_to_us() {
+        let us = vec![("us".to_owned(), String::new())];
+        assert_eq!(selected_keyboard_layouts(None), us);
+        assert_eq!(selected_keyboard_layouts(Some(&json!([]))), us);
+        assert_eq!(
+            selected_keyboard_layouts(Some(&json!([
+                {"layout": "it", "variant": ""},
+                {"layout": "us", "variant": "dvorak"},
+            ]))),
+            vec![
+                ("it".to_owned(), String::new()),
+                ("us".to_owned(), "dvorak".to_owned()),
+            ]
+        );
+    }
 
-        let mut multi = KeyboardSettings {
-            layouts: vec![
-                KeyboardLayout {
-                    layout: "us".into(),
-                    variant: String::new(),
-                    display_name: String::new(),
-                },
-                KeyboardLayout {
-                    layout: "de".into(),
-                    variant: String::new(),
-                    display_name: String::new(),
-                },
-            ],
-            ..KeyboardSettings::default()
-        };
-        apply_keyboard_layout_choice(&mut multi, "de", "");
-        assert_eq!(
-            multi
-                .layouts
-                .iter()
-                .map(|l| l.layout.as_str())
-                .collect::<Vec<_>>(),
-            vec!["de", "us"]
-        );
-        apply_keyboard_layout_choice(&mut multi, "fr", "");
-        assert_eq!(
-            multi
-                .layouts
-                .iter()
-                .map(|l| l.layout.as_str())
-                .collect::<Vec<_>>(),
-            vec!["fr", "us"]
-        );
+    #[test]
+    fn keyboard_layouts_turn_on_and_off_within_their_limits() {
+        fn names(settings: &KeyboardSettings) -> Vec<&str> {
+            settings.layouts.iter().map(|l| l.layout.as_str()).collect()
+        }
+        let mut settings = KeyboardSettings::default();
+        assert!(set_keyboard_layout(&mut settings, "us", "", false).is_err());
+        for layout in ["it", "de", "fr", "it"] {
+            set_keyboard_layout(&mut settings, layout, "", true).unwrap();
+        }
+        assert_eq!(names(&settings), ["us", "it", "de", "fr"]);
+        assert!(set_keyboard_layout(&mut settings, "es", "", true).is_err());
+
+        set_keyboard_layout(&mut settings, "us", "", false).unwrap();
+        // A variant is a layout of its own.
+        set_keyboard_layout(&mut settings, "de", "neo", false).unwrap();
+        assert_eq!(names(&settings), ["it", "de", "fr"]);
     }
 }

@@ -156,6 +156,38 @@ pub fn essentials(catalog: &Catalog, installed: &dyn Fn(&str) -> bool) -> Vec<St
         .collect()
 }
 
+/// Where the `denial-featured` package puts the list of the apps Discover
+/// features.
+const FEATURED: &str = "/usr/share/denial-packages/featured";
+
+/// The packages of the featured apps, in the order shown; none without the
+/// list.
+pub fn read_featured() -> Vec<String> {
+    std::fs::read_to_string(FEATURED)
+        .map(|list| parse_featured(&list))
+        .unwrap_or_default()
+}
+
+/// One package a line; `#` starts a comment.
+fn parse_featured(list: &str) -> Vec<String> {
+    list.lines()
+        .map(|line| line.split('#').next().unwrap_or_default().trim())
+        .filter(|package| !package.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The `listed` apps the catalog has with an icon and that were `found` in
+/// the repositories or installed, in the list's order.
+pub fn featured(catalog: &Catalog, listed: &[String], found: &[Found]) -> Vec<String> {
+    listed
+        .iter()
+        .filter(|package| catalog.app(package).is_some_and(|app| app.icon.is_some()))
+        .filter(|package| found.iter().any(|found| &found.name == *package))
+        .cloned()
+        .collect()
+}
+
 /// A shelf as Discover shows it.
 pub struct Shelf {
     pub title: &'static str,
@@ -397,6 +429,25 @@ mod tests {
         assert_eq!(
             essentials(&catalog, &installed),
             ["vlc", "foliate", "firefox"]
+        );
+    }
+
+    #[test]
+    fn featured_shows_what_can_be_installed() {
+        let listed = parse_featured("# Ours to choose.\n\nzim # notes\ngimp\nabiword\nfoliate\n");
+        assert_eq!(listed, ["zim", "gimp", "abiword", "foliate"]);
+        let found = |name: &str| Found {
+            name: name.into(),
+            ..Found::default()
+        };
+        // GIMP is in no repository, AbiWord has no icon.
+        assert_eq!(
+            featured(
+                &catalog(),
+                &listed,
+                &[found("foliate"), found("abiword"), found("zim")]
+            ),
+            ["zim", "foliate"]
         );
     }
 

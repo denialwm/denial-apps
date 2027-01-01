@@ -2,7 +2,7 @@
 
 Denial's Settings, on the desktop and the phones, written with GPUI. It is
 drawn to Denial's mobile materials, Islands
-(denial/docs/MOBILE_APP_MATERIALS.md), as Messages and Calls are. The same
+(denial/docs/MOBILE_APP_MATERIALS.md), as Phone is. The same
 program is Welcome, the desktop's first-start tour.
 
 The home screen lists the pages in one island per group (Connections,
@@ -87,7 +87,11 @@ range; a tap joins one, asking for the password when it takes one, and asks
 again after a wrong one. A saved network's screen has Connect or
 Disconnect, Forget (confirmed), the connection's details, and how it is
 joined: by itself or not, metered, and the hardware address
-(NetworkManager only). Hidden networks are added by name. Enterprise
+(NetworkManager only). Its IP settings, also NetworkManager's only, are
+automatic, or an IPv4 address with its gateway and DNS servers typed in a
+dialog; with an automatic address the DNS servers can be fixed alone. They
+are used at once while the phone is on the network, and Automatic goes
+back to all the network gives. Hidden networks are added by name. Enterprise
 (802.1X) networks cannot be joined yet. Changes need polkit's yes, which
 NetworkManager gives the user's seat session: Settings started from Denial
 has it, one started over SSH does not.
@@ -96,8 +100,10 @@ Mobile network is real too (`src/mobile.rs`, `src/settings/cellular.rs`):
 it reads dmail, Phonewave's modem service (`org.dmail` on the system bus),
 and follows its property changes. The page shows the network the phone is
 on (operator, type, signal, roaming, VoLTE working, starting or off) or why there is none (SIM locked or
-blocked, no SIM, searching, the modem stopped), the Mobile data switch, which
-SIM slot is used, and the network's details. A locked SIM is unlocked with
+blocked, no SIM, searching, the modem stopped), the Mobile data switch, the
+SIMs, and the network's details. Each SIM has a switch that turns it on or
+off, and with two in use the page chooses the SIM for mobile data, for calls
+and for new conversations (`org.dmail.Sims1`). A locked SIM is unlocked with
 its PIN in a dialog, which comes back with the tries left after a wrong one.
 Below them, what dmail knows when something is wrong: packet service and the
 network's last refusal; the session's APN, address, DNS, MTU, how long it has
@@ -156,7 +162,17 @@ Battery is real (`src/battery.rs`, `src/settings/power.rs`), through UPower
 that report the energy they hold when full count, so a firmware battery
 that reports a level and nothing else is left out. The page has the level
 and what the battery is doing (charging and until when, or the time left),
-then its health, charge cycles, temperature and power.
+then its health, charge cycles, temperature, voltage, current and power, and
+what a USB charger agreed to. The last four are the kernel's
+(`/sys/class/power_supply`), read every two seconds while the page is open.
+What a driver leaves out has no row; a voltage far under what the battery was
+designed for is one cell's of several, so it has none either, and the power
+is UPower's then, as it is with several batteries. Where Phonewave's
+`battery-statsd` runs or has recorded history (`src/battery_stats.rs`,
+`src/settings/battery_stats.rs`), the page also shows a Battery usage
+section with 24-hour, 7-day and 31-day level and activity charts, per-state
+energy breakdown, and drill-downs for hardware activity, hourly history and
+build comparisons, refreshed every 10 seconds while open.
 
 About phone is real (`src/about.rs`, `src/settings/phone.rs`): the model
 and Denial's version (deniald's `denial.version`) at the top, then the
@@ -226,7 +242,14 @@ the size of Denial's own: 160 dpi times the scale Denial gives the Settings
 window, set through droidloomd's `set_dpi`, and the same size per unit of
 scale for every screen in Droidloom's `$XDG_CONFIG_HOME/droidloom/density-v1.json`
 (`dpiPerScale`), which Droidloom watches; with no size picked Droidloom
-draws them at Default. The apps are the
+draws them at Default. Isolate Android makes Android's root an ordinary user of
+the device: `droidloomctl isolation on|off`, whose setup asks for the password
+through polkit, then an offer to restart Android, which it takes. A Droidloom
+without that command has no such row. When `droidloom-gapps` is active, Google
+Play certification fetches the device's uncertified-device registration ID from
+droidloomd (`google_id`) once Android is ready, copies it to the clipboard and
+opens Google's registration page without showing the raw ID, and clears only
+Google Play Store and Play services storage before restarting Android. The apps are the
 launcher entries Droidloom exports (`X-Droidloom-Package`). An app's screen
 opens and stops it, shows its version, dates and storage, clears its cache or
 its storage, opens Android's App info for permissions and notifications, and
@@ -257,13 +280,18 @@ where its value lives (`src/settings/bound.rs`):
   fingerprint unlock, the lock's delay once the screen goes off
   (`power.screenOffLockDelaySeconds`; Never turns `power.idleLockEnabled`
   off),
-  the accent, the material and what it takes (glass opacities and frost,
-  or blur quality and panel and card opacity), roundness and the lock
-  screen's clock and wallpaper.
-- Media volume controls apps, ringtones, alarms and other playback through
-  Denial's `audio.get` and `audio.set`. Phones with a modem call playback
-  control also show In-call volume. It sets the hardware level through
-  Phonewave's `org.callaudio.CallAudio1.Volume`, during or between calls.
+  the accent and, from the wallpaper, which of the colours the shell keeps
+  in `$XDG_STATE_HOME/denial/wallpaper-accents.json` it is
+  (`appearance.wallpaperAccentColor`), the material and what it takes (glass
+  opacities and frost, or blur quality and panel and card opacity), roundness
+  and the lock screen's clock and wallpaper.
+- Media volume controls apps, alarms and other playback through
+  Denial's `audio.get` and `audio.set`. Phones also show Ring volume
+  (`sound.ringVolume` in Denial's settings, 0 to 100%, which Phonewave's
+  `calls-manager` follows while ringing), and phones with a modem call
+  playback control also show In-call volume. It sets the hardware level
+  through Phonewave's `org.callaudio.CallAudio1.Volume`, during or between
+  calls.
 - The screen lock: PIN or password, through `deniald --lock-pin` (the
   compositor that started Settings names itself in
   `DENIAL_COMPOSITOR_BINARY`). A new PIN has 6 digits, typed twice. The
@@ -275,35 +303,52 @@ where its value lives (`src/settings/bound.rs`):
   none, since Denial's lock screen leaves the reader off without a PIN.
   `deniald --lock-pin check` proves the PIN; a PIN just set counts at once.
   Settings then adds and removes fingers through fprintd itself, as the
-  session's user: the denial package's polkit rule lets the user at the
-  phone change their own fingers without the account password. Where a
+  session's user, and fprintd asks for the account password too, since the
+  PIN check binds no other program. Where a
   Gatekeeper keeps the PIN, Denial's root session, `sudo -n deniald
   --fingerprint-settings`, adds them instead, since the reader wants the
   PIN proven to it. Either way the PIN is asked again after five minutes or
   once the screen closes. The count on the Security page is fprintd's list.
   While the phone is locked Denial holds the reader.
-- The wallpaper (`src/wallpaper.rs`): Denial's own and the pictures in the
-  wallpaper folder (`$DENIAL_WALLPAPER_DIR`, else `~/Pictures/Wallpapers`, as
-  the shell has it), three to a row on a screen of their own, from
-  thumbnails kept in `$XDG_CACHE_HOME/denial/settings/wallpapers`. Under
-  them, Wallhaven's (`src/wallhaven.rs`), asked as the shell's picker asks:
-  safe for work, the month's toplist when the field is empty, else the best
-  matches, at least the screen's size, the screen's shape first, with
-  `WALLHAVEN_API_KEY` when set. More reads the next page; Wallhaven's small
-  pictures are kept in `$XDG_CACHE_HOME/denial/settings/wallhaven`. A tap
-  downloads the picture into the wallpaper folder as `wallhaven-<id>`, the
-  shell's name for it, showing the share received, then sets it. Above them
-  all, the shown wallpaper's placement: a small screen with the picture
-  placed in it (from a whole copy kept in the same cache), and sliders for
-  its zoom (100 to 400 percent, enlarged about the point its position
-  names, past covering the screen) and its position left and right, up and
-  down. The shell's file takes them as `zoom`, `alignmentX` and
-  `alignmentY` when the finger lets go; the built-in panel's own placement
-  goes, and each monitor keeps its own. A
-  new wallpaper starts centred at 100 percent. A tap
-  rewrites the shell's `$XDG_STATE_HOME/denial/wallpaper`, which the shell
-  follows, and when `wallpaper-depth` is installed starts the lock screen's
-  depth mask of the new picture, as the shell's picker does.
+- The wallpapers (`src/settings/wallpapers.rs`, `src/wallpaper.rs`), set
+  through `libraries/denial-wallpaper`, which Gallery shares and which says
+  what each pick writes and in which order. On a phone the screen starts
+  with the home and the lock screen side by side as they look, the lock
+  screen's with its clock (`src/settings/lock_preview.rs`), and a picture
+  picked under them asks Home screen, Lock screen or Both. A tap on one opens
+  it alone: its picture where it sits, sliders for its zoom (100 to 400
+  percent, enlarged about the point its position names, past covering the
+  screen) and its position left and right, up and down, kept when the finger
+  lets go, "Same as home" for the lock screen, and the same pictures, which
+  there go to that screen unasked. On a desktop one screen switches between
+  the desktop and the lock screen; the monitor beside a phone has one of its
+  own. A picture picked for the desktop goes on every display, as "All
+  displays" does in the shell's picker; the screen names the displays that
+  have had one of their own, which end with it. On a phone the monitor
+  beside it keeps its own.
+  - Local: Denial's own and the pictures in the wallpaper folder
+    (`$DENIAL_WALLPAPER_DIR`, else `~/Pictures/Wallpapers`, as the shell has
+    it), three to a row in the screen's shape, from thumbnails kept in
+    `$XDG_CACHE_HOME/denial/settings/wallpapers`.
+  - Videos, only where `video-wallpaper` is on `PATH`: the videos of that
+    folder and of `~/Videos`, and "Add a file" for one from anywhere. A tile
+    shows the still a video had made when it was the wallpaper, or Gallery's
+    thumbnail, else the video's name: the player is asked for a still of the
+    video tapped and no other, because each one wakes a phone's video
+    hardware. It says when the device cannot play the video. "Pause live
+    wallpaper under apps" is here too; without the player it stands over the
+    tabs, for another program's moving wallpaper.
+  - Wallhaven's (`src/wallhaven.rs`), asked as the shell's picker asks: safe
+    for work, the month's toplist when the field is empty, else the best
+    matches, at least the screen's size, the screen's shape first, with
+    `WALLHAVEN_API_KEY` when set. More reads the next page; Wallhaven's small
+    pictures are kept in `$XDG_CACHE_HOME/denial/settings/wallhaven`. A tap
+    downloads the picture into the wallpaper folder as `wallhaven-<id>`, the
+    shell's name for it, showing the share received, then sets it.
+
+  The screens are virtual lists (`list_item` in `src/settings.rs`): only the
+  rows near the screen are drawn. Settings ends once a wallpaper it was
+  setting is set, also when its window closes sooner.
 - The plugins (`src/plugins.rs`, `src/settings/plugins.rs`), listed where
   `denial-plugins` is installed (`$DENIAL_PLUGINS_BINARY`, else in `PATH`).
   Settings links the manager, `libraries/denial-plugins`, and runs its
@@ -317,7 +362,8 @@ where its value lives (`src/settings/bound.rs`):
   now, Undo and Standard desktop as the manager allows each. A plugin's
   switch saves the selection at once; the desktop changes with Apply. A
   plugin is added from a folder or a Git link, and Update plugins applies
-  with their newest revisions. Plugins of the community list that were
+  with their newest revisions. One the user added can be removed from the
+  list while it is off. Plugins of the community list that were
   never added have a section of their own, and Refresh community plugins
   reads that list again. Use Denial defaults makes the selection the
   plugins Denial comes with, and only them. What a build took in because a
@@ -340,8 +386,38 @@ where its value lives (`src/settings/bound.rs`):
   the state every second while it shows.
 - In Settings' own code (`src/settings/system.rs`): date and time, the
   language, Android starting.
-- Not on the phone yet: the keyboard, default apps, the ringtone, vibrating for calls, touch sounds,
-  always showing the clock and the privacy switches. They show faint, on
+- The tones (`src/tones.rs`, `src/settings/tones.rs`): the ringtone and the
+  message, notification and alarm sounds, each with a picker: the default,
+  named, None, Denial's tones of that kind (code, which the `denial-sounds`
+  program lists and plays), the person's own
+  (`$XDG_DATA_HOME/sounds/denial`) and "Add a file", which copies a file
+  there under its own name, or with a number after it when that is taken. A
+  tap picks a tone and plays it at its volume, for 20 seconds
+  at most; a second tap, leaving the screen or the window stops it. One's own
+  can be removed, and what used it goes back to the default. The ringtone,
+  the message sound, the ring volume and vibrating for calls show with a
+  modem. A desktop's notifications are silent until a sound is picked, and
+  the default says so.
+- The always-on display (`src/settings/always_on.rs`), opened from Display
+  and from Lock screen and security where the device has one
+  (`/etc/denial/ambient-display.json`): the switch, then what it shows
+  (`lockScreen.alwaysOnContent`): the wallpaper with the clock, the clock
+  alone, or an app (`lockScreen.alwaysOnApp`, its desktop entry's id without
+  `.desktop`). The apps are those whose entry has
+  `X-Denial-AlwaysOn=<user unit>`, a plain name ending in `.service`; any
+  other name is left out. A picked app's unit is enabled and started and the
+  one before it disabled and stopped, through systemd on the session bus.
+  Until something is picked nothing is marked, and a line says what shows.
+- The lock screen's buttons at the bottom left and right, on Lock screen and
+  security, and the camera app, among the defaults on Apps
+  (`src/settings/app_slots.rs`), on a phone: `lockScreen.shortcutLeft`,
+  `shortcutRight` and `cameraApp`. Each opens a virtual list with a search
+  field: for a button Nothing, Flashlight where the device has one, Camera,
+  then the installed apps; for the camera first the apps whose entry has
+  `X-Denial-LockScreen=camera` in one of the system's folders, which open
+  without the PIN.
+- Not on the phone yet: the keyboard, default apps, touch sounds and the
+  privacy switches. They show faint, on
   their values, and cannot be changed. "Recently sent" says it is not
   available yet.
 - Made up: the rest. Changing one reaches nothing on the phone; the values
@@ -352,6 +428,23 @@ where its value lives (`src/settings/bound.rs`):
 (`wifi`, `display`, ...). One Settings runs at a time: it owns
 `org.denialwm.Settings` on the session bus, and a second `settings <page>`
 hands the page and its activation token to it through `Open` and exits.
+
+Two more names open one app, as the shell's App info does:
+`app:<desktop id>` (`settings app:firefox.desktop`) and
+`android-app:<package>`. An Android app's desktop id opens its Android
+screen. An app's screen (`src/settings/app_info.rs`) says who installed it,
+what it runs, its shortcuts and its desktop entry, without the translations
+and comments, and uninstalls it where its installer can:
+
+| Installed by | How its entry says so | Uninstall |
+|---|---|---|
+| pacman | In a system folder, owned by a package (`Owner` on Packages' service) | Opens `packages NAME`, which shows what goes with it and asks for the password. Once the service says the package went, the user's own copy of its entry, if they keep one, goes to the trash |
+| Flatpak | `X-Flatpak` in Flatpak's exports | `flatpak uninstall -y`, `--user` or `--system` by the folder |
+| An AppImage | The user's own entry runs an `.AppImage` they own in their home folder | The AppImage and the entry go to the trash (`~/.local/share/Trash`) |
+| Droidloom | `X-Droidloom-Package` | Its Android screen, through droidloomd |
+
+Any other app, such as one under `/usr/local` or the user's own shortcut,
+has no Uninstall. Installed apps opens the same screens.
 
 ## Welcome
 
@@ -377,8 +470,8 @@ Denial's packaging checks the baseline; a function it names goes there.
 
 ## Dependencies
 
-- `libraries/denial-look` and `libraries/denial-look-gpui`, as in Messages.
-- The local `../gpui` checkout, as in Messages (see its README).
+- `libraries/denial-look` and `libraries/denial-look-gpui`, as in Phone.
+- The local `../gpui` checkout, as in Phone (see its README).
 
 ## Build
 
@@ -421,7 +514,7 @@ test binary over and run it as root:
   reports; run it as a user in the `dmail` group.
 - `reads_bluez` prints what BlueZ reports; it runs on any machine with
   BlueZ and changes nothing.
-- `reads_upower` prints the battery as UPower reports it.
+- `reads_upower` prints the battery as UPower and the kernel report it.
 - `reads_facts` prints what About reads from the kernel; it runs on any
   machine.
 - `reads_denial` prints the panel, its brightness, the display settings and

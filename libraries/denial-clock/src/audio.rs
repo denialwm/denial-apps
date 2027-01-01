@@ -1,0 +1,173 @@
+//! What an alarm sounds like: Denial's own tones, which are code built in
+//! from Phonewave's `services/audio/sounds`, and the files of a person's
+//! choice, each an endless loop of 16 bit stereo.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use denial_sounds::SAMPLE_RATE;
+use tone_decoder::Tone;
+
+use crate::model::{AlarmTone, BuiltInTone};
+
+/// How long a preview plays.
+pub const PREVIEW: Duration = Duration::from_secs(6);
+
+/// An alarm whose file cannot start this long after it is opened rings with
+/// the default tone.
+const FILE_WAIT: Duration = Duration::from_secs(1);
+
+/// A tone going around.
+pub struct Loop {
+    source: Source,
+    /// The sample that comes next.
+    at: usize,
+}
+
+enum Source {
+    BuiltIn(Vec<i16>),
+    File(Tone, u32),
+}
+
+impl Loop {
+    /// The sound of `tone`, none for silence. A file that cannot play becomes
+    /// the default tone: an alarm always rings. Waits up to a second for a
+    /// slow one.
+    pub fn open(tone: &AlarmTone) -> Option<Self> {
+        let source = match tone {
+            AlarmTone::Silent => return None,
+            AlarmTone::BuiltIn(tone) => Source::BuiltIn(synthesize(*tone)),
+            AlarmTone::File(path) => {
+                let file = Tone::open(Path::new(path));
+                match file.ready(Instant::now() + FILE_WAIT) {
+                    Ok(rate) => Source::File(file, rate),
+                    Err(error) => {
+                        eprintln!("clock: tone {path}: {error}");
+                        Source::BuiltIn(synthesize(BuiltInTone::default()))
+                    }
+                }
+            }
+        };
+        Some(Self { source, at: 0 })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        match self.source {
+            Source::BuiltIn(_) => SAMPLE_RATE,
+            Source::File(_, rate) => rate,
+        }
+    }
+
+    /// How many seconds a gradual alarm takes to be at full volume.
+    pub fn ramp_secs(&self) -> f32 {
+        match &self.source {
+            // Five phrases, about.
+            Source::BuiltIn(pcm) => {
+                (pcm.len() as f32 / 2.0 / SAMPLE_RATE as f32 * 5.0).clamp(16.0, 22.0)
+            }
+            Source::File(..) => 20.0,
+        }
+    }
+
+    /// Fills `out` with the next interleaved stereo samples.
+    pub fn read(&mut self, out: &mut [i16]) {
+        match &self.source {
+            Source::BuiltIn(pcm) => {
+                for sample in out {
+                    *sample = pcm[self.at];
+                    self.at = (self.at + 1) % pcm.len();
+                }
+            }
+            Source::File(tone, _) => tone.read(&mut self.at, out),
+        }
+    }
+}
+
+/// How loud a ringing alarm is `seconds` after it began, 0 to 1. A gradual
+/// one eases in from 15% over its first `ramp` seconds.
+pub fn ringing_gain(seconds: f32, ramp: Option<f32>) -> f32 {
+    let Some(ramp) = ramp else {
+        return 1.0;
+    };
+    let progress = (seconds / ramp).clamp(0.0, 1.0);
+    0.15 + 0.85 * progress * progress
+}
+
+/// How loud a preview is `seconds` after it began: it fades out at the end of
+/// [`PREVIEW`].
+pub fn preview_gain(seconds: f32) -> f32 {
+    0.85 * ((PREVIEW.as_secs_f32() - seconds) / 0.4).clamp(0.0, 1.0)
+}
+
+/// Whether `path` is a sound an alarm can ring with, or why not. Takes a
+/// while: it reads the file.
+pub fn check(path: &Path) -> Result<(), String> {
+    Tone::open(path)
+        .ready(Instant::now() + Duration::from_secs(10))
+        .map(|_| ())
+}
+
+/// One phrase of a built-in tone, whose end leads into its start.
+fn synthesize(tone: BuiltInTone) -> Vec<i16> {
+    denial_sounds::make(tone.label()).expect("every built-in tone is one of Denial's")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(tone: &AlarmTone, samples: usize) -> (u32, Vec<i16>) {
+        let mut sound = Loop::open(tone).unwrap();
+        let mut out = vec![0; samples];
+        sound.read(&mut out);
+        (sound.sample_rate(), out)
+    }
+
+    #[test]
+    fn built_in_tones_go_around() {
+        for tone in BuiltInTone::ALL {
+            let pcm = synthesize(tone);
+            let peak = pcm.iter().map(|x| x.unsigned_abs()).max().unwrap();
+            assert!((5_000..32_000).contains(&peak), "{tone:?}: {peak}");
+            let (rate, twice) = read(&AlarmTone::BuiltIn(tone), pcm.len() * 2);
+            assert_eq!(rate, 48_000);
+            assert!(twice[..pcm.len()] == pcm && twice[pcm.len()..] == pcm);
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_play_rings_as_dawn() {
+        let dawn = synthesize(BuiltInTone::Dawn);
+        for path in ["/nonexistent/gone.ogg", "/dev/zero", "/"] {
+            let (rate, pcm) = read(&AlarmTone::from_id(path), dawn.len());
+            assert_eq!(rate, 48_000);
+            assert!(pcm == dawn, "{path}");
+        }
+        assert!(Loop::open(&AlarmTone::Silent).is_none());
+    }
+
+    #[test]
+    fn a_file_rings_as_it_is() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../phonewave/services/audio/tone-decoder/tests/tones/sine.flac"
+        );
+        let (rate, pcm) = read(&AlarmTone::from_id(path), 4_000);
+        assert_eq!(rate, 44_100);
+        assert!(pcm.iter().any(|x| x.unsigned_abs() > 3_000));
+        assert!(check(Path::new(path)).is_ok());
+        assert!(check(Path::new("/dev/zero")).is_err());
+    }
+
+    #[test]
+    fn a_gradual_alarm_reaches_full_volume_and_stays() {
+        assert_eq!(ringing_gain(0.0, None), 1.0);
+        assert_eq!(ringing_gain(0.0, Some(20.0)), 0.15);
+        assert!(ringing_gain(10.0, Some(20.0)) < 0.5);
+        assert_eq!(ringing_gain(20.0, Some(20.0)), 1.0);
+        assert_eq!(ringing_gain(900.0, Some(20.0)), 1.0);
+        let pulse = Loop::open(&AlarmTone::BuiltIn(BuiltInTone::Pulse)).unwrap();
+        assert_eq!(pulse.ramp_secs(), 16.0);
+        assert_eq!(preview_gain(PREVIEW.as_secs_f32()), 0.0);
+    }
+}

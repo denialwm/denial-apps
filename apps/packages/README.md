@@ -13,11 +13,12 @@ Three tabs, a store's:
 
 - **Discover**: the search field in the top glass group; the pick of the
   week on the app's own color; the updates waiting, in one line with
-  Update all; and shelves of apps by what they are for (Create, Watch and
+  Update all; Featured, apps by other makers that Denial chose; Essentials;
+  and shelves of apps by what they are for (Create, Watch and
   listen, Play, Talk, Work, Code, Tools), each with See all.
 - **Updates**: how many, the download and the change on disk, Update all;
-  Denial's own packages, the apps, and the system packages behind one
-  row.
+  the phone, behind one row; Denial's own packages, the apps, and the
+  system packages behind one row.
 - **Installed**: the installed apps, then every other package installed on
   its own.
 
@@ -36,8 +37,25 @@ Over the tabs:
   closing Packages does not stop it. When the repositories moved since the
   plan, the service changes nothing and Packages shows the new plan.
 
+- **The phone**: on a phone with Phonewave's `phonewave-boot`, its model,
+  the Linux it runs and the day it was built, its slot, and per partition
+  (the kernel, and the startup: the init_boot every phone shares) the
+  release it holds, the update, the image kept to go back to and the older
+  releases of Denial's signed list. Nothing is written as a side effect:
+  a sheet says what the update risks and the way back, asks for the
+  password (Polkit's `org.denialwm.packages.flash`), shows the stages, and
+  offers to restart. An update stays once Denial has run a minute on it;
+  one that does not start Denial three times is put back by the phone,
+  and the page says so. A phone whose running system cannot write its boot
+  images (`running = false` in its Phonewave `device.toml`) gets the
+  fastboot command instead. `src/packages/device.rs` and `flash.rs`;
+  phonewave-boot's README says how the list and the trial work.
+
 The pick of the week and the shelves' first apps are chosen in
-`src/store.rs`; a pick the repositories lack passes to the next.
+`src/store.rs`; a pick the repositories lack passes to the next. Featured is
+the list in `/usr/share/denial-packages/featured`, from Phonewave's
+`denial-featured` package, which also brings those apps' catalog entries and
+icons; an app shows once a repository has it.
 
 An install is always the whole upgrade with the package (`pacman -Syu
 NAME`), and an update is always every update: Arch does not support partial
@@ -72,8 +90,12 @@ CPU a frame, missing about one frame in ten during a slow drag.
 sheet, then the page, then the search, then go back to Discover, then
 close the window.
 
+`packages NAME` opens on that package's page, or turns the running window
+to it (`OpenPackage` on the same name). Settings' screen for one app sends
+an app that pacman installed there to be removed.
+
 `DENIAL_PACKAGES_BUS=session` talks to `denial-packages --session` instead of
 the system service, for developing: it searches and plans as the user and
 never changes anything.
 
-The icon is Yaru's `packages-app`; see "Icons" in the repository's README.
+The icon is `icon.svg`; see "Icons" in the repository's README.

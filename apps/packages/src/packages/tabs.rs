@@ -21,6 +21,7 @@ impl Packages {
             };
             match item {
                 UpdateItem::Summary => Item::apart(this.updates_summary(cx)),
+                UpdateItem::Device => this.device_row(cx),
                 UpdateItem::Denial(at) => {
                     let group = &this.groups.denial;
                     this.update_row(group[at], Segment::at(at, group.len()), at == 0, true, cx)

@@ -1,0 +1,26 @@
+[Unit]
+Description=Denial Clock: hardware RTC wake helper for s2idle alarms
+After=dbus.service systemd-logind.service
+
+[Service]
+Type=dbus
+BusName=org.denialwm.ClockWake1
+ExecStart=/usr/lib/denial-apps/denial-clock-wake
+StateDirectory=denial-clock-wake
+Restart=on-failure
+RestartSec=3
+# Needs CAP_WAKE_ALARM for CLOCK_REALTIME_ALARM and root for logind sleep
+# inhibitors during wake handoff; everything else is locked down.
+CapabilityBoundingSet=CAP_WAKE_ALARM
+AmbientCapabilities=CAP_WAKE_ALARM
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

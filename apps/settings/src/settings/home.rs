@@ -2,6 +2,7 @@
 //! inside its island, and search over the pages and the settings on them.
 
 use denial_look::INSET;
+use denial_look::mobile::TOUCH;
 use denial_look::words::fill;
 use denial_look_gpui::say;
 use denial_look_gpui::{Icon, control_fill, icon, island, solid};
@@ -9,7 +10,7 @@ use gpui::{Context, Div, SharedString, div, prelude::*, px};
 
 use super::parts::{ICON, ROW_GAP, TILE};
 use super::{Layer, Screen, Settings};
-use crate::catalog::{self, Content, GROUPS, Page};
+use crate::catalog::{self, Content, GROUPS, Page, Sub};
 
 /// A row's tile where the list is the whole window; beside a page it is
 /// `TILE`, which leaves the names more of the list's width.
@@ -250,7 +251,7 @@ impl Settings {
                         (self.wide && ix == 0, ix + 1 == count),
                     );
                     let page = *page;
-                    let disclosure = section.disclosure;
+                    let (disclosure, sub) = (section.disclosure, section.screen);
                     if layer.live() {
                         let row = self.tappable(row, cx, move |this, window, cx| {
                             if let Some(title) = disclosure
@@ -258,7 +259,15 @@ impl Settings {
                             {
                                 cx.notify();
                             }
-                            this.open(Screen::Page(page), window, cx)
+                            let screen = match sub {
+                                Some(Sub::Wallpapers) => {
+                                    this.show_videos();
+                                    Screen::Wallpapers
+                                }
+                                Some(Sub::AlwaysOn) => Screen::AlwaysOn { from_lock: false },
+                                None => Screen::Page(page),
+                            };
+                            this.open(screen, window, cx)
                         });
                         self.hovered(row)
                     } else {
@@ -308,13 +317,33 @@ impl Settings {
                     |this, window, cx| this.end_search(window, cx),
                 ));
         }
-        self.top_row()
+        // The whole group is the way into search: a tap anywhere on it, not
+        // the icon alone, and the press fills it.
+        let row = self
+            .top_row()
+            .id("search")
+            .role(gpui::Role::Button)
+            .aria_label(say("Search settings"))
             .pl(px(17.))
+            .rounded(px(self.look.group_radius()))
             .child(self.title("Settings"))
             .child(
-                self.icon_button("search", Icon::Search, live, cx, |this, window, cx| {
-                    this.start_search(window, cx)
-                }),
-            )
+                div()
+                    .flex_none()
+                    .size(px(TOUCH))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(
+                        Icon::Search,
+                        px(ICON),
+                        solid(self.look.palette.foreground),
+                    )),
+            );
+        div()
+            .size_full()
+            .child(self.live(row, live, cx, |this, window, cx| {
+                this.start_search(window, cx)
+            }))
     }
 }

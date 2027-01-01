@@ -14,8 +14,8 @@ use zbus::zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Value
 use zbus::{Connection, MatchRule, MessageStream};
 
 use super::{
-    Address, Connectivity, Current, Device, Failure, Metered, Network, Phase, Saved, Security,
-    State, strongest,
+    Address, Addressing, Connectivity, Current, Device, Failure, Fixed, Metered, Network, Phase,
+    Saved, Security, State, strongest,
 };
 use crate::props::{self, Objects, Props, get, owned, path};
 
@@ -61,6 +61,9 @@ const KEY_8021X: u32 = 0x200;
 const KEY_SAE: u32 = 0x400;
 const KEY_OWE: u32 = 0x800;
 const KEY_EAP_SUITE_B: u32 = 0x2000;
+
+/// NMSettingsUpdate2Flags: kept across restarts.
+const TO_DISK: u32 = 0x1;
 
 /// Joining gives up after this long without NetworkManager saying how it
 /// went; it says within about half a minute.
@@ -333,6 +336,44 @@ impl Nm {
         .await
     }
 
+    /// Keeps where the address and DNS servers of connection `id` come from.
+    /// A device that is `on` it uses them at once.
+    pub async fn set_addressing(
+        &self,
+        id: &str,
+        addressing: &Addressing,
+        on: Option<&Device>,
+    ) -> zbus::Result<()> {
+        self.change(id, |settings| put_addressing(settings, addressing))
+            .await?;
+        // They are kept even when the running connection cannot take them.
+        if let Some(device) = on
+            && let Err(error) = self.reapply(id, device).await
+        {
+            eprintln!("settings: NetworkManager: using the new address: {error}");
+        }
+        Ok(())
+    }
+
+    /// Has `device` use connection `id`, which it is on, as it is saved now:
+    /// in place, or by joining again where other changes to it, such as the
+    /// hardware address, rule that out.
+    async fn reapply(&self, id: &str, device: &Device) -> zbus::Result<()> {
+        // Without settings it takes the saved ones; version 0 is any.
+        let in_place: zbus::Result<()> = self
+            .call(
+                &device.path,
+                DEVICE,
+                "Reapply",
+                &(Settings::new(), 0u64, 0u32),
+            )
+            .await;
+        match in_place {
+            Ok(()) => Ok(()),
+            Err(_) => self.activate(id, device, "/").await,
+        }
+    }
+
     /// Rewrites saved connection `id` with `edit` made to its settings, its
     /// secrets in them, so none is lost in the rewrite.
     async fn change(&self, id: &str, edit: impl FnOnce(&mut Settings)) -> zbus::Result<()> {
@@ -345,14 +386,106 @@ impl Nm {
                 section(&mut settings, &name).extend(values);
             }
         }
+        drop_old_forms(&mut settings);
         edit(&mut settings);
-        self.call(id, CONNECTION, "Update", &(settings,)).await
+        let options: HashMap<&str, Value> = HashMap::new();
+        let _: HashMap<String, OwnedValue> = self
+            .call(id, CONNECTION, "Update2", &(settings, TO_DISK, options))
+            .await?;
+        Ok(())
     }
 }
 
 /// Settings section `name`, made when missing.
 fn section<'a>(settings: &'a mut Settings, name: &str) -> &'a mut HashMap<String, OwnedValue> {
     settings.entry(name.to_owned()).or_default()
+}
+
+/// NetworkManager gives addresses, routes and DNS servers in an old form
+/// beside the one that replaced it. Sent both, it takes the old one, which
+/// says less and does not have the edits made to the other.
+fn drop_old_forms(settings: &mut Settings) {
+    for name in ["ipv4", "ipv6"] {
+        let Some(section) = settings.get_mut(name) else {
+            continue;
+        };
+        for (old, new) in [
+            ("addresses", "address-data"),
+            ("routes", "route-data"),
+            ("dns", "dns-data"),
+        ] {
+            if section.contains_key(new) {
+                section.remove(old);
+            }
+        }
+    }
+}
+
+/// Where a connection's address and DNS servers come from; None when it is
+/// neither automatic nor fixed.
+fn addressing(settings: &Settings) -> Option<Addressing> {
+    let (ipv4, ipv6) = (settings.get("ipv4"), settings.get("ipv6"));
+    let fixed = match get::<String>(ipv4, "method").as_deref() {
+        Some("auto") => None,
+        Some("manual") => {
+            let addresses: Vec<HashMap<String, OwnedValue>> = get(ipv4, "address-data")?;
+            Some(Fixed {
+                address: get::<String>(addresses.first(), "address")?.parse().ok()?,
+                prefix: get(addresses.first(), "prefix")?,
+                gateway: get::<String>(ipv4, "gateway").and_then(|gateway| gateway.parse().ok()),
+            })
+        }
+        _ => return None,
+    };
+    // Servers beside the network's own are not in place of them.
+    let own = fixed.is_some() || get(ipv4, "ignore-auto-dns").unwrap_or(false);
+    let dns = [ipv4, ipv6]
+        .into_iter()
+        .filter(|_| own)
+        .flat_map(|section| get::<Vec<String>>(section, "dns-data").unwrap_or_default())
+        .collect();
+    let ipv6 = get::<String>(ipv6, "method");
+    Some(Addressing {
+        fixed,
+        dns,
+        ipv6: !matches!(ipv6.as_deref(), Some("disabled" | "ignore" | "link-local")),
+    })
+}
+
+/// Has a connection take its address and DNS servers as `addressing` says.
+/// Its IPv6 address stays automatic; only the DNS servers can be IPv6 ones.
+fn put_addressing(settings: &mut Settings, addressing: &Addressing) {
+    let (ipv6, ipv4): (Vec<String>, Vec<String>) = addressing
+        .dns
+        .iter()
+        .cloned()
+        .partition(|server| server.contains(':'));
+    let own = !addressing.dns.is_empty();
+    for (name, servers) in [("ipv4", ipv4), ("ipv6", ipv6)] {
+        let section = section(settings, name);
+        section.insert("dns-data".into(), owned(servers));
+        section.insert("ignore-auto-dns".into(), owned(own));
+    }
+    let ipv4 = section(settings, "ipv4");
+    // Beside an automatic address NetworkManager still uses a fixed one, and
+    // refuses a gateway.
+    ipv4.remove("address-data");
+    ipv4.remove("gateway");
+    let method = match &addressing.fixed {
+        None => "auto",
+        Some(fixed) => {
+            let address = HashMap::from([
+                ("address", Value::from(fixed.address.to_string())),
+                ("prefix", Value::from(fixed.prefix)),
+            ]);
+            ipv4.insert("address-data".into(), owned(vec![address]));
+            if let Some(gateway) = fixed.gateway {
+                ipv4.insert("gateway".into(), owned(gateway.to_string()));
+            }
+            "manual"
+        }
+    };
+    ipv4.insert("method".into(), owned(method));
 }
 
 fn set_password(settings: &mut Settings, security: Security, password: String) {
@@ -527,6 +660,7 @@ fn saved_network(path: &str, settings: &Settings) -> Option<Saved> {
         hidden: get(wireless, "hidden").unwrap_or(false),
         metered: Some(metered),
         address: Some(address),
+        addressing: addressing(settings),
     })
 }
 
@@ -715,5 +849,124 @@ mod connectivity_tests {
             connectivity(device_state::ACTIVATED, [None, None, None]),
             Connectivity::Local
         );
+    }
+}
+
+#[cfg(test)]
+mod addressing_tests {
+    use super::*;
+
+    /// An automatic connection as `GetSettings` gives it, with a route and
+    /// its password.
+    fn connection() -> Settings {
+        let route = || {
+            vec![HashMap::from([
+                ("dest", Value::from("10.8.0.0")),
+                ("prefix", Value::from(24u32)),
+            ])]
+        };
+        let none = || owned(Vec::<HashMap<String, Value>>::new());
+        let text = |name: &str, value: &str| (name.to_owned(), owned(value));
+        Settings::from([
+            (
+                "802-11-wireless-security".to_owned(),
+                HashMap::from([text("key-mgmt", "wpa-psk"), text("psk", "password")]),
+            ),
+            (
+                "ipv4".to_owned(),
+                HashMap::from([
+                    text("method", "auto"),
+                    ("addresses".to_owned(), owned(Vec::<Vec<u32>>::new())),
+                    ("address-data".to_owned(), none()),
+                    ("routes".to_owned(), owned(vec![vec![0u32; 4]])),
+                    ("route-data".to_owned(), owned(route())),
+                    ("route-metric".to_owned(), owned(50i64)),
+                ]),
+            ),
+            (
+                "ipv6".to_owned(),
+                HashMap::from([text("method", "auto"), ("address-data".to_owned(), none())]),
+            ),
+        ])
+    }
+
+    fn typed(address: Option<(&str, &str)>, dns: &str) -> Addressing {
+        let given = addressing(&connection()).unwrap();
+        given.typed(address, dns).unwrap()
+    }
+
+    #[test]
+    fn a_fixed_address_is_kept_and_leaves_the_rest() {
+        let before = connection();
+        let mut settings = connection();
+        drop_old_forms(&mut settings);
+        let fixed = typed(
+            Some(("192.168.1.22/24", "192.168.1.1")),
+            "1.1.1.1, 2606:4700:4700::1111",
+        );
+        put_addressing(&mut settings, &fixed);
+        assert_eq!(addressing(&settings), Some(fixed));
+
+        let ipv4 = settings.get("ipv4");
+        assert_eq!(get::<String>(ipv4, "method").as_deref(), Some("manual"));
+        assert_eq!(
+            get::<String>(ipv4, "gateway").as_deref(),
+            Some("192.168.1.1")
+        );
+        assert_eq!(get::<Vec<String>>(ipv4, "dns-data").unwrap(), ["1.1.1.1"]);
+        // Sent along, the old forms would win.
+        assert!(!settings["ipv4"].contains_key("addresses"));
+        assert!(!settings["ipv4"].contains_key("routes"));
+        for key in ["route-data", "route-metric"] {
+            assert_eq!(settings["ipv4"][key], before["ipv4"][key], "{key}");
+        }
+
+        let ipv6 = settings.get("ipv6");
+        assert_eq!(get::<String>(ipv6, "method").as_deref(), Some("auto"));
+        assert_eq!(
+            get::<Vec<String>>(ipv6, "dns-data").unwrap(),
+            ["2606:4700:4700::1111"]
+        );
+        let security = "802-11-wireless-security";
+        assert_eq!(settings[security], before[security]);
+    }
+
+    #[test]
+    fn dns_servers_are_fixed_beside_an_automatic_address() {
+        let mut settings = connection();
+        let dns = typed(None, "9.9.9.9");
+        put_addressing(&mut settings, &dns);
+        assert_eq!(addressing(&settings), Some(dns));
+        let ipv4 = settings.get("ipv4");
+        assert_eq!(get::<String>(ipv4, "method").as_deref(), Some("auto"));
+        for name in ["ipv4", "ipv6"] {
+            let own: Option<bool> = get(settings.get(name), "ignore-auto-dns");
+            assert_eq!(own, Some(true), "{name}");
+        }
+    }
+
+    #[test]
+    fn automatic_again_leaves_nothing_fixed() {
+        let mut settings = connection();
+        let fixed = typed(Some(("10.0.0.5/8", "10.0.0.1")), "::1");
+        put_addressing(&mut settings, &fixed);
+        put_addressing(&mut settings, &fixed.automatic());
+        assert_eq!(addressing(&settings), addressing(&connection()));
+        assert!(!settings["ipv4"].contains_key("address-data"));
+        assert!(!settings["ipv4"].contains_key("gateway"));
+        for name in ["ipv4", "ipv6"] {
+            let own: Option<bool> = get(settings.get(name), "ignore-auto-dns");
+            assert_eq!(own, Some(false), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_connection_of_another_kind_has_no_addressing() {
+        let mut settings = connection();
+        section(&mut settings, "ipv4").insert("method".into(), owned("shared"));
+        assert_eq!(addressing(&settings), None);
+        let mut settings = connection();
+        section(&mut settings, "ipv6").insert("method".into(), owned("disabled"));
+        assert!(!addressing(&settings).unwrap().ipv6);
     }
 }

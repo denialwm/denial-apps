@@ -1,6 +1,7 @@
 mod about;
 mod apps;
 mod battery;
+mod battery_stats;
 mod bluetooth;
 mod catalog;
 mod clock;
@@ -27,7 +28,9 @@ mod presence;
 mod props;
 mod push;
 mod settings;
+mod tones;
 mod values;
+mod vibration;
 mod wallhaven;
 mod wallpaper;
 mod weather;
@@ -140,15 +143,16 @@ fn main() {
                 }
             })
             .detach();
-            // A plugin request Settings started goes on after its window
-            // closes: the program ends once it has.
-            cx.on_window_closed(|cx, _| {
-                if !plugins::working() {
+            // A plugin request or a wallpaper Settings started on goes on
+            // after its window closes: the program ends once it has.
+            let working = || plugins::working() || denial_wallpaper::working();
+            cx.on_window_closed(move |cx, _| {
+                if !working() {
                     cx.quit();
                     return;
                 }
-                cx.spawn(async |cx| {
-                    while plugins::working() {
+                cx.spawn(async move |cx| {
+                    while working() {
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(500))
                             .await;

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["apps/*", "libraries/*"]
 # Settings, the Polkit agent and the plugin manager are a workspace of their
 # own, with its own lock: Denial builds them for every distribution from this
-# repository and gpui alone, and Camera needs Phonewave beside them.
+# repository and gpui alone, and Camera and Clock need Phonewave beside them.
 exclude = ["apps/settings", "apps/polkit", "libraries/denial-plugins"]
 
 [workspace.package]

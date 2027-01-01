@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use super::{Back, Layer, Motion, Settings};
-use denial_look_gpui::input::TextInput;
+use denial_look_gpui::input::{TextInput, press_anywhere};
 
 /// Size of an icon in a button.
 pub(super) const ICON: f32 = 22.0;
@@ -82,7 +82,7 @@ impl Settings {
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         self.pressable(element, cx, move |this, window, cx| {
-            if this.dialog.is_some() {
+            if this.dialog.is_open() {
                 return this.dismiss(window, cx);
             }
             action(this, window, cx)
@@ -228,7 +228,7 @@ impl Settings {
 
     /// A text field in the top group, `lead` before it.
     pub(super) fn field(&self, lead: impl IntoElement, input: &Entity<TextInput>) -> Div {
-        div()
+        press_anywhere(div(), input)
             .flex_1()
             .min_w_0()
             .h(px(TOUCH))

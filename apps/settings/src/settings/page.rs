@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use denial_look::mobile::TOUCH;
 use denial_look::{INSET, nested_radius};
-use denial_look_gpui::{Icon, control_fill, control_radius, icon, island, say, solid};
+use denial_look_gpui::{Icon, color, control_fill, control_radius, icon, island, say, solid};
 use gpui::{
-    Context, DispatchPhase, Div, ElementId, FontWeight, HitboxBehavior, MouseButton,
+    Axis, Context, DispatchPhase, Div, ElementId, FontWeight, HitboxBehavior, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful, TouchDragEvent,
     TouchPhase, Transformation, canvas, div, prelude::*, px, relative,
 };
@@ -22,6 +22,9 @@ pub(super) const FAINT: f32 = 0.5;
 
 /// Around and between the options of a segmented choice.
 const SEGMENT_GAP: f32 = 3.0;
+
+/// A colour swatch with its ring: a fingertip's.
+const SWATCH: f32 = 40.0;
 
 /// What a slider does with each new level, and whether the finger has let
 /// go.
@@ -48,7 +51,9 @@ impl Settings {
         let mut parts = Vec::new();
         for group in sections.chunk_by(|a, b| a.disclosure == b.disclosure) {
             let visible = group.iter().filter(|section| {
-                section.pending.is_some() || section.items.iter().any(|item| self.applies(item))
+                section.screen.is_none()
+                    && (section.pending.is_some()
+                        || section.items.iter().any(|item| self.applies(item)))
             });
             let disclosure = group[0].disclosure;
             if let Some(title) = disclosure {
@@ -56,10 +61,14 @@ impl Settings {
                     continue;
                 }
                 let expanded = self.expanded_sections.contains(title);
-                let chevron = self.chevron().when(expanded, |icon| {
-                    icon.with_transformation(Transformation::rotate(gpui::Radians(
-                        std::f32::consts::FRAC_PI_2,
-                    )))
+                let chevron_ink = solid(self.look.palette.secondary);
+                let chevron = self.eased((title, 1usize), expanded, move |t| {
+                    div().flex().items_center().justify_center().child(
+                        icon(Icon::Chevron, px(super::parts::ICON), chevron_ink)
+                            .with_transformation(Transformation::rotate(gpui::Radians(
+                                std::f32::consts::FRAC_PI_2 * t,
+                            ))),
+                    )
                 });
                 let header = self
                     .row(title, None, title, None, (true, !expanded))
@@ -241,7 +250,7 @@ impl Settings {
                         .child(say(shown)),
                 ),
             )
-            .child(self.slider(key, level, live && self.dialog.is_none(), cx, slide))
+            .child(self.slider(key, level, live && !self.dialog.is_open(), cx, slide))
     }
 
     /// A row with a few short options side by side under its title. `pick`
@@ -271,6 +280,44 @@ impl Settings {
             .child(self.segmented(options, picked, live, cx, pick))
     }
 
+    /// The colours the wallpaper offers as the accent, side by side under the
+    /// row's title, the accent ringed.
+    fn accent_swatches(
+        &self,
+        item: &'static Item,
+        ends: (bool, bool),
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let accent = self.wallpaper_accent();
+        let ring = self.look.palette.foreground;
+        let swatches = self
+            .wallpaper_accents
+            .iter()
+            .enumerate()
+            .map(|(ix, &argb)| {
+                // The press and the pointer light what is around the colour.
+                let swatch = div()
+                    .id((item.key, ix))
+                    .flex_none()
+                    .size(px(SWATCH))
+                    .p(px(3.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(color(ring, if argb == accent { 1.0 } else { 0.0 }))
+                    .child(div().size_full().rounded_full().bg(solid(argb & 0xFF_FFFF)));
+                self.live(swatch, live, cx, move |this, _, cx| {
+                    this.pick_wallpaper_accent(argb, cx)
+                })
+            });
+        self.frame(item.key, ends)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(self.line(item.icon, item.title.into(), self.detail(item)))
+            .child(div().flex().flex_wrap().gap(px(12.)).children(swatches))
+    }
+
     /// One setting's row.
     pub(super) fn setting(
         &self,
@@ -284,6 +331,9 @@ impl Settings {
         let live = layer.live() && changes;
         if item.key == "style.cursorTheme" {
             return self.cursor_cards(item.key, (first, last), live, cx);
+        }
+        if item.key == "style.wallpaperAccent" {
+            return self.accent_swatches(item, (first, last), live, cx);
         }
         let palette = &self.look.palette;
         let detail = self.detail(item);
@@ -369,8 +419,9 @@ impl Settings {
     }
 
     /// A slider across the row: a bar in the control fill, the accent up
-    /// to the level, and the handle at its end. A touch on it claims the
-    /// drag, so the page does not scroll under the finger.
+    /// to the level, and the handle at its end. A finger that moves along it
+    /// slides it, and the page does not scroll under it; one that goes up or
+    /// down scrolls the page and leaves the level alone.
     fn slider(
         &self,
         key: ElementId,
@@ -449,8 +500,17 @@ impl Settings {
                             return;
                         }
                         let started = event.phase == TouchPhase::Started;
-                        if started && !touch_hitbox.is_hovered(window) {
-                            return;
+                        if started {
+                            if !touch_hitbox.is_hovered(window) {
+                                return;
+                            }
+                            match event.axis() {
+                                Some(Axis::Horizontal) => {}
+                                Some(Axis::Vertical) => return,
+                                // It just landed: which way it goes is not
+                                // known yet. A tap comes as a mouse press.
+                                None => return window.defer_touch_drag(),
+                            }
                         }
                         let done = matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled);
                         let taken = touch_view.update(cx, |this, cx| {

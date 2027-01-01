@@ -2,6 +2,7 @@
 //! ask for them, and requests: commands that go on by themselves while the
 //! program that asked carries on, recorded as jobs that `status` reports.
 
+use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -16,6 +17,7 @@ use crate::builder::{self, BuildRequest};
 use crate::discovery::Runner;
 use crate::graph::Graph;
 use crate::installation::Installation;
+use crate::jit_builder;
 use crate::notifications::{self, DesktopNotifications};
 use crate::object;
 use crate::preflight;
@@ -36,7 +38,7 @@ Denial plugins
   denial-plugins status         What runs now, why, and what to do next
   denial-plugins list           Plugins you can use, and which are on
   denial-plugins add PLUGIN     Turn a plugin on: a name from list, a folder, or a Git URL
-  denial-plugins remove PLUGIN  Turn a plugin off
+  denial-plugins remove PLUGIN  Turn a plugin off; once off, drop one you added from the list
   denial-plugins defaults       Select the plugins Denial comes with, and only them
   denial-plugins apply          Build your selection and switch the desktop to it
   denial-plugins undo           Go back to the plugins that ran before
@@ -480,12 +482,18 @@ impl Manager {
         if self.initialized(&tools) {
             return Ok(object! {"ready" => true});
         }
+        if let Some(problem) = tools.problem() {
+            return Ok(object! {"ready" => false, "problem" => problem});
+        }
         if let Some(pending) = pending()? {
             return Ok(pending);
         }
         let queued = self.store.exclusive(|| {
             if self.initialized(&tools) {
                 return Ok(Err(object! {"ready" => true}));
+            }
+            if let Some(problem) = tools.problem() {
+                return Ok(Err(object! {"ready" => false, "problem" => problem}));
             }
             if let Some(pending) = pending()? {
                 return Ok(Err(pending));
@@ -801,14 +809,68 @@ impl Manager {
                 Ok(Outcome::said(plugin.to_json(), text))
             }
             ["enable", name] => Ok(Outcome::json(enable(name)?.to_json())),
+            ["prebuild-jit-base", destination] => {
+                let (Some(runtime), Some(flutter), Some(engine_root)) = (
+                    setting("runtime"),
+                    setting("flutter"),
+                    setting("engine-root"),
+                ) else {
+                    return fail("Installed source and release compiler are incomplete");
+                };
+                let target = setting("engine-target").unwrap_or_default();
+                let say = |phase: &str| context.say(phase);
+                available.defaults(Some(&runtime))?;
+                let id = store.create_job(
+                    "prebuild-jit-base",
+                    object! {"runtime" => runtime.clone(), "flutter" => flutter.clone()},
+                )?;
+                let arguments = flutter_arguments(&settings);
+                let sdk = std::env::var_os("DENIAL_SDK_PATH").map(PathBuf::from);
+                let plan = Planner {
+                    store,
+                    repositories: &repositories,
+                }
+                .plan(
+                    &PlanRequest {
+                        runtime: &absolute(Path::new(&runtime)),
+                        flutter: &absolute(Path::new(&flutter)),
+                        flutter_arguments: &arguments,
+                        candidate: &id,
+                        update: false,
+                        rebuild_of: None,
+                        sdk_root: sdk.as_deref(),
+                    },
+                    &say,
+                )?;
+                let app = store.root.join("candidates").join(&id).join("app");
+                let flutter_path = absolute(Path::new(&flutter));
+                let engine_root_path = absolute(Path::new(&engine_root));
+                let output_dir = absolute(Path::new(destination));
+                let result = jit_builder::prebuild_base_dir(
+                    &jit_builder::PrebuildBaseRequest {
+                        store,
+                        flutter: &flutter_path,
+                        engine_root: &engine_root_path,
+                        engine_target: &target,
+                        plan: &plan,
+                        app: &app,
+                        output_dir: &output_dir,
+                    },
+                    &say,
+                )?;
+                Ok(Outcome::json(result))
+            }
             ["remove", package] => {
-                store.remove(package)?;
-                Ok(Outcome::said(
-                    store.selection()?,
+                let said = if obj(&store.selection()?["roots"]).contains_key(*package) {
+                    store.remove(package)?;
                     format!(
                         "{package} is no longer selected. denial-plugins apply switches the desktop."
-                    ),
-                ))
+                    )
+                } else {
+                    store.forget(package)?;
+                    format!("{package} is no longer one of your plugins.")
+                };
+                Ok(Outcome::said(store.selection()?, said))
             }
             [command @ ("plan" | "apply" | "update")] => {
                 let (Some(runtime), Some(flutter), Some(engine_root)) = (
@@ -863,6 +925,8 @@ impl Manager {
                     if !check {
                         let target = setting("engine-target").unwrap_or_default();
                         let platform = setting("platform").unwrap_or_default();
+                        let (jit_release_supported, jit_split_supported) =
+                            activation.jit_capabilities();
                         builder::build(
                             store,
                             &id,
@@ -870,11 +934,14 @@ impl Manager {
                                 engine_root: &absolute(Path::new(&engine_root)),
                                 engine_target: &target,
                                 platform: &platform,
+                                jit_release_supported,
+                                jit_split_supported,
                             },
                             &say,
                         )?;
                         say("Applying your desktop");
                         let native = activation.activate(&id)?;
+                        prune_old_candidates(store, &activation, &native, &id);
                         text = Some(
                             if native.get("plugin_engine_differs") == Some(&Value::Bool(true)) {
                                 "Your plugins are running. They were built for another engine than this session runs, and loaded anyway."
@@ -968,6 +1035,7 @@ impl Manager {
                 )?;
                 let engine_target = setting("engine-target").unwrap_or_default();
                 let platform = setting("platform").unwrap_or_default();
+                let (jit_release_supported, jit_split_supported) = activation.jit_capabilities();
                 builder::build(
                     store,
                     &id,
@@ -975,6 +1043,8 @@ impl Manager {
                         engine_root: &absolute(Path::new(&engine_root)),
                         engine_target: &engine_target,
                         platform: &platform,
+                        jit_release_supported,
+                        jit_split_supported,
                     },
                     &|line| context.say(line),
                 )?;
@@ -1014,6 +1084,7 @@ impl Manager {
         }
         context.say("Applying your desktop");
         let native = activation.activate(&candidate)?;
+        prune_old_candidates(store, &activation, &native, &candidate);
         let mut switched = unchanged;
         switched.insert("switched".into(), true.into());
         switched.insert("native".into(), Value::Object(native));
@@ -1095,4 +1166,31 @@ impl Manager {
 
 fn flutter_arguments(settings: &Map) -> Vec<String> {
     util::strings(util::list(settings, "flutter-arguments"))
+}
+
+/// Removes old candidate directories while keeping the active, previous,
+/// rebuild-target, last-planned, and a few recent built compositions.
+fn prune_old_candidates(store: &Store, activation: &Activation, native: &Map, current_id: &str) {
+    let mut protected = BTreeSet::new();
+    protected.insert(current_id.to_owned());
+    if let Some(running) = activation.running_candidate(native) {
+        protected.insert(running);
+    }
+    if let Some(previous) = activation.candidate_of(native.get("plugin_previous")) {
+        protected.insert(previous);
+    }
+    if let Some(rebuild_bundle) = native
+        .get("plugin_rebuild")
+        .and_then(Value::as_object)
+        .and_then(|rebuild| rebuild.get("bundle"))
+        && let Some(rebuild_id) = activation.candidate_of(Some(rebuild_bundle))
+    {
+        protected.insert(rebuild_id);
+    }
+    if let Ok(last_plan) = store.read("last-plan.json")
+        && let Some(last_id) = text(&last_plan, "id")
+    {
+        protected.insert(last_id.to_owned());
+    }
+    builder::prune_candidates(store, &protected, 3);
 }

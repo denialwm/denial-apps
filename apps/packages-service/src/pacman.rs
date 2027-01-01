@@ -9,18 +9,20 @@
 //! databases; when it would do anything else than the plan the user
 //! approved, it stops before touching a file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{CStr, CString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use alpm::{
-    Alpm, AnyDownloadEvent, AnyEvent, AnyQuestion, CommitData, DownloadEvent, Event, LogLevel,
-    Package, PackageReason, Pkg, PrepareData, Progress, Question, SigLevel, TransFlag, Usage,
+    Alpm, AnyDownloadEvent, AnyEvent, AnyQuestion, CommitData, Conflict, DownloadEvent,
+    DownloadResult, Event, LogLevel, Package, PackageReason, Pkg, PrepareData, Progress, Question,
+    SigLevel, TransFlag, Usage,
 };
-use pacmanconf::Config;
+use pacmanconf::{Config, Options};
 
 use denial_packages::{CHANGED, Change, Details, Found, Kind, Plan};
 
@@ -28,6 +30,9 @@ use denial_packages::{CHANGED, Change, Details, Found, Kind, Plan};
 const MIN_REFRESH: Duration = Duration::from_secs(60);
 /// The most packages a search returns.
 const MAX_FOUND: usize = 300;
+/// Where packages put their libalpm hooks; pacman adds it to every handle
+/// before pacman.conf's HookDir (`SYSHOOKDIR`).
+const SYSTEM_HOOKS: &str = "/usr/share/libalpm/hooks/";
 
 /// What a transaction tells while it runs.
 pub trait Report: Send + Sync + 'static {
@@ -40,29 +45,160 @@ pub trait Report: Send + Sync + 'static {
     fn message(&self, text: &str);
 }
 
+/// pacman.conf.
+#[derive(Clone)]
+pub struct Conf {
+    pacman: Config,
+    /// Each repository's `CacheServer`s, by its name: pacmanconf 3.1 leaves
+    /// them out.
+    cache_servers: HashMap<String, Vec<String>>,
+}
+
 /// pacman.conf, read through `pacman-conf` with its includes.
-pub fn config() -> Result<Config, String> {
-    Config::new().map_err(|error| format!("reading pacman.conf: {error}"))
+pub fn config() -> Result<Conf, String> {
+    read(&Config::options())
+}
+
+fn read(options: &Options) -> Result<Conf, String> {
+    let failed = |error: pacmanconf::Error| format!("reading pacman.conf: {error}");
+    let text = options.expand().map_err(failed)?;
+    Ok(Conf {
+        pacman: text.parse().map_err(failed)?,
+        cache_servers: cache_servers(&text),
+    })
+}
+
+/// The `CacheServer` lines of what `pacman-conf` prints.
+fn cache_servers(text: &str) -> HashMap<String, Vec<String>> {
+    let mut servers: HashMap<String, Vec<String>> = HashMap::new();
+    let mut section = "";
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name;
+        } else if let Some(url) = line.strip_prefix("CacheServer = ") {
+            servers
+                .entry(section.to_owned())
+                .or_default()
+                .push(url.to_owned());
+        }
+    }
+    servers
 }
 
 /// libalpm with pacman.conf, its databases in `db_path`.
-fn open(conf: &Config, db_path: &str, log_file: &str, sandbox: bool) -> Result<Alpm, String> {
-    let mut handle =
-        Alpm::new(conf.root_dir.as_str(), db_path).map_err(|error| format!("libalpm: {error}"))?;
+fn open(conf: &Conf, db_path: &str, log_file: &str, sandbox: bool) -> Result<Alpm, String> {
+    let mut handle = Alpm::new(conf.pacman.root_dir.as_str(), db_path)
+        .map_err(|error| format!("libalpm: {error}"))?;
     let mut conf = conf.clone();
-    conf.log_file = log_file.to_owned();
+    conf.pacman.log_file = log_file.to_owned();
     if !sandbox {
-        conf.download_user = None;
+        conf.pacman.download_user = None;
     }
+    handle.set_log_cb((), |level, text, _| {
+        trouble(level, text);
+    });
     configure(&mut handle, &conf).map_err(|error| format!("configuring libalpm: {error}"))?;
     handle.set_question_cb((), |question, _| answer(question));
     Ok(handle)
 }
 
+/// An error or a warning of libalpm's, None for the rest of its log. The
+/// journal keeps each.
+fn trouble(level: LogLevel, text: &str) -> Option<&str> {
+    if !level.intersects(LogLevel::ERROR | LogLevel::WARNING) {
+        return None;
+    }
+    let line = text.trim_end();
+    eprintln!("denial-packages: {line}");
+    Some(line)
+}
+
+/// Sets `HTTP_USER_AGENT` for libalpm's libcurl downloads when the
+/// environment does not already carry one, matching pacman's own format.
+/// Call at startup before spawning threads.
+pub fn ensure_user_agent() {
+    if std::env::var_os("HTTP_USER_AGENT").is_some_and(|value| !value.is_empty()) {
+        return;
+    }
+    let agent = user_agent();
+    // SAFETY: called once from main() before spawning any background threads.
+    unsafe { std::env::set_var("HTTP_USER_AGENT", agent) };
+}
+
+fn user_agent() -> String {
+    let (sysname, machine) = utsname();
+    let pacman = pacman_version();
+    format_user_agent(pacman.as_deref(), &sysname, &machine, alpm::version())
+}
+
+fn format_user_agent(pacman: Option<&str>, sysname: &str, machine: &str, alpm: &str) -> String {
+    match pacman {
+        Some(version) => format!("pacman/{version} ({sysname} {machine}) libalpm/{alpm}"),
+        None => format!(
+            "denial-packages/{} ({sysname} {machine}) libalpm/{alpm}",
+            env!("CARGO_PKG_VERSION")
+        ),
+    }
+}
+
+fn pacman_version() -> Option<String> {
+    let output = std::process::Command::new("pacman")
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    pacman_version_from(&stdout).map(str::to_owned)
+}
+
+fn pacman_version_from(output: &str) -> Option<&str> {
+    let rest = output.split_once("Pacman v")?.1;
+    let version = rest.split_whitespace().next()?;
+    (!version.is_empty()).then_some(version)
+}
+
+fn utsname() -> (String, String) {
+    // SAFETY: libc::uname initializes the zeroed struct on success.
+    unsafe {
+        let mut un: libc::utsname = std::mem::zeroed();
+        if libc::uname(&mut un) == 0 {
+            let text = |buf: &[libc::c_char]| {
+                std::ffi::CStr::from_ptr(buf.as_ptr())
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            return (text(&un.sysname), text(&un.machine));
+        }
+    }
+    ("Linux".into(), std::env::consts::ARCH.into())
+}
+
+/// System hooks first, then pacman.conf's HookDir, without repeating the
+/// system directory if pacman.conf already lists it.
+fn hook_dirs(configured: &[String]) -> Vec<&str> {
+    let system = SYSTEM_HOOKS.trim_end_matches('/');
+    let mut dirs = vec![SYSTEM_HOOKS];
+    for dir in configured {
+        if dir.trim_end_matches('/') != system {
+            dirs.push(dir.as_str());
+        }
+    }
+    dirs
+}
+
 /// Everything of pacman.conf that libalpm takes.
-fn configure(handle: &mut Alpm, conf: &Config) -> alpm::Result<()> {
+fn configure(handle: &mut Alpm, conf: &Conf) -> alpm::Result<()> {
+    let Conf {
+        pacman: conf,
+        cache_servers,
+    } = conf;
     handle.set_cachedirs(conf.cache_dir.iter())?;
-    handle.set_hookdirs(conf.hook_dir.iter())?;
+    // pacman adds the packages' own hooks before pacman.conf's HookDir,
+    // which names only /etc/pacman.d/hooks: without them no transaction
+    // would update the desktop and icon caches or reload systemd.
+    handle.set_hookdirs(hook_dirs(&conf.hook_dir).into_iter())?;
     handle.set_gpgdir(conf.gpg_dir.as_str())?;
     handle.set_logfile(conf.log_file.as_str())?;
     handle.set_ignorepkgs(conf.ignore_pkg.iter())?;
@@ -87,6 +223,16 @@ fn configure(handle: &mut Alpm, conf: &Config) -> alpm::Result<()> {
             sig_level(&repo.sig_level)
         };
         let db = handle.register_syncdb_mut(repo.name.as_str(), level)?;
+        // Tried before the servers, and for packages only; a file missing
+        // there is no error. The alpm crate has no call for them.
+        for url in cache_servers.get(&repo.name).into_iter().flatten() {
+            let url = CString::new(url.as_str()).expect("a line of text");
+            // SAFETY: the handle holds db, and libalpm copies the address.
+            let ret = unsafe { alpm_sys::alpm_db_add_cache_server(db.as_ptr(), url.as_ptr()) };
+            if ret != 0 {
+                return Err(handle.last_error());
+            }
+        }
         db.set_servers(repo.servers.iter())?;
         db.set_usage(usage(&repo.usage))?;
     }
@@ -218,7 +364,7 @@ fn modified(path: &Path) -> Option<SystemTime> {
 
 /// Search, details and plans, on the copy.
 pub struct Reader {
-    conf: Config,
+    conf: Conf,
     dir: PathBuf,
     sandbox: bool,
     handle: Option<Alpm>,
@@ -230,8 +376,8 @@ pub struct Reader {
 impl Reader {
     /// `sandbox`: download as pacman.conf's DownloadUser, which only root
     /// can.
-    pub fn new(conf: Config, dir: PathBuf, sandbox: bool) -> Result<Reader, String> {
-        prepare_copy(&dir, Path::new(&conf.db_path))
+    pub fn new(conf: Conf, dir: PathBuf, sandbox: bool) -> Result<Reader, String> {
+        prepare_copy(&dir, Path::new(&conf.pacman.db_path))
             .map_err(|error| format!("preparing {}: {error}", dir.display()))?;
         Ok(Reader {
             conf,
@@ -244,14 +390,14 @@ impl Reader {
     }
 
     fn local_stamp(&self) -> Option<SystemTime> {
-        modified(&Path::new(&self.conf.db_path).join("local"))
+        modified(&Path::new(&self.conf.pacman.db_path).join("local"))
     }
 
     /// The handle, opened again when the installed packages changed.
     fn handle(&mut self) -> Result<&mut Alpm, String> {
         let stamp = self.local_stamp();
         if self.handle.is_none() || stamp != self.stamp {
-            prepare_copy(&self.dir, Path::new(&self.conf.db_path))
+            prepare_copy(&self.dir, Path::new(&self.conf.pacman.db_path))
                 .map_err(|error| format!("preparing {}: {error}", self.dir.display()))?;
             let dir = self.dir.to_string_lossy().into_owned();
             self.handle = Some(open(&self.conf, &dir, "/dev/null", self.sandbox)?);
@@ -343,6 +489,27 @@ impl Reader {
             .collect();
         found.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(found)
+    }
+
+    /// The installed package that owns the file at `path` (absolute), or
+    /// an empty name when none does.
+    pub fn owner(&mut self, path: &str) -> Result<String, String> {
+        let root = self.conf.pacman.root_dir.trim_end_matches('/').to_owned();
+        let Some(relative) = path
+            .strip_prefix(&root)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .filter(|rest| !rest.is_empty())
+        else {
+            return Err(format!("{path} is not a path under {root}/"));
+        };
+        let handle = self.handle()?;
+        Ok(handle
+            .localdb()
+            .pkgs()
+            .iter()
+            .find(|pkg| pkg.files().contains(relative).is_some())
+            .map(|pkg| pkg.name().to_owned())
+            .unwrap_or_default())
     }
 
     pub fn details(&mut self, name: &str) -> Result<Details, String> {
@@ -574,25 +741,38 @@ fn read_plan(handle: &Alpm) -> Plan {
 /// Runs the transaction on the system's databases, exactly as `approved`.
 /// Returns the names of the packages it changed.
 pub fn apply(
-    conf: &Config,
+    conf: &Conf,
     kind: Kind,
     names: &[String],
     approved: &Plan,
     report: Arc<dyn Report>,
 ) -> Result<Vec<String>, String> {
-    let mut handle = open(conf, &conf.db_path, &conf.log_file, true)?;
-    follow(&handle, report.clone(), approved.download);
+    let mut handle = open(conf, &conf.pacman.db_path, &conf.pacman.log_file, true)?;
+    let missing = follow(&handle, report.clone(), approved.download);
     if kind != Kind::Remove {
         report.progress("refresh", "", 0, 0, 0);
-        handle
-            .syncdbs_mut()
-            .update(false)
-            .map_err(|error| format!("refreshing the databases: {error}"))?;
+        if let Err(error) = handle.syncdbs_mut().update(false) {
+            let missing = missing.lock().expect("not poisoned");
+            let repos: Vec<&str> = handle
+                .syncdbs()
+                .iter()
+                .map(|db| db.name())
+                .filter(|name| missing.contains(&format!("{name}.db")))
+                .collect();
+            return Err(if repos.is_empty() {
+                format!("refreshing the databases: {error}")
+            } else {
+                format!(
+                    "Could not download the package list of {}. Nothing changed.",
+                    repos.join(", ")
+                )
+            });
+        }
     }
     handle
         .trans_init(kind_flags(kind))
         .map_err(|error| format!("starting the transaction: {error}"))?;
-    let result = run(&mut handle, kind, names, approved);
+    let result = run(&mut handle, kind, names, approved, &missing);
     let _ = handle.trans_release();
     if result.is_ok() {
         report.progress("done", "", 100, 0, 0);
@@ -605,6 +785,7 @@ fn run(
     kind: Kind,
     names: &[String],
     approved: &Plan,
+    missing: &Missing,
 ) -> Result<Vec<String>, String> {
     stage(handle, kind, names)?;
     prepare(handle)?;
@@ -616,11 +797,23 @@ fn run(
         return Ok(Vec::new());
     }
     if let Err(error) = handle.trans_commit() {
+        let missing = missing.lock().expect("not poisoned");
+        let packages: Vec<&str> = handle
+            .trans_add()
+            .iter()
+            .filter(|pkg| pkg.filename().is_some_and(|file| missing.contains(file)))
+            .map(|pkg| pkg.name())
+            .collect();
+        if !packages.is_empty() {
+            return Err(format!(
+                "Could not download {}. Nothing changed.",
+                packages.join(", ")
+            ));
+        }
         let lines: Vec<String> = match error.data() {
-            // alpm 5.0 gives libalpm's file conflicts the type of package
-            // conflicts: never read them through it. libalpm's own error
-            // says "conflicting files".
-            Some(CommitData::FileConflict(_)) => Vec::new(),
+            Some(CommitData::FileConflict(conflicts)) => {
+                conflicts.iter().map(file_conflict).collect()
+            }
             Some(CommitData::PkgInvalid(files)) => files
                 .iter()
                 .map(|file| format!("{file} is damaged"))
@@ -632,25 +825,71 @@ fn run(
     Ok(plan.changes.into_iter().map(|change| change.name).collect())
 }
 
-/// libalpm's callbacks, told on as `report`.
-fn follow(handle: &Alpm, report: Arc<dyn Report>, download: u64) {
+/// The file two packages, or a package and the system, both have. alpm 5.0
+/// gives libalpm's file conflicts the type of package conflicts: nothing may
+/// read them as one.
+fn file_conflict(conflict: &Conflict) -> String {
+    let conflict = std::ptr::from_ref(conflict).cast::<alpm_sys::alpm_fileconflict_t>();
+    // SAFETY: with FileConflicts, libalpm's list holds alpm_fileconflict_t,
+    // whose target and file are always set.
+    let (package, file) = unsafe {
+        (
+            CStr::from_ptr((*conflict).target),
+            CStr::from_ptr((*conflict).file),
+        )
+    };
+    format!(
+        "{} and something else both have {}",
+        package.to_string_lossy(),
+        file.to_string_lossy()
+    )
+}
+
+/// The files no server had, by name; for a missing signature, the file it
+/// signs.
+type Missing = Arc<Mutex<HashSet<String>>>;
+
+/// libalpm's callbacks, told on as `report`. Returns the downloads that
+/// fail, filled in as they do.
+fn follow(handle: &Alpm, report: Arc<dyn Report>, download: u64) -> Missing {
     struct Downloads {
         report: Arc<dyn Report>,
         total: u64,
         files: HashMap<String, u64>,
+        /// Signatures SigLevel does without.
+        optional: HashSet<String>,
+        missing: Missing,
     }
+    let missing = Missing::default();
     handle.set_dl_cb(
         Downloads {
             report: report.clone(),
             total: download,
             files: HashMap::new(),
+            optional: HashSet::new(),
+            missing: missing.clone(),
         },
         |file, event: AnyDownloadEvent, downloads| {
+            let event = event.event();
+            match event {
+                DownloadEvent::Init(init) if init.optional => {
+                    downloads.optional.insert(file.to_owned());
+                }
+                DownloadEvent::Completed(completed)
+                    if completed.result == DownloadResult::Failed
+                        && !downloads.optional.contains(file) =>
+                {
+                    let signed = file.strip_suffix(".sig").unwrap_or(file);
+                    let mut missing = downloads.missing.lock().expect("not poisoned");
+                    missing.insert(signed.to_owned());
+                }
+                _ => {}
+            }
             // The databases come first, before the plan's packages.
             if file.ends_with(".db") || file.ends_with(".db.sig") || downloads.total == 0 {
                 return;
             }
-            let done = match event.event() {
+            let done = match event {
                 DownloadEvent::Progress(progress) => progress.downloaded.max(0) as u64,
                 DownloadEvent::Completed(completed) => completed.total.max(0) as u64,
                 _ => return,
@@ -704,11 +943,12 @@ fn follow(handle: &Alpm, report: Arc<dyn Report>, download: u64) {
             _ => {}
         }
     });
-    handle.set_log_cb(report, |level: LogLevel, text, report| {
-        if level.intersects(LogLevel::ERROR | LogLevel::WARNING) {
-            report.message(text.trim_end());
+    handle.set_log_cb(report, |level, text, report| {
+        if let Some(line) = trouble(level, text) {
+            report.message(line);
         }
     });
+    missing
 }
 
 #[cfg(test)]
@@ -786,5 +1026,186 @@ mod tests {
         prepare_copy(&copy, &real).unwrap();
         assert_eq!(fs::read(copy.join("sync/core.db")).unwrap(), b"newer");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What a change told.
+    #[derive(Default)]
+    struct Told(Mutex<Vec<String>>);
+
+    impl Report for Told {
+        fn progress(&self, _: &str, _: &str, _: u32, _: u32, _: u32) {}
+        fn message(&self, text: &str) {
+            self.0.lock().unwrap().push(text.to_owned());
+        }
+    }
+
+    fn pack(archive: &Path, dir: &Path, entries: &[&str]) {
+        let packed = std::process::Command::new("bsdtar")
+            .arg("-cf")
+            .args([archive, Path::new("-C"), dir])
+            .args(entries)
+            .status()
+            .unwrap();
+        assert!(packed.success());
+    }
+
+    /// A root of its own under a temporary folder and a repository as
+    /// Droidloom's: its database on a `Server`, its one package, `image`
+    /// with the file /etc/image, only on the second of two `CacheServer`s.
+    fn droidloom(name: &str) -> (PathBuf, Conf) {
+        let dir =
+            std::env::temp_dir().join(format!("denial-packages-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for folder in [
+            "root/etc",
+            "db/local",
+            "cache",
+            "server",
+            "empty",
+            "release",
+            "files/etc",
+            "desc/image-1-1",
+        ] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        fs::write(
+            dir.join("files/.PKGINFO"),
+            "pkgname = image\npkgver = 1-1\narch = any\nsize = 5\n",
+        )
+        .unwrap();
+        fs::write(dir.join("files/etc/image"), "image").unwrap();
+        let package = dir.join("release/image-1-1-any.pkg.tar");
+        pack(&package, &dir.join("files"), &[".PKGINFO", "etc"]);
+        let size = fs::metadata(&package).unwrap().len();
+        fs::write(
+            dir.join("desc/image-1-1/desc"),
+            format!(
+                "%FILENAME%\nimage-1-1-any.pkg.tar\n\n%NAME%\nimage\n\n%VERSION%\n1-1\n\n\
+                 %CSIZE%\n{size}\n\n%ISIZE%\n5\n\n%ARCH%\nany\n\n"
+            ),
+        )
+        .unwrap();
+        pack(
+            &dir.join("server/droidloom.db"),
+            &dir.join("desc"),
+            &["image-1-1"],
+        );
+        let at = dir.display();
+        let conf = dir.join("pacman.conf");
+        fs::write(
+            &conf,
+            format!(
+                "[options]\nRootDir = {at}/root\nDBPath = {at}/db\nCacheDir = {at}/cache\n\
+                 LogFile = {at}/log\nArchitecture = auto\nSigLevel = Never\n\
+                 [droidloom]\nServer = file://{at}/server\n\
+                 CacheServer = file://{at}/empty\nCacheServer = file://{at}/release\n"
+            ),
+        )
+        .unwrap();
+        let conf = read(Config::options().pacman_conf(conf.to_str().unwrap())).unwrap();
+        (dir, conf)
+    }
+
+    /// The plan that installs `image`.
+    fn image() -> Plan {
+        Plan {
+            changes: vec![Change {
+                name: "image".into(),
+                new: "1-1".into(),
+                ..Change::default()
+            }],
+            ..Plan::default()
+        }
+    }
+
+    #[test]
+    fn a_package_only_on_a_cache_server_downloads() {
+        let (dir, conf) = droidloom("cache-server");
+        let told = Arc::new(Told::default());
+        let mut handle = open(&conf, &conf.pacman.db_path, "/dev/null", false).unwrap();
+        let missing = follow(&handle, told.clone(), 0);
+        handle.syncdbs_mut().update(false).unwrap();
+        handle.trans_init(TransFlag::DOWNLOAD_ONLY).unwrap();
+        let names = ["image".to_owned()];
+        assert_eq!(
+            run(&mut handle, Kind::Install, &names, &image(), &missing),
+            Ok(names.to_vec())
+        );
+        assert!(dir.join("cache/image-1-1-any.pkg.tar").exists());
+        // The first cache server does not have it, which is no error.
+        assert_eq!(*told.0.lock().unwrap(), Vec::<String>::new());
+        drop(handle);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_change_says_what_is_missing_or_in_the_way() {
+        let (dir, conf) = droidloom("failures");
+        let names = ["image".to_owned()];
+        let install = || {
+            let told = Arc::new(Told::default());
+            let error = apply(&conf, Kind::Install, &names, &image(), told.clone()).unwrap_err();
+            let told = told.0.lock().unwrap().join("\n");
+            (error, told)
+        };
+        // The system has the package's file already.
+        let file = dir.join("root/etc/image");
+        fs::write(&file, "mine").unwrap();
+        let in_the_way = format!("image and something else both have {}", file.display());
+        assert_eq!(install().0, format!("conflicting files: {in_the_way}"));
+        assert_eq!(fs::read(&file).unwrap(), b"mine");
+        // No server has the package.
+        fs::remove_dir_all(dir.join("cache")).unwrap();
+        fs::remove_dir_all(dir.join("release")).unwrap();
+        let (error, told) = install();
+        assert_eq!(error, "Could not download image. Nothing changed.");
+        assert!(
+            told.contains("failed retrieving file 'image-1-1-any.pkg.tar'"),
+            "{told}"
+        );
+        // Nor the database.
+        fs::remove_dir_all(dir.join("server")).unwrap();
+        assert_eq!(
+            install().0,
+            "Could not download the package list of droidloom. Nothing changed."
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn system_hooks_precede_configured_hook_dirs() {
+        let configured = vec!["/etc/pacman.d/hooks/".to_owned()];
+        assert_eq!(
+            hook_dirs(&configured),
+            vec!["/usr/share/libalpm/hooks/", "/etc/pacman.d/hooks/"]
+        );
+        let duplicate = vec![
+            "/usr/share/libalpm/hooks".to_owned(),
+            "/etc/pacman.d/hooks/".to_owned(),
+        ];
+        assert_eq!(
+            hook_dirs(&duplicate),
+            vec!["/usr/share/libalpm/hooks/", "/etc/pacman.d/hooks/"]
+        );
+    }
+
+    #[test]
+    fn user_agent_matches_pacman_format() {
+        assert_eq!(
+            pacman_version_from(" .--.   Pacman v7.1.0 - libalpm v16.0.1\n"),
+            Some("7.1.0")
+        );
+        assert_eq!(pacman_version_from("unrelated"), None);
+        assert_eq!(
+            format_user_agent(Some("7.1.0"), "Linux", "aarch64", "16.0.1"),
+            "pacman/7.1.0 (Linux aarch64) libalpm/16.0.1"
+        );
+        assert_eq!(
+            format_user_agent(None, "Linux", "aarch64", "16.0.1"),
+            format!(
+                "denial-packages/{} (Linux aarch64) libalpm/16.0.1",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
     }
 }

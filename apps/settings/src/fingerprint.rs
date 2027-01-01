@@ -1,12 +1,13 @@
 //! The fingers fprintd knows for this user on its default reader: listing
 //! them, adding one and removing one.
 //!
-//! Settings asks fprintd itself, as this user. The denial package's polkit
-//! rule lets the user at the phone add and remove their own fingers; the
-//! lock PIN guards them here, since fingerprints never unlock without one.
-//! `deniald --lock-pin` checks it, and the PIN goes on its input, never in
-//! its arguments, environment or logs. While the phone is locked Denial
-//! holds the reader to unlock it, and it is busy here.
+//! Settings asks fprintd itself, as this user. The lock PIN guards the
+//! fingers here, since fingerprints never unlock without one, and fprintd
+//! asks for the account password before it adds or removes one, since the
+//! PIN check binds no other program. `deniald --lock-pin` checks the PIN,
+//! which goes on its input, never in its arguments, environment or logs.
+//! While the screen is locked Denial holds the reader to unlock it, and it
+//! is busy here.
 //!
 //! A phone whose Gatekeeper keeps the PIN adds a finger only once the PIN
 //! is proven to its reader, which needs root: there Denial's fingerprint
@@ -25,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use futures_lite::{StreamExt, future};
 use serde_json::{Value, json};
+use zbus::proxy::MethodFlags;
 use zbus::zvariant::OwnedObjectPath;
 use zbus::{Connection, Proxy};
 
@@ -304,6 +306,9 @@ async fn serve(
                 match add(&device, &finger, &requests, &events, end).await {
                     Ok(true) => None,
                     Ok(false) => break,
+                    Err(error) if refused(&error) => Some(Event::Progress(Progress::Failed(
+                        "Adding a fingerprint takes your account password".to_owned(),
+                    ))),
                     Err(error) => {
                         eprintln!("settings: adding a fingerprint: {error}");
                         Some(Event::Progress(Progress::Failed(
@@ -314,6 +319,11 @@ async fn serve(
                 }
             }
             Some(Request::Remove(finger)) => remove(&device, &finger).await.err().map(|error| {
+                if refused(&error) {
+                    return Event::Refused(
+                        "Removing a fingerprint takes your account password".to_owned(),
+                    );
+                }
                 eprintln!("settings: removing a fingerprint: {error}");
                 Event::Refused("The reader would not remove it".to_owned())
             }),
@@ -352,12 +362,23 @@ async fn list_fingers(device: &Proxy<'_>) -> zbus::Result<Vec<String>> {
     }
 }
 
+/// Changes a finger on the claimed `device`. fprintd asks polkit for the
+/// account password, whose dialog shows only when the call allows it.
+async fn change(device: &Proxy<'_>, method: &str, finger: &str) -> zbus::Result<()> {
+    device
+        .call_with_flags::<_, _, ()>(method, MethodFlags::AllowInteractiveAuth.into(), &(finger,))
+        .await?;
+    Ok(())
+}
+
+/// The account password was not given, or was wrong.
+fn refused(error: &zbus::Error) -> bool {
+    fprint_error(error) == Some("PermissionDenied")
+}
+
 async fn remove(device: &Proxy<'_>, finger: &str) -> zbus::Result<()> {
     device.call::<_, _, ()>("Claim", &("",)).await?;
-    let removed = match device
-        .call::<_, _, ()>("DeleteEnrolledFinger", &(finger,))
-        .await
-    {
+    let removed = match change(device, "DeleteEnrolledFinger", finger).await {
         // Gone from fprintd's store, kept by a reader that cannot forget.
         Err(error) if fprint_error(&error) == Some("PrintsNotDeletedFromDevice") => Ok(()),
         removed => removed,
@@ -407,7 +428,7 @@ async fn enroll(
         .get_property::<i32>("num-enroll-stages")
         .await?
         .clamp(1, 100) as u32;
-    device.call::<_, _, ()>("EnrollStart", &(finger,)).await?;
+    change(device, "EnrollStart", finger).await?;
     let mut done = 0;
     let say = move |progress| async move { events.send(Event::Progress(progress)).await.is_ok() };
     if !say(Progress::Touches { done, of: total }).await {

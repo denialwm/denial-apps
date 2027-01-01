@@ -183,8 +183,12 @@ impl Settings {
         };
         Some(match key {
             "power.idleSource" => self.has_battery(),
-            "power.display" | "power.displayTimeout" | "power.suspend" | "power.suspendTimeout" => {
+            "power.display" | "power.displayTimeout" => !on_battery_tab(),
+            // Phones and tablets never go to sleep by themselves on a charger.
+            "power.suspend" | "power.suspendTimeout" => {
                 !on_battery_tab()
+                    && !(self.has_battery()
+                        && std::env::var("DENIAL_SHELL_PROFILE").as_deref() == Ok("mobile"))
             }
             "power.batteryDisplay"
             | "power.batteryDisplayTimeout"
@@ -326,7 +330,7 @@ impl Settings {
                     .collect()
             };
             let _ = this.update(cx, |view, cx| {
-                if !view.screen.is_page("power") || view.dialog.is_some() {
+                if !view.screen.is_page("power") || view.dialog.is_open() {
                     return;
                 }
                 let current = view.kept(path).and_then(Value::as_str).unwrap_or(default);

@@ -22,7 +22,7 @@ pub(super) struct Input {
     active: Option<String>,
     pointer: Option<PointerSettings>,
     reading: Option<Task<()>>,
-    busy: bool,
+    pub(super) busy: bool,
 }
 
 impl Input {

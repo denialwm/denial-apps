@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Vector5 Beta
+Comment=Browse the web
+Exec=/home/logix/.local/bin/vector5 %u
+Icon=org.denialwm.Vector5
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;
+StartupNotify=true

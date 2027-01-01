@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use denial_look::INSET;
 use denial_look::words::fill;
-use denial_look_gpui::input::TextInput;
+use denial_look_gpui::input::{TextInput, press_anywhere};
 use denial_look_gpui::{Icon, control_fill, control_radius, icon, island, say, solid};
 use gpui::{
     AnyElement, Context, Div, Focusable, FontWeight, ObjectFit, SharedString, Stateful,
@@ -341,7 +341,7 @@ impl Settings {
             .flex_col()
             .gap(px(8.))
             .child(self.caption("Applications").px(px(6.)).pt(px(2.)))
-            .child(
+            .child(press_anywhere(
                 self.boxed(
                     div()
                         .flex()
@@ -359,7 +359,8 @@ impl Settings {
                                 .child(self.environment_search.clone()),
                         ),
                 ),
-            )
+                &self.environment_search,
+            ))
             .child(
                 div()
                     .id("environment-scopes")
@@ -642,7 +643,7 @@ impl Settings {
     }
 
     /// A field under its label.
-    fn labelled_field(&self, label: &'static str, content: Div) -> Div {
+    fn labelled_field(&self, label: &'static str, field: Div) -> Div {
         div()
             .flex()
             .flex_col()
@@ -653,7 +654,7 @@ impl Settings {
                     .text_color(solid(self.look.palette.secondary))
                     .child(say(label)),
             )
-            .child(self.boxed(content))
+            .child(field)
     }
 
     /// The card that writes an override: whether it gives the variable a
@@ -685,15 +686,27 @@ impl Settings {
         };
         // The name of an override being changed stays as it is.
         let name = match &editor.editing {
-            Some(name) => div()
-                .truncate()
-                .text_color(solid(self.look.palette.secondary))
-                .child(name.clone()),
-            None => div().child(self.environment_name.clone()),
+            Some(name) => self.boxed(
+                div()
+                    .truncate()
+                    .text_color(solid(self.look.palette.secondary))
+                    .child(name.clone()),
+            ),
+            None => press_anywhere(
+                self.boxed(div().child(self.environment_name.clone())),
+                &self.environment_name,
+            ),
         };
         let name = self.labelled_field("Variable name", name);
-        let value = (!hide)
-            .then(|| self.labelled_field("Value", div().child(self.environment_value.clone())));
+        let value = (!hide).then(|| {
+            self.labelled_field(
+                "Value",
+                press_anywhere(
+                    self.boxed(div().child(self.environment_value.clone())),
+                    &self.environment_value,
+                ),
+            )
+        });
         let fields = if width - 2.0 * ROW_PAD >= SIDE_BY_SIDE {
             div()
                 .flex()

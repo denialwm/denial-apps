@@ -51,6 +51,12 @@ impl SettingsWatch {
         })
     }
 
+    /// Follows `path` too, when its folder is there.
+    pub fn also(mut self, path: &Path) -> Self {
+        self.names.extend(watch(self.inotify.get_ref(), path).ok());
+        self
+    }
+
     /// Waits until the settings or the accent were replaced or written. Changes queued
     /// together count once.
     pub async fn changed(&mut self) -> io::Result<()> {

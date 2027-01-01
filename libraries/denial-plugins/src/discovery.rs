@@ -197,6 +197,164 @@ impl Discovery {
     }
 }
 
+/// Per-package discovery slice cached independently of unrelated enabled plugins.
+#[derive(Clone, Debug)]
+pub struct PackageDiscovery {
+    pub is_plugin: bool,
+    pub contracts: Vec<Contract>,
+    pub contributions: Vec<Contribution>,
+}
+
+impl PackageDiscovery {
+    pub fn from_json(value: &Value) -> Result<Self> {
+        let map = obj(value);
+        let is_plugin = map
+            .get("isPlugin")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                util::Error::new("Invalid cached package discovery: missing isPlugin")
+            })?;
+        let discovery = Discovery::from_json(value)?;
+        Ok(Self {
+            is_plugin,
+            contracts: discovery.contracts,
+            contributions: discovery.contributions,
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut map = obj(&Discovery {
+            plugins: Vec::new(),
+            contracts: self.contracts.clone(),
+            contributions: self.contributions.clone(),
+            chains: BTreeMap::new(),
+        }
+        .to_json())
+        .clone();
+        map.shift_remove("plugins");
+        map.shift_remove("dependencyChains");
+        map.insert("isPlugin".into(), Value::Bool(self.is_plugin));
+        Value::Object(map)
+    }
+}
+
+/// Packages in `graph` that transitively depend on `denial_sdk` (excluding the
+/// synthetic application root), which are the only ones that can contribute.
+pub fn eligible_packages(graph: &Graph) -> Result<BTreeSet<String>> {
+    if graph.package("denial_sdk").is_none() {
+        return fail("The runtime graph must depend on denial_sdk");
+    }
+    let mut dependents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for package in &graph.packages {
+        for dependency in package.dependencies() {
+            dependents
+                .entry(dependency)
+                .or_default()
+                .push(package.name.clone());
+        }
+    }
+    let mut eligible = BTreeSet::from(["denial_sdk".to_owned()]);
+    let mut pending = vec!["denial_sdk".to_owned()];
+    while let Some(name) = pending.pop() {
+        for dependent in dependents.get(&name).into_iter().flatten() {
+            if eligible.insert(dependent.clone()) {
+                pending.push(dependent.clone());
+            }
+        }
+    }
+    eligible.remove(&graph.application);
+    Ok(eligible)
+}
+
+/// Splits a workspace discovery answer into one independent cache entry per
+/// package in `packages`.
+pub fn partition_by_package(
+    discovery: &Discovery,
+    packages: &BTreeSet<String>,
+) -> BTreeMap<String, PackageDiscovery> {
+    let plugins: BTreeSet<&str> = discovery.plugins.iter().map(String::as_str).collect();
+    let contract_map: BTreeMap<&TypeId, &Contract> = discovery
+        .contracts
+        .iter()
+        .map(|contract| (&contract.type_id, contract))
+        .collect();
+    let mut partitioned = BTreeMap::new();
+    for package in packages {
+        let mut contributions: Vec<Contribution> = discovery
+            .contributions
+            .iter()
+            .filter(|contribution| contribution.package == *package)
+            .cloned()
+            .collect();
+        contributions.sort_by(|a, b| a.type_id.cmp(&b.type_id));
+        let mut contract_ids = BTreeSet::new();
+        for contribution in &contributions {
+            for contract in &contribution.contracts {
+                contract_ids.insert(contract.clone());
+            }
+            for argument in &contribution.arguments {
+                contract_ids.insert(argument.contract.clone());
+            }
+        }
+        let contracts = contract_ids
+            .iter()
+            .filter_map(|id| contract_map.get(id).map(|contract| (*contract).clone()))
+            .collect();
+        partitioned.insert(
+            package.clone(),
+            PackageDiscovery {
+                is_plugin: plugins.contains(package.as_str()),
+                contracts,
+                contributions,
+            },
+        );
+    }
+    partitioned
+}
+
+/// Reassembles per-package discovery entries into the sorted workspace
+/// [`Discovery`] format produced by `discover.dart`.
+pub fn merge_packages(
+    parts: &BTreeMap<String, PackageDiscovery>,
+    chains: BTreeMap<String, Vec<String>>,
+) -> Result<Discovery> {
+    let mut plugins = Vec::new();
+    let mut contracts: BTreeMap<TypeId, Cardinality> = BTreeMap::new();
+    let mut contributions = Vec::new();
+    for (package, part) in parts {
+        if part.is_plugin {
+            plugins.push(package.clone());
+        }
+        for contract in &part.contracts {
+            if let Some(existing) = contracts.get(&contract.type_id)
+                && *existing != contract.cardinality
+            {
+                return fail(format!(
+                    "Conflicting cached cardinality for contract {}",
+                    contract.type_id
+                ));
+            }
+            contracts.insert(contract.type_id.clone(), contract.cardinality);
+        }
+        contributions.extend(part.contributions.iter().cloned());
+    }
+    plugins.sort();
+    contributions.sort_by(|a, b| a.type_id.cmp(&b.type_id));
+    let contracts = contracts
+        .into_iter()
+        .map(|(type_id, cardinality)| Contract {
+            type_id,
+            cardinality,
+        })
+        .collect();
+    Ok(Discovery {
+        plugins,
+        contracts,
+        contributions,
+        chains,
+    })
+}
+
 /// How discovery runs: the script, the Dart SDK the Flutter tool uses, and
 /// that tool's package configuration, which resolves the analyzer.
 pub struct Runner {
@@ -309,27 +467,29 @@ impl Runner {
 
     /// Discovers the plugins of the resolved workspace `graph`.
     pub fn discover(&self, graph: &Graph, progress: &dyn Fn(&str)) -> Result<Discovery> {
+        let eligible = eligible_packages(graph)?;
+        self.discover_subset(graph, &eligible, progress)
+    }
+
+    /// Discovers plugins only for the packages in `eligible` (a subset of
+    /// [`eligible_packages`]), while keeping the full resolved package table
+    /// available for library URI resolution.
+    pub fn discover_subset(
+        &self,
+        graph: &Graph,
+        eligible: &BTreeSet<String>,
+        progress: &dyn Fn(&str),
+    ) -> Result<Discovery> {
         if graph.package("denial_sdk").is_none() {
             return fail("The runtime graph must depend on denial_sdk");
         }
-        // Only packages that reach denial_sdk can contribute plugins.
-        let mut dependents: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for package in &graph.packages {
-            for dependency in package.dependencies() {
-                dependents
-                    .entry(dependency)
-                    .or_default()
-                    .push(package.name.clone());
-            }
-        }
-        let mut eligible = BTreeSet::from(["denial_sdk".to_owned()]);
-        let mut pending = vec!["denial_sdk".to_owned()];
-        while let Some(name) = pending.pop() {
-            for dependent in dependents.get(&name).into_iter().flatten() {
-                if eligible.insert(dependent.clone()) {
-                    pending.push(dependent.clone());
-                }
-            }
+        if eligible.is_empty() {
+            return Ok(Discovery {
+                plugins: Vec::new(),
+                contracts: Vec::new(),
+                contributions: Vec::new(),
+                chains: graph.chains.clone(),
+            });
         }
         let application = graph
             .package(&graph.application)
@@ -343,7 +503,7 @@ impl Runner {
                 "name" => package.name.clone(),
                 "lib" => display(&package.library_root),
             })).collect::<Vec<_>>(),
-            "eligible" => eligible.into_iter().collect::<Vec<_>>(),
+            "eligible" => eligible.iter().cloned().collect::<Vec<_>>(),
         });
         let request = util::encode(&request).into_bytes();
         let source = vec![
@@ -382,5 +542,84 @@ impl Runner {
         let mut discovery = Discovery::from_json(&answer)?;
         discovery.chains = graph.chains.clone();
         Ok(discovery)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partition_and_merge_round_trips_sorted_discovery() {
+        let contract_a = TypeId {
+            library: "package:denial_flutter_sdk/a.dart".into(),
+            name: "TileA".into(),
+        };
+        let contract_b = TypeId {
+            library: "package:denial_flutter_sdk/b.dart".into(),
+            name: "TileB".into(),
+        };
+        let original = Discovery {
+            plugins: vec!["alpha".into(), "beta".into()],
+            contracts: vec![
+                Contract {
+                    type_id: contract_a.clone(),
+                    cardinality: Cardinality::ZeroOrMore,
+                },
+                Contract {
+                    type_id: contract_b.clone(),
+                    cardinality: Cardinality::ExactlyOne,
+                },
+            ],
+            contributions: vec![
+                Contribution {
+                    package: "alpha".into(),
+                    type_id: TypeId {
+                        library: "package:alpha/alpha.dart".into(),
+                        name: "AlphaTile".into(),
+                    },
+                    contracts: vec![contract_a.clone()],
+                    arguments: vec![Injection {
+                        name: "dep".into(),
+                        contract: contract_b.clone(),
+                        named: true,
+                        many: false,
+                        nullable: false,
+                    }],
+                },
+                Contribution {
+                    package: "beta".into(),
+                    type_id: TypeId {
+                        library: "package:beta/beta.dart".into(),
+                        name: "BetaHost".into(),
+                    },
+                    contracts: vec![contract_b.clone()],
+                    arguments: vec![],
+                },
+            ],
+            chains: BTreeMap::from([("alpha".into(), vec!["app".into(), "alpha".into()])]),
+        };
+        let eligible = BTreeSet::from(["alpha".into(), "beta".into(), "denial_sdk".into()]);
+        let parts = partition_by_package(&original, &eligible);
+        assert!(parts["alpha"].is_plugin);
+        assert!(parts["beta"].is_plugin);
+        assert!(!parts["denial_sdk"].is_plugin);
+
+        // Round-trip through JSON as cached on disk.
+        let reloaded: BTreeMap<String, PackageDiscovery> = parts
+            .into_iter()
+            .map(|(k, v)| (k, PackageDiscovery::from_json(&v.to_json()).unwrap()))
+            .collect();
+        let merged = merge_packages(&reloaded, original.chains.clone()).unwrap();
+        assert_eq!(merged.to_json(), original.to_json());
+
+        // Removing one plugin keeps the remaining plugin's cached slice intact.
+        let mut without_alpha = reloaded;
+        without_alpha.remove("alpha");
+        let subset = merge_packages(&without_alpha, BTreeMap::new()).unwrap();
+        assert_eq!(subset.plugins, vec!["beta"]);
+        assert_eq!(subset.contributions.len(), 1);
+        assert_eq!(subset.contracts.len(), 1);
+        assert_eq!(subset.contracts[0].type_id, contract_b);
     }
 }

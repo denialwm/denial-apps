@@ -7,8 +7,10 @@
 //! publishes in $XDG_RUNTIME_DIR/denial/settings.json, the accent taken from
 //! the wallpaper from Denial's ~/.local/state/denial/accent-color-v1, and
 //! `SettingsWatch` follows both.
-//! The language the apps' words are in comes from there too (`words`).
+//! The language the apps' words are in comes from there too (`words`), and
+//! the clock their times are written on (`clock`).
 
+pub mod clock;
 pub mod spring;
 mod watch;
 pub mod words;
@@ -44,6 +46,8 @@ pub mod palette {
         pub separator_alpha: f32,
         /// Error text, as in a chip that says a message was not sent.
         pub error: u32,
+        /// Success, as in an island that says the data is protected.
+        pub success: u32,
         /// Glass groups never go below this tint alpha.
         pub group_floor: f32,
         /// Chips never go below this tint alpha.
@@ -79,6 +83,7 @@ pub mod palette {
         separator: 0xB5B2AB,
         separator_alpha: 0x24 as f32 / 255.0,
         error: 0xFF8A80,
+        success: 0x81C995,
         group_floor: 0.30,
         chip_floor: 0.50,
         island_floor: 0.72,
@@ -99,6 +104,7 @@ pub mod palette {
         separator: 0x625F59,
         separator_alpha: 0.16,
         error: 0xB3261E,
+        success: 0x188038,
         group_floor: 0.50,
         chip_floor: 0.70,
         island_floor: 0.86,
@@ -436,6 +442,9 @@ pub struct Look {
     pub interface_radius: f32,
     /// Denial's animation duration scale; zero means reduced motion.
     pub duration_scale: f32,
+    /// Denial's vibration strength in percent (0..=200); zero when vibration
+    /// is turned off (`sound.vibration` / `sound.vibrationStrength`).
+    pub vibration_strength: u8,
     /// The user's font family, if they chose one.
     pub font: Option<String>,
 }
@@ -459,8 +468,8 @@ fn runtime_settings_path() -> Option<PathBuf> {
 
 /// Denial's settings as the running session has them. Without a session,
 /// the user's own file, which holds only what they changed; Null when there
-/// is none to read.
-fn settings() -> Value {
+/// is none to read. Reads a file: never from a render.
+pub fn settings() -> Value {
     [runtime_settings_path(), settings_path()]
         .into_iter()
         .flatten()
@@ -503,6 +512,7 @@ impl Look {
     pub fn load() -> Self {
         let settings = settings();
         words::follow(&settings);
+        clock::follow(&settings);
         let wallpaper = wallpaper_accent_path()
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| wallpaper_accent(&bytes));
@@ -564,6 +574,12 @@ impl Look {
             .as_str()
             .filter(|family| !family.is_empty())
             .map(str::to_owned);
+        let sound = &settings["sound"];
+        let vibration_strength = if sound["vibration"].as_bool() == Some(false) {
+            0
+        } else {
+            (number(&sound["vibrationStrength"], 1.0).clamp(0.0, 2.0) * 100.0).round() as u8
+        };
         Self {
             appearance: scheme,
             palette,
@@ -575,6 +591,7 @@ impl Look {
             window_radius: BASE_RADIUS * window_roundness.max(0.0),
             interface_radius: BASE_RADIUS * interface_roundness.max(0.0),
             duration_scale: number(&settings["animations"]["durationScale"], 1.0).clamp(0.0, 4.0),
+            vibration_strength,
             font,
         }
     }
@@ -857,6 +874,7 @@ mod tests {
                 assert!(contrast(palette.secondary, surface) >= 4.5);
             }
             assert!(contrast(palette.error, palette.raised) >= 4.5);
+            assert!(contrast(palette.success, palette.raised) >= 4.5);
             // Chips and groups at their floors over black and white frost.
             // The worst case is dark glass over white frost: chips 3.5:1,
             // groups 1.9:1. The floors were chosen on real wallpapers, whose
@@ -909,10 +927,16 @@ mod tests {
             }))
         };
         let shared = look(serde_json::json!({ "opacity": 0.19 }));
-        assert_eq!(shared.backing(), (palette::DARK.glass, palette::DARK.ground_floor));
+        assert_eq!(
+            shared.backing(),
+            (palette::DARK.glass, palette::DARK.ground_floor)
+        );
         assert_eq!(shared.panel_alpha, 0.19);
         let own = look(serde_json::json!({ "opacity": 0.19, "windowOpacity": 0.6 }));
-        assert_eq!(own.backing(), (palette::DARK.glass, palette::DARK.ground_floor));
+        assert_eq!(
+            own.backing(),
+            (palette::DARK.glass, palette::DARK.ground_floor)
+        );
         let deep = look(serde_json::json!({ "windowOpacity": 0.9 }));
         assert_eq!(deep.backing(), (palette::DARK.glass, 0.9));
 

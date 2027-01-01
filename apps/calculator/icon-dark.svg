@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Calculator</title>
+  <defs>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <path fill="#fff" d="M0 0H1024V1024H0Z"/>
+      <path fill="#000" stroke="#000" stroke-width="76" d="M772 134C728 430 580 690 252 890C296 594 444 334 772 134Z"/>
+    </mask>
+    <filter id="under" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dy="12" result="b"/>
+      <feFlood flood-color="#000000" flood-opacity="0.5"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect x="14" y="14" width="996" height="996" rx="108" fill="#1d1b27"/>
+  <g filter="url(#under)">
+    <g fill="#ffffff" mask="url(#m)">
+      <path d="M240 156H352V268H464V380H352V492H240V380H128V268H240Z"/>
+      <path d="M520 644H896C876 720 832 756 760 756H520Z"/>
+    </g>
+    <path fill="#c7b7fa" d="M772 134C728 430 580 690 252 890C296 594 444 334 772 134Z"/>
+  </g>
+</svg>

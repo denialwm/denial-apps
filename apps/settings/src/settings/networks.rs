@@ -10,11 +10,11 @@ use std::future::Future;
 use std::rc::Rc;
 
 use denial_look_gpui::{Icon, icon, island, solid};
-use gpui::{Context, Div, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{Context, Div, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
 
 use super::parts::{Fill, ROW_GAP, ROW_PAD, TILE};
 use super::{Dialog, Layer, Screen, Settings};
-use crate::wifi::{self, Address, Metered, Phase, Security};
+use crate::wifi::{self, Address, Addressing, Metered, Phase, Security, Wrong};
 
 /// Where a row's separator starts: after its icon tile.
 const SEPARATOR: f32 = ROW_PAD + TILE + ROW_GAP;
@@ -30,6 +30,10 @@ const ADDRESSES: [(Address, &str); 3] = [
     (Address::Random, "Private address"),
     (Address::Device, "Device address"),
 ];
+
+/// Where an address or the DNS servers come from: the network, or what was
+/// typed.
+const SOURCES: &[&str] = &["Automatic", "Fixed"];
 
 /// Signal bars for a strength in percent.
 fn signal(strength: u8) -> Icon {
@@ -469,6 +473,11 @@ impl Settings {
             );
         }
 
+        if let Some(addressing) = &saved.addressing {
+            parts.push(self.chip_row("IP settings"));
+            parts.push(self.addressing_island(&saved.id, addressing, live, cx));
+        }
+
         parts.push(self.chip_row("Joining"));
         let mut rows: Vec<gpui::Stateful<Div>> = Vec::new();
         let autoconnect = saved.autoconnect;
@@ -569,6 +578,71 @@ impl Settings {
             .map(|(ix, row)| row.when(ix + 1 == count, |row| row.rounded_b(radius)));
         parts.push(self.rows_island(rows, 0., |row, _| row));
         parts
+    }
+
+    /// Where saved network `id` gets its address and DNS servers from, and
+    /// the ones typed, which a tap edits. With a fixed address no network
+    /// gives servers, so they are typed with it.
+    fn addressing_island(
+        &self,
+        id: &str,
+        addressing: &Addressing,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let source = |key: &'static str,
+                      title: &'static str,
+                      typed: bool,
+                      ends: (bool, bool),
+                      cx: &mut Context<Self>| {
+            let (id, automatic) = (id.to_owned(), addressing.automatic());
+            let address = key == "ip-source";
+            self.options_row(
+                key,
+                title,
+                None,
+                SOURCES,
+                usize::from(typed),
+                live,
+                ends,
+                cx,
+                Rc::new(move |this, option, window, cx| match option {
+                    0 => this.set_addressing(&id, automatic.clone(), cx),
+                    _ => this.ask_addressing(&id, address, window, cx),
+                }),
+            )
+        };
+        let address = addressing.fixed.is_some();
+        let servers = addressing.dns.join(", ");
+        let typed = address || !servers.is_empty();
+        let ends = (true, false);
+        let mut rows = vec![source("ip-source", "IP address", address, ends, cx)];
+        if !address {
+            let ends = (false, !typed);
+            rows.push(source("dns-source", "DNS servers", typed, ends, cx));
+        }
+        if typed {
+            let (title, detail) = match &addressing.fixed {
+                Some(fixed) => {
+                    let gateway = fixed
+                        .gateway
+                        .map(|gateway| format!("{} {gateway}", say("Gateway")));
+                    let servers = (!servers.is_empty()).then(|| format!("DNS {servers}"));
+                    let detail: Vec<String> = gateway.into_iter().chain(servers).collect();
+                    let detail = (!detail.is_empty()).then(|| detail.join(" · ").into());
+                    (fixed.cidr(), detail)
+                }
+                None => (servers, None),
+            };
+            let row = self
+                .row("ip-typed", None, title, detail, (false, true))
+                .child(self.chevron());
+            let id = id.to_owned();
+            rows.push(self.live(row, live, cx, move |this, window, cx| {
+                this.ask_addressing(&id, address, window, cx)
+            }));
+        }
+        self.rows_island(rows.into_iter(), 0., |row, _| row)
     }
 
     /// Wi-Fi's line under its title on the home screen.
@@ -800,6 +874,118 @@ impl Settings {
             move |link, saved| async move { link.set_address(&saved, address).await },
             cx,
         );
+    }
+
+    /// Has saved network `id` get its address and DNS servers as `addressing`
+    /// says, at once when the phone is on it.
+    fn set_addressing(&mut self, id: &str, addressing: Addressing, cx: &mut Context<Self>) {
+        let on = self.on_network(id).and(self.wifi.state.device.clone());
+        let shown = addressing.clone();
+        self.change_saved(
+            id,
+            |saved| saved.addressing = Some(shown),
+            move |link, saved| async move {
+                link.set_addressing(&saved, &addressing, on.as_ref()).await
+            },
+            cx,
+        );
+    }
+
+    /// Asks for the DNS servers of saved network `id`, and with `address`
+    /// also for its address and gateway. The fields start with those typed
+    /// before, else with those the network gave.
+    fn ask_addressing(
+        &mut self,
+        id: &str,
+        address: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(addressing) = self
+            .wifi
+            .state
+            .saved(id)
+            .and_then(|saved| saved.addressing.clone())
+        else {
+            return;
+        };
+        let given = self.on_network(id).cloned().unwrap_or_default();
+        let (cidr, gateway) = match &addressing.fixed {
+            Some(fixed) => (
+                Some(fixed.cidr()),
+                fixed.gateway.map(|gateway| gateway.to_string()),
+            ),
+            None => (given.ipv4, given.gateway),
+        };
+        let dns = if addressing.dns.is_empty() {
+            given.dns
+        } else {
+            addressing.dns
+        };
+        for (field, text) in [
+            (&self.address_field, cidr.unwrap_or_default()),
+            (&self.gateway_field, gateway.unwrap_or_default()),
+            (&self.dns_field, dns.join(", ")),
+        ] {
+            field.update(cx, |input, cx| input.set_text(text, cx));
+        }
+        self.show(
+            Dialog::Addressing {
+                id: id.to_owned(),
+                address,
+                wrong: Wrong::default(),
+            },
+            cx,
+        );
+        let first = if address {
+            &self.address_field
+        } else {
+            &self.dns_field
+        };
+        window.focus(&first.focus_handle(cx), cx);
+    }
+
+    /// Takes what was typed for saved network `id`, or says beside each
+    /// wrong field what is wrong with it.
+    pub(super) fn submit_addressing(
+        &mut self,
+        id: String,
+        address: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(addressing) = self
+            .wifi
+            .state
+            .saved(&id)
+            .and_then(|saved| saved.addressing.clone())
+        else {
+            return self.dismiss(window, cx);
+        };
+        let typed = addressing.typed(
+            address.then_some((
+                self.address_field.read(cx).text(),
+                self.gateway_field.read(cx).text(),
+            )),
+            self.dns_field.read(cx).text(),
+        );
+        match typed {
+            Ok(addressing) => {
+                self.dismiss(window, cx);
+                self.set_addressing(&id, addressing, cx);
+            }
+            Err(wrong) => {
+                let first = if wrong.address.is_some() {
+                    &self.address_field
+                } else if wrong.gateway.is_some() {
+                    &self.gateway_field
+                } else {
+                    &self.dns_field
+                };
+                window.focus(&first.focus_handle(cx), cx);
+                self.show(Dialog::Addressing { id, address, wrong }, cx);
+            }
+        }
     }
 
     /// Changes saved network `id` as `edit` does, at once, and has the

@@ -1,0 +1,30 @@
+#!/bin/bash
+# update [VERSION]: has the browser take that Firefox, or Mozilla's newest,
+# if it is another than RELEASE names. Assembles and checks it first.
+set -euo pipefail
+cd "$(dirname "$0")"
+. ./RELEASE
+newest=${1:-$(curl -fsS https://product-details.mozilla.org/1.0/firefox_versions.json |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["LATEST_FIREFOX_VERSION"])')}
+if [ "$newest" = "$version" ]; then
+  echo "Firefox $version is the newest"
+  exit
+fi
+releases=https://archive.mozilla.org/pub/firefox/releases/$newest
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+curl -fsS "$releases/SHA256SUMS" -o "$work/sums"
+new="version=$newest"
+for arch in aarch64 x86_64; do
+  file=linux-$arch/en-US/firefox-$newest.tar.xz
+  sum=$(awk -v file="$file" '$2 == file { print $1 }' "$work/sums")
+  curl -fsS "$releases/$file" -o "$work/$arch.tar.xz"
+  echo "$sum  $work/$arch.tar.xz" | sha256sum --check --quiet
+  mkdir "$work/$arch"
+  tar -C "$work/$arch" -xf "$work/$arch.tar.xz"
+  ./assemble "$work/$arch/firefox" "$arch"
+  new+=$'\n'"sha256_$arch=$sum"
+done
+./check "$work/$(uname -m)/firefox"
+echo "$new" >RELEASE
+echo "Firefox $version to $newest"

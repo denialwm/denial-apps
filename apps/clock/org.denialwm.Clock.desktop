@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Clock
+Name[zh_CN]=时钟
+Comment=Alarms, world clock, timers and stopwatch
+Comment[zh_CN]=闹钟、世界时钟、计时器和秒表
+Exec=/home/logix/.local/bin/clock
+Icon=org.denialwm.Clock
+Terminal=false
+Categories=Utility;Clock;
+Keywords=alarm;timer;stopwatch;world clock;time;wake;

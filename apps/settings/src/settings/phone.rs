@@ -85,7 +85,6 @@ const BUILT_ON: &[(&str, &str)] = &[
     ("Flutter", "The shell and everything it draws"),
     ("Smithay", "The compositor's Wayland building blocks"),
     ("GPUI", "The native apps, this one among them"),
-    ("Yaru", "App icons, under CC BY-SA 4.0"),
 ];
 
 impl Settings {

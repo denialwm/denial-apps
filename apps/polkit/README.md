@@ -10,6 +10,9 @@ with the `denial` package as `/usr/lib/denial-apps/polkit`, with the command
 | `denial-polkit-agent` | The agent: registers with polkitd for the login session and opens the dialog only while a request is in progress |
 | `denial-polkit-agent --prompt` | The authentication dialog: the password or PIN prompt. The agent starts it |
 | `denial-polkit-agent --access` | denial-portal's Access request: whether an app may have the camera, the microphone, the location or all keyboard shortcuts. The portal starts it |
+| `denial-polkit-agent --app-chooser` | denial-portal's app chooser: which app opens a link or file, once or always. The portal starts it |
+| `denial-polkit-agent --file-chooser` | denial-portal's file chooser: the files or the folder an app opens, the file it saves, or the folder it saves several files into. The portal starts it |
+| `denial-polkit-agent --screen-share` | The screen-share picker: which screen or window an app records, or which ones when it takes several, and whether it may record them again without asking. denial-portal starts it |
 
 The agent starts the dialog as `/proc/self/exe`: when a package update
 replaces the file, the dialog still is the agent's own program, and the two
@@ -17,13 +20,15 @@ always speak the same protocol.
 
 ## The dialogs
 
-Each dialog is named `dev.denial.Polkit` or `dev.denial.Access` and takes
-the keyboard only once clicked or tapped: typing meant for another window
+Each dialog is named `dev.denial.Polkit`, `dev.denial.Access`,
+`dev.denial.AppChooser`, `dev.denial.FileChooser` or
+`dev.denial.ScreenShare` and takes the keyboard only once clicked or tapped: typing meant for another window
 never lands in it. Escape, Back and Enter work once it has the keyboard. Its
 window opens once the request is in (at most 0.9 s after it starts), so it
 never shows empty, and takes the card's height.
 
-- **Desktop.** A 520 lp wide app window, as Settings is: the window backing
+- **Desktop.** A 520 lp wide app window (the file chooser's is 840), as
+  Settings is: the window backing
   at the user's window opacity, which Denial frosts, the reply field and the
   buttons glass groups on it. Denial knows the dialogs by their program
   (`own_dialogs` in its compositor) and opens their windows pinned above
@@ -55,6 +60,37 @@ caller's title, subtitle, body and choices (a switch for a yes-or-no
 choice, buttons for the others), and the answers. When the caller offers to
 remember the answer, the answers are Always allow, Allow once (the colored
 one), Never allow and Decline once. Enter never grants.
+
+The file chooser card shows the caller's title and the app's name, Home and
+the user folders (`user-dirs.dirs`) as places, the mounted drives with the
+room on them, the folder it is in with a button to its parent, and the
+folder's list, folders first. On the desktop the places and drives are a
+sidebar, on a phone a row of chips; a drive that comes or goes shows at once.
+The list is virtual and read off the main thread; hidden files show with
+Ctrl+H, the parent with Backspace or Alt+Up. A folder opens with a click; a
+file is picked with one and taken with two.
+
+A click on the folder's path, or Ctrl+L, makes it a field: Enter goes to the
+path in it (absolute, from `~`, a `file://` address, or from the folder
+shown), into a folder, or to a file's folder with the file picked. Ctrl+V
+outside a text field goes to the path on the clipboard, or to the files
+copied there. A path where nothing is stays in the field, marked Not found,
+and Escape leaves the field. When saving, a path in the name field goes there
+too, and may end in a new name.
+
+Opening files lists only those the app's filter fits (its globs,
+case-sensitive, or its MIME types by the shared MIME database's names);
+several filters bring a row to pick one. Saving a file adds the name field
+and asks once before replacing a file the folder has; choosing a folder or
+saving several files lists folders only and takes the folder shown, and a
+name the folder already has is saved as `name (1).ext`. The app's choices
+show as Access's do. The dialog never writes a file: it answers with paths,
+and the app writes.
+
+The screen-share picker card lists the screens, by maker and model with the
+connector beside it, then the windows by title. Nothing is picked at first:
+a click or the arrow keys pick, Share, Enter or a second click shares it, and
+Cancel, Escape or closing the window declines. More than six sources bring a search field.
 
 ## Authentication and lifecycle
 
@@ -120,6 +156,13 @@ denial-portal's `compositor/denial-portal/src/access.rs`:
 | dialog → portal | `cancel` | none |
 
 A choice without options is a boolean, `"true"` or `"false"`.
+
+The screen-share picker has no socket. As xdg-desktop-portal-wlr's `dmenu`
+chooser it reads one source per line from stdin until it closes,
+`Monitor: NAME DESCRIPTION` or `Window: TITLE (IDENTIFIER)`, and writes the
+picked line to stdout as it came. Ending without a line declines. The portal
+waits for it, and its settings are in Denial's
+`packaging/arch/xdg-desktop-portal-wlr-Denial`.
 
 The process boundary isolates faults; it is no sandbox against other
 programs of the same user.

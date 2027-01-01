@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.denialwm.ClockWake1
+Exec=/usr/lib/denial-apps/denial-clock-wake
+User=root
+SystemdService=denial-clock-wake.service

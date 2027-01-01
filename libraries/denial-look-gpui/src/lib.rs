@@ -8,12 +8,17 @@ mod icons;
 pub mod input;
 mod list;
 pub mod motion;
+mod scroll_bar;
 
 use denial_look::{CONTROL_FILL, INSET, Look, floating, mobile, nested_radius};
 use gpui::{BoxShadow, Div, Hsla, Pixels, Styled, div, point, prelude::*, px, relative, rgba};
 
 pub use icons::{Assets, Icon, icon};
-pub use list::{Item, OVERDRAW, Segment, grid_row, grid_rows, island_list, keep_count, list_state};
+pub use list::{
+    Item, OVERDRAW, Segment, grid_row, grid_rows, grow_count, island_list, keep_count,
+    keep_count_of, list_state,
+};
+pub use scroll_bar::{ScrollBar, Scrolled, scroll_bar};
 
 /// Lays the app's windows out at Denial's app size
 /// ([`denial_look::app_zoom`]) for what they are. Call it before the app
@@ -45,6 +50,19 @@ pub fn under_status_bar<V: 'static>(
         }
     });
     (f32::from(window.system_insets().top), Some(subscription))
+}
+
+/// What a wide layout leaves free at the bottom of `window` beside its own
+/// margins: the gesture zone where Denial's home pill lies over the window, on
+/// a tablet or a phone turned on its side, and nothing on a desktop. Narrow
+/// layouts leave `mobile::GESTURE_INSET` free everywhere. Read it while
+/// rendering: the window draws again when the bars change.
+pub fn gesture_zone(window: &gpui::Window) -> f32 {
+    if window.system_insets().bottom > px(0.) {
+        mobile::GESTURE_INSET
+    } else {
+        0.0
+    }
 }
 
 /// `text` in the app's language, when the app translates it

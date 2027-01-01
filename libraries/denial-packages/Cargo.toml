@@ -8,3 +8,6 @@ publish.workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 zbus = "5.19"
+
+[dev-dependencies]
+serde_json = "1"

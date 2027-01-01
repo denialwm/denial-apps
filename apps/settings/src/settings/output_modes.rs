@@ -177,16 +177,15 @@ impl Settings {
             // A picker opened against the old state cannot edit the new topology.
             if self.screen.is_page("displays")
                 && matches!(
-                    self.dialog,
-                    Some((
+                    self.dialog.active(),
+                    Some(
                         Dialog::Pick { .. }
                             | Dialog::OutputScale { .. }
-                            | Dialog::OutputPosition { .. },
-                        _
-                    ))
+                            | Dialog::OutputPosition { .. }
+                    )
                 )
             {
-                self.dialog = None;
+                self.close_dialog();
             }
         }
         self.output_modes.snapshot = Some(snapshot);

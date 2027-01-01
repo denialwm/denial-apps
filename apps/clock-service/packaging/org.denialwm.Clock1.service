@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.denialwm.Clock1
+Exec=/usr/lib/denial-apps/denial-clockd
+SystemdService=denial-clockd.service
