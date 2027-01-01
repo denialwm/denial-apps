@@ -202,6 +202,9 @@ impl Settings {
         {
             return false;
         }
+        if item.key == "display.doubleTapToWake" && !crate::lock::double_tap_wakes() {
+            return false;
+        }
         if item.key == "display.autoBrightness" && !crate::light_sensor::present() {
             return false;
         }
@@ -212,6 +215,7 @@ impl Settings {
                 | "display.homeColumns"
                 | "display.homeColumnsLandscape"
                 | "display.hidePills"
+                | "display.doubleTapToSleep"
                 | "style.homeZoom"
                 | "security.shortcutLeft"
                 | "security.shortcutRight"

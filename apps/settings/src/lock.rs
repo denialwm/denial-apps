@@ -22,6 +22,22 @@ pub fn always_on_display() -> bool {
     *PRESENT
 }
 
+/// Denial can tell the touch controller's double tap from other wake keys:
+/// its `/etc/denial/wake-gestures.json` names the input that reports it.
+pub fn double_tap_wakes() -> bool {
+    static PRESENT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::fs::read("/etc/denial/wake-gestures.json").is_ok_and(|text| names_double_tap(&text))
+    });
+    *PRESENT
+}
+
+fn names_double_tap(text: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(text)
+        .ok()
+        .and_then(|gestures| Some(!gestures.get("double_tap")?.as_str()?.trim().is_empty()))
+        .unwrap_or(false)
+}
+
 /// The fingerprint sensor sits under the display, where the lock screen
 /// marks it.
 pub fn fingerprint_under_display() -> bool {
@@ -262,6 +278,14 @@ fn run(lines: &[&str]) -> Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_double_tap_needs_a_named_input() {
+        assert!(names_double_tap(br#"{"double_tap": "nvt_ts_gesture"}"#));
+        for text in ["", "{}", r#"{"double_tap": ""}"#, r#"{"double_tap": true}"#] {
+            assert!(!names_double_tap(text.as_bytes()), "{text}");
+        }
+    }
 
     #[test]
     fn new_pins_are_six_digits() {

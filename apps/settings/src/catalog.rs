@@ -1714,6 +1714,12 @@ pub static DISPLAY_SETTINGS: &[Section] = &[
             item("display.hidePills", "Hide gesture pills", Kind::Toggle(false))
                 .detail("The swipes still work where the pills were")
                 .denial("appearance.hideGesturePills"),
+            item("display.doubleTapToWake", "Double tap to wake", Kind::Toggle(true))
+                .detail("Two taps on the dark screen turn it on")
+                .denial("power.doubleTapToWake"),
+            item("display.doubleTapToSleep", "Double tap to sleep", Kind::Toggle(true))
+                .detail("Two taps on home or the lock screen turn the screen off")
+                .denial("power.doubleTapToSleep"),
         ],
     ),
     section(
