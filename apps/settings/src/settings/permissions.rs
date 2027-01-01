@@ -7,7 +7,9 @@
 //! screens or to control the same devices. The portal frontend keeps that in
 //! the store too, one entry for each token it gives an app, with what
 //! denial-portal let the app do. Those are listed on the Permissions and the
-//! Remote control page; back to "Ask" deletes them.
+//! Remote control page; back to "Ask" deletes them. An app that shares
+//! screens because of one stops: the frontend stores it again when that share
+//! ends, so denial-portal ends the share first.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -26,6 +28,10 @@ const SERVICE: &str = "org.freedesktop.impl.portal.PermissionStore";
 const PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
 const TABLE: &str = "denial";
 const TIMEOUT: Duration = Duration::from_secs(3);
+/// denial-portal, where it knows the running shares.
+const PORTAL: &str = "org.freedesktop.impl.portal.desktop.denial";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const PORTAL_SHARES: &str = "dev.denial.ScreenShare";
 
 /// A permission: its entry in the store and what the user calls it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -244,6 +250,39 @@ async fn store_updates() -> zbus::Result<(Connection, MessageStream)> {
     Ok((bus, changes))
 }
 
+/// Ends the shares that go on because of `tokens`, and waits until the
+/// frontend has stored the token of each again.
+async fn end_shares(tokens: &[String]) -> zbus::Result<()> {
+    let (bus, mut changes) = store_updates().await?;
+    let mut ended: u32 = bus
+        .call_method(
+            Some(PORTAL),
+            PORTAL_PATH,
+            Some(PORTAL_SHARES),
+            "End",
+            &tokens,
+        )
+        .await?
+        .body()
+        .deserialize()?;
+    while ended > 0
+        && let Some(change) = changes.next().await
+    {
+        let change = change?;
+        let (table, token, deleted, _, _): (
+            String,
+            String,
+            bool,
+            OwnedValue,
+            HashMap<String, Vec<String>>,
+        ) = change.body().deserialize()?;
+        if table == SCREENS.table && !deleted && tokens.contains(&token) {
+            ended -= 1;
+        }
+    }
+    Ok(())
+}
+
 impl Settings {
     pub(super) fn follow_permissions(&mut self, cx: &mut Context<Self>) {
         let (entry, lasting) = if self.screen.is_page("permissions") {
@@ -413,7 +452,8 @@ impl Settings {
         })
     }
 
-    /// Deletes what lets an app back in, so that it has to ask.
+    /// Deletes what lets an app back in, so that it has to ask, and ends what
+    /// it shares because of that.
     fn ask_again(&mut self, lasting: Lasting, tokens: Vec<String>, cx: &mut Context<Self>) {
         if self.permissions.unavailable {
             return;
@@ -421,6 +461,11 @@ impl Settings {
         self.permissions.saving.extend(tokens.iter().cloned());
         cx.notify();
         cx.spawn(async move |this, cx| {
+            if lasting == SCREENS
+                && let Err(error) = with_timeout(end_shares(&tokens)).await
+            {
+                eprintln!("settings: ending a screen share: {error}");
+            }
             let result = with_timeout(async {
                 let bus = Connection::session().await?;
                 for token in &tokens {
