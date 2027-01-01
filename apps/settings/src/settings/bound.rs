@@ -261,6 +261,16 @@ impl Settings {
                     .iter()
                     .position(|&(_, delay)| u64::from(delay) == seconds)
             }
+            // On or off, and how much while on.
+            "style.liquid" => Some(
+                if self.kept("appearance.liquidAnimations") == Some(&json!(false)) {
+                    0
+                } else if self.kept("appearance.liquidStyle") == Some(&json!("subtle")) {
+                    1
+                } else {
+                    2
+                },
+            ),
             "language.system" => Some(self.language_picked()),
             "notifications.pushBackend" => Some(crate::push::backend_index(self.push.as_ref())),
             "style.accent" => {
@@ -513,6 +523,17 @@ impl Settings {
                         cx,
                     );
                 }
+                "style.liquid" => self.change(
+                    item.title,
+                    move |document| {
+                        denial::put(document, "appearance.liquidAnimations", json!(option > 0));
+                        if option > 0 {
+                            let style = if option == 1 { "subtle" } else { "liquid" };
+                            denial::put(document, "appearance.liquidStyle", json!(style));
+                        }
+                    },
+                    cx,
+                ),
                 "language.system" => self.set_language(option, cx),
                 "notifications.pushBackend" => self.set_push_backend(option, cx),
                 "style.accent" => {
@@ -592,6 +613,7 @@ impl Settings {
                     denial::put(document, "animations.animateLockScreen", json!(true));
                     denial::put(document, "animations.shadeStyle", json!("sheet"));
                     denial::put(document, "appearance.liquidAnimations", json!(true));
+                    denial::put(document, "appearance.liquidStyle", json!("liquid"));
                     denial::put(document, "animations.homeWallpaperZoom", json!(true));
                 }, cx);
             }
@@ -615,7 +637,7 @@ impl Settings {
                     "panelOpacity": 0.5, "cardOpacity": 0.4421052631578947,
                     "transparencyMode": "glass", "backdropBlurLevel": "good",
                     "backdropBlurOpacityThreshold": 0.19, "glass": {},
-                    "applicationThemingEnabled": true, "liquidAnimations": true,
+                    "applicationThemingEnabled": true, "liquidAnimations": true, "liquidStyle": "liquid",
                     "focusedWindowBorderEnabled": true, "focusedWindowBorderWidth": 1,
                     "focusedWindowOpacity": 1, "unfocusedWindowOpacity": 1,
                     "cursorThemeId": crate::cursor_theme::DEFAULT, "allowClientCursorSurfaces": true,

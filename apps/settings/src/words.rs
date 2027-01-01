@@ -1951,9 +1951,11 @@ pub static CHINESE: &[(&str, &str)] = &[
     ),
     ("Animation speed", "动画速度"),
     ("Liquid animations", "流体动画"),
+    ("Subtle", "轻柔"),
+    ("Liquid", "流体"),
     (
-        "Sliders, tiles and the home pill move like water",
-        "滑块、磁贴和主屏指示条如水般流畅滑动",
+        "How sliders, tiles and the home pill move",
+        "滑块、磁贴和主屏指示条的动画方式",
     ),
     ("Phone shade", "手机下拉栏"),
     ("Glass sheet", "玻璃滑层"),
