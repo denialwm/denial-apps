@@ -4,8 +4,8 @@
 
 use denial_look_gpui::{say, solid};
 use gpui::{
-    ClickEvent, Context, Div, FocusHandle, Focusable, FontWeight, ObjectFit, SharedString, Window,
-    div, img, prelude::*, px,
+    ClickEvent, Context, Div, FocusHandle, Focusable, FontWeight, ObjectFit, Window, div, img,
+    prelude::*, px,
 };
 use serde_json::{Map, Value, json};
 
@@ -17,6 +17,7 @@ use crate::apps;
 /// The choice that makes an answer "always" or "never".
 const REMEMBER: &str = "remember";
 const ICON: f32 = 56.0;
+const ICON_PHONE: f32 = 64.0;
 
 pub struct Access {
     frame: Frame,
@@ -103,6 +104,8 @@ impl Access {
     }
 
     fn app_identity(&self) -> Div {
+        let phone = self.frame.phone;
+        let icon_size = if phone { ICON_PHONE } else { ICON };
         let name = self
             .app
             .as_ref()
@@ -119,37 +122,45 @@ impl Access {
             Some(path) => {
                 let fallback = name.clone();
                 img(path)
-                    .size(px(ICON))
+                    .size(px(icon_size))
                     .flex_none()
                     .object_fit(ObjectFit::Contain)
-                    .with_fallback(move || monogram(&fallback, ICON).into_any_element())
+                    .with_fallback(move || monogram(&fallback, icon_size).into_any_element())
                     .into_any_element()
             }
-            None => monogram(&name, ICON).into_any_element(),
+            None => monogram(&name, icon_size).into_any_element(),
         };
-        div().flex().items_center().gap(px(14.)).child(icon).child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(solid(self.frame.look.palette.secondary))
-                        .truncate()
-                        .child(name),
-                )
-                .child(
-                    div()
-                        .text_size(px(16.))
-                        .line_height(gpui::relative(1.32))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_clamp(3)
-                        .child(self.title.clone()),
-                ),
-        )
+        div()
+            .flex()
+            .items_center()
+            .gap(px(if phone { 16. } else { 14. }))
+            .child(icon)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(if phone { 4. } else { 2. }))
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .text_size(px(if phone { 14. } else { 13. }))
+                            .line_height(gpui::relative(1.3))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(solid(self.frame.look.palette.secondary))
+                            .truncate()
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(if phone { 21. } else { 16. }))
+                            .line_height(gpui::relative(1.28))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_normal()
+                            .line_clamp(4)
+                            .child(self.title.clone()),
+                    ),
+            )
     }
 }
 
@@ -175,28 +186,34 @@ impl Receive for Access {
 impl Render for Access {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = &self.frame.look;
+        let phone = self.frame.phone;
         let asking = self.asking && !self.answered;
         let remembers = self.remembers();
         let mut content = div()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(if phone { 16. } else { 10. }))
+            .min_w_0()
             .child(self.app_identity());
         if !self.subtitle.is_empty() {
             content = content.child(
                 div()
-                    .text_size(px(14.))
+                    .min_w_0()
+                    .text_size(px(if phone { 16. } else { 14. }))
                     .line_height(gpui::relative(1.42))
-                    .line_clamp(4)
+                    .whitespace_normal()
+                    .line_clamp(6)
                     .child(self.subtitle.clone()),
             );
         }
         if !self.body.is_empty() {
             content = content.child(
                 div()
-                    .text_size(px(13.))
-                    .line_height(gpui::relative(1.4))
-                    .line_clamp(6)
+                    .min_w_0()
+                    .text_size(px(if phone { 16. } else { 13. }))
+                    .line_height(gpui::relative(1.42))
+                    .whitespace_normal()
+                    .line_clamp(8)
                     .text_color(solid(look.palette.secondary))
                     .child(self.body.clone()),
             );
@@ -207,41 +224,49 @@ impl Render for Access {
             }
             content = content.child(self.frame.choice(index, choice, cx, Self::choose));
         }
-        let button =
-            |frame: &Frame, id: &'static str, label: SharedString, primary: bool, live: bool| {
-                frame.button(id, label, primary, live)
-            };
         if remembers {
-            // "Allow once" is the colored answer: allowing for good is there,
-            // but takes a deliberate choice.
-            let rows = [
-                [
-                    button(&self.frame, "always", say("Always allow"), false, asking).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.answer(true, true, cx)),
-                    ),
-                    button(&self.frame, "once", say("Allow once"), true, asking).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.answer(true, false, cx)),
-                    ),
-                ],
-                [
-                    button(&self.frame, "never", say("Never allow"), false, asking).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.answer(false, true, cx)),
-                    ),
-                    button(&self.frame, "decline", say("Decline once"), false, true).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.answer(false, false, cx)),
-                    ),
-                ],
-            ];
-            let mut answers = div().flex().flex_col().gap(px(10.)).pt(px(8.));
-            for row in rows {
-                answers = answers.child(
-                    div()
-                        .flex()
-                        .gap(px(10.))
-                        .children(row.into_iter().map(|button| button.flex_1().min_w_0())),
+            // Allow once is the colored answer. Never/Decline sit on their
+            // own row, a step below, so a thumb cannot tap them for Allow.
+            let gap = if phone { 12. } else { 10. };
+            let always = self
+                .frame
+                .button("always", say("Always allow"), false, asking)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.answer(true, true, cx)));
+            let once = self
+                .frame
+                .button("once", say("Allow once"), true, asking)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.answer(true, false, cx)));
+            let never = self
+                .frame
+                .reject_button("never", say("Never"), asking)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.answer(false, true, cx)));
+            let decline = self
+                .frame
+                .reject_button("decline", say("Decline"), true)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.answer(false, false, cx)),
                 );
-            }
-            content = content.child(answers);
+            content = content.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(if phone { 16. } else { 10. }))
+                    .pt(px(if phone { 12. } else { 8. }))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(gap))
+                            .child(always.flex_1().min_w_0())
+                            .child(once.flex_1().min_w_0()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(gap))
+                            .child(never.flex_1().min_w_0())
+                            .child(decline.flex_1().min_w_0()),
+                    ),
+            );
         } else {
             let deny = if self.deny_label.is_empty() {
                 say("Decline")
@@ -253,14 +278,25 @@ impl Render for Access {
             } else {
                 self.grant_label.clone().into()
             };
-            content = content.child(self.frame.buttons([
-                button(&self.frame, "deny", deny, false, true).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.answer(false, false, cx)),
-                ),
-                button(&self.frame, "grant", grant, true, asking).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.answer(true, false, cx)),
-                ),
-            ]));
+            let deny = self.frame.reject_button("deny", deny, true).on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| this.answer(false, false, cx)),
+            );
+            let grant = self.frame.button("grant", grant, true, asking).on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| this.answer(true, false, cx)),
+            );
+            if phone {
+                content = content.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .pt(px(12.))
+                        .child(grant.w_full())
+                        .child(deny.w_full()),
+                );
+            } else {
+                content = content.child(self.frame.buttons([deny, grant]));
+            }
         }
         self.frame
             .canvas(0.0, content, window)
