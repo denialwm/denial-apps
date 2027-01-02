@@ -216,8 +216,8 @@ impl CaptureModeChoice {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LowLightBrighten {
     Off,
-    #[default]
     Night,
+    #[default]
     Auto,
 }
 
@@ -419,7 +419,7 @@ impl Default for Prefs {
             aspect: AspectRatio::Sensor,
             resolution: ResolutionPreset::Full,
             capture_mode: CaptureModeChoice::AutoHdr,
-            low_light_brighten: LowLightBrighten::Night,
+            low_light_brighten: LowLightBrighten::Auto,
             npu_denoise: NpuDenoiseChoice::Off,
             bracket_stops: default_bracket_stops(),
             jpeg_quality: default_jpeg_quality(),
@@ -598,7 +598,7 @@ mod tests {
         assert!(loaded.keep_screen_on);
         assert!(loaded.video_audio);
         assert_eq!(loaded.video_fps, 30);
-        assert_eq!(loaded.low_light_brighten, LowLightBrighten::Night);
+        assert_eq!(loaded.low_light_brighten, LowLightBrighten::Auto);
         assert_eq!(loaded.npu_denoise, NpuDenoiseChoice::Off);
         let _ = std::fs::remove_dir_all(partial.parent().unwrap());
 
